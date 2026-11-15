@@ -991,13 +991,13 @@ export const AuthScreen: React.FC = () => {
 
             <div>
               <label className="block text-xs font-medium text-[#626D7A] mb-1">
-                Электронная почта (необязательно)
+                Электронная почта (рекомендуется для единого аккаунта Web + Android + Windows)
               </label>
               <input
                 type="email"
                 value={emailInput}
                 onChange={e => setEmailInput(e.target.value)}
-                placeholder="user@mail.ru (по желанию)"
+                placeholder="user@gmail.com (для входа с любого устройства)"
                 className="v7-input"
               />
             </div>

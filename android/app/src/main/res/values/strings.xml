@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Mender</string>
+    <string name="title_activity_main">Mender</string>
+    <string name="package_name">app.mender.messenger</string>
+    <string name="custom_url_scheme">app.mender.messenger</string>
+</resources>

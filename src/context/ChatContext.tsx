@@ -19,6 +19,7 @@ import {
   db,
   handleFirestoreError,
   isRecoverableFirestoreWatchError,
+  isTargetIdCollisionError,
   OperationType,
 } from '../firebase';
 import { useAuth } from './AuthContext';
@@ -117,6 +118,58 @@ function extractTimestampMs(ts: any, idWithTimestamp?: string): number {
   return Date.now();
 }
 
+function subscribeWithRecovery<T>(
+  subscribeFn: (onError: (err: unknown) => void) => () => void,
+  onFatalError?: (err: unknown) => void,
+  maxRetries = 3
+): () => void {
+  let active = true;
+  let retries = 0;
+  let retryTimer: number | null = null;
+  let currentUnsub: (() => void) | null = null;
+
+  const start = () => {
+    if (!active) return;
+    currentUnsub = subscribeFn(err => {
+      if (!active) return;
+      if (isTargetIdCollisionError(err) || isRecoverableFirestoreWatchError(err)) {
+        if (currentUnsub) {
+          try {
+            currentUnsub();
+          } catch {
+            // ignore cleanup error
+          }
+          currentUnsub = null;
+        }
+        if (retries < maxRetries) {
+          retries += 1;
+          retryTimer = window.setTimeout(start, 350 * retries);
+        }
+        return;
+      }
+      onFatalError?.(err);
+    });
+  };
+
+  start();
+
+  return () => {
+    active = false;
+    if (retryTimer !== null) {
+      clearTimeout(retryTimer);
+      retryTimer = null;
+    }
+    if (currentUnsub) {
+      try {
+        currentUnsub();
+      } catch {
+        // ignore cleanup error
+      }
+      currentUnsub = null;
+    }
+  };
+}
+
 export interface GroupCallParticipant {
   uid: string;
   displayName: string;
@@ -185,6 +238,8 @@ interface ChatContextType {
   lastSyncedAt: number | null;
   checkNetworkNow: () => Promise<boolean>;
   syncOfflineOutboxNow: () => Promise<void>;
+  retryOutboxMessage: (messageId: string) => Promise<void>;
+  discardOutboxMessage: (messageId: string) => Promise<void>;
   // Actions
   setActiveTab: (tab: 'chats' | 'feed' | 'people' | 'video' | 'music' | 'calls' | 'channels' | 'settings' | 'menu') => void;
   setActiveChatId: (chatId: string | null) => void;
@@ -222,6 +277,8 @@ interface ChatContextType {
     content: string;
     type?: MessageType;
     mediaBlobOrFile?: Blob | File | null;
+    mediaName?: string;
+    mediaSize?: number;
     duration?: number;
     replyTo?: { messageId: string; senderName: string; content: string } | null;
     forwardedFromName?: string;
@@ -687,43 +744,29 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // Users Directory (deduplicated so only one real entry per user is shown)
+    // Users Directory (deduplicated strictly by uid so distinct users with same name never disappear)
     const usersQuery = query(
       collection(db, 'users'),
       where('status', 'in', ['online', 'offline', 'busy'])
     );
-    const unsubUsers = onSnapshot(
-      usersQuery,
-      snap => {
-        const rawUsers = snap.docs.map(d => d.data() as UserPublic);
-        const myUname = (profile.username || '').trim().toLowerCase();
-        const myName = (profile.displayName || '').trim().toLowerCase();
-        const seenUsernames = new Set<string>();
-        const seenNames = new Set<string>();
-
-        if (myUname) seenUsernames.add(myUname);
-        if (myName) seenNames.add(myName);
-
-        const uniqueOthers: UserPublic[] = [];
-        for (const u of rawUsers) {
-          if (u.uid === uid) continue;
-          const uname = (u.username || '').trim().toLowerCase();
-          const dname = (u.displayName || '').trim().toLowerCase();
-          // Skip duplicate documents of the current user or already added users
-          if ((uname && seenUsernames.has(uname)) || (dname && seenNames.has(dname))) {
-            continue;
-          }
-          if (uname) seenUsernames.add(uname);
-          if (dname) seenNames.add(dname);
-          uniqueOthers.push(u);
-        }
-
-        setUsersDirectory([profile, ...uniqueOthers]);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'users');
-      }
+    const unsubUsers = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          usersQuery,
+          snap => {
+            const byUid = new Map<string, UserPublic>();
+            byUid.set(uid, profile);
+            snap.docs.forEach(d => {
+              const u = d.data() as UserPublic;
+              if (u?.uid && u.uid !== uid) {
+                byUid.set(u.uid, u);
+              }
+            });
+            setUsersDirectory(Array.from(byUid.values()));
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'users')
     );
 
     // User's own memberships
@@ -731,20 +774,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       collection(db, 'users', uid, 'memberships'),
       where('userId', '==', uid)
     );
-    const unsubMem = onSnapshot(
-      memQuery,
-      snap => {
-        const map: Record<string, UserMembership> = {};
-        snap.docs.forEach(d => {
-          const data = d.data() as UserMembership;
-          map[data.chatId] = data;
-        });
-        setMemberships(map);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, `users/${uid}/memberships`);
-      }
+    const unsubMem = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          memQuery,
+          snap => {
+            const map: Record<string, UserMembership> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as UserMembership;
+              map[data.chatId] = data;
+            });
+            setMemberships(map);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/memberships`)
     );
 
     // User's wallpaper configs
@@ -752,20 +796,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       collection(db, 'users', uid, 'wallpaper_configs'),
       where('userId', '==', uid)
     );
-    const unsubWpConfig = onSnapshot(
-      wpConfigQuery,
-      snap => {
-        const map: Record<string, WallpaperConfig> = {};
-        snap.docs.forEach(d => {
-          const data = d.data() as WallpaperConfig;
-          map[data.scopeId] = data;
-        });
-        setWallpaperConfigs(map);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, `users/${uid}/wallpaper_configs`);
-      }
+    const unsubWpConfig = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          wpConfigQuery,
+          snap => {
+            const map: Record<string, WallpaperConfig> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as WallpaperConfig;
+              map[data.scopeId] = data;
+            });
+            setWallpaperConfigs(map);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/wallpaper_configs`)
     );
 
     // User's custom wallpapers
@@ -773,72 +818,76 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       collection(db, 'users', uid, 'custom_wallpapers'),
       where('userId', '==', uid)
     );
-    const unsubCustomWp = onSnapshot(
-      customWpQuery,
-      snap => {
-        const list = snap.docs
-          .map(d => d.data() as CustomWallpaper)
-          .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-        setCustomWallpapers(list);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_wallpapers`);
-      }
+    const unsubCustomWp = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          customWpQuery,
+          snap => {
+            const list = snap.docs
+              .map(d => d.data() as CustomWallpaper)
+              .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+            setCustomWallpapers(list);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_wallpapers`)
     );
 
     // Owned chats
     const ownedQuery = query(collection(db, 'chats'), where('ownerId', '==', uid));
-    const unsubOwned = onSnapshot(
-      ownedQuery,
-      snap => {
-        const map: Record<string, Chat> = {};
-        snap.docs.forEach(d => {
-          const data = d.data() as Chat;
-          map[data.chatId] = data;
-        });
-        setOwnedChatsMap(map);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'chats (ownerId)');
-      }
+    const unsubOwned = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          ownedQuery,
+          snap => {
+            const map: Record<string, Chat> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              map[data.chatId] = data;
+            });
+            setOwnedChatsMap(map);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'chats (ownerId)')
     );
 
     // Direct peer chats
     const peerQuery = query(collection(db, 'chats'), where('peerUserId', '==', uid));
-    const unsubPeer = onSnapshot(
-      peerQuery,
-      snap => {
-        const map: Record<string, Chat> = {};
-        snap.docs.forEach(d => {
-          const data = d.data() as Chat;
-          map[data.chatId] = data;
-        });
-        setPeerChatsMap(map);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'chats (peerUserId)');
-      }
+    const unsubPeer = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          peerQuery,
+          snap => {
+            const map: Record<string, Chat> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              map[data.chatId] = data;
+            });
+            setPeerChatsMap(map);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'chats (peerUserId)')
     );
 
     // Public channels & groups
     const publicQuery = query(collection(db, 'chats'), where('visibility', '==', 'public'));
-    const unsubPublic = onSnapshot(
-      publicQuery,
-      snap => {
-        const map: Record<string, Chat> = {};
-        snap.docs.forEach(d => {
-          const data = d.data() as Chat;
-          map[data.chatId] = data;
-        });
-        setPublicChatsMap(map);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'chats (public)');
-      }
+    const unsubPublic = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          publicQuery,
+          snap => {
+            const map: Record<string, Chat> = {};
+            snap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              map[data.chatId] = data;
+            });
+            setPublicChatsMap(map);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'chats (public)')
     );
 
     // Real-time automatic posts feed (public posts + user's own posts)
@@ -873,27 +922,31 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     };
 
-    const unsubPosts = onSnapshot(
-      publicPostsQuery,
-      { includeMetadataChanges: true },
-      snap => {
-        pubPostsList = snap.docs.map(d => d.data() as Post);
-        syncMergedPosts();
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'posts');
-      }
+    const unsubPosts = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          publicPostsQuery,
+          { includeMetadataChanges: true },
+          snap => {
+            pubPostsList = snap.docs.map(d => d.data() as Post);
+            syncMergedPosts();
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'posts')
     );
 
-    const unsubMyPosts = onSnapshot(
-      myPostsQuery,
-      { includeMetadataChanges: true },
-      snap => {
-        ownPostsList = snap.docs.map(d => d.data() as Post);
-        syncMergedPosts();
-      },
-      () => {}
+    const unsubMyPosts = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          myPostsQuery,
+          { includeMetadataChanges: true },
+          snap => {
+            ownPostsList = snap.docs.map(d => d.data() as Post);
+            syncMergedPosts();
+          },
+          onErr
+        )
     );
 
     // Outgoing & incoming calls
@@ -919,28 +972,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIncomingCall(ringingIncoming || null);
     };
 
-    const unsubCallerCalls = onSnapshot(
-      callerCallsQuery,
-      snap => {
-        callerCalls = snap.docs.map(d => d.data() as CallSession);
-        syncCalls();
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'calls (caller)');
-      }
+    const unsubCallerCalls = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          callerCallsQuery,
+          snap => {
+            callerCalls = snap.docs.map(d => d.data() as CallSession);
+            syncCalls();
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'calls (caller)')
     );
 
-    const unsubCalleeCalls = onSnapshot(
-      calleeCallsQuery,
-      snap => {
-        calleeCalls = snap.docs.map(d => d.data() as CallSession);
-        syncCalls();
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, 'calls (callee)');
-      }
+    const unsubCalleeCalls = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          calleeCallsQuery,
+          snap => {
+            calleeCalls = snap.docs.map(d => d.data() as CallSession);
+            syncCalls();
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, 'calls (callee)')
     );
 
     // User's own profile folders
@@ -948,18 +1003,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       collection(db, 'users', uid, 'profile_folders'),
       where('userId', '==', uid)
     );
-    const unsubFolders = onSnapshot(
-      foldersQuery,
-      snap => {
-        const list = snap.docs
-          .map(d => d.data() as ProfileFolder)
-          .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
-        setMyProfileFolders(list);
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, `users/${uid}/profile_folders`);
-      }
+    const unsubFolders = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          foldersQuery,
+          snap => {
+            const list = snap.docs
+              .map(d => d.data() as ProfileFolder)
+              .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+            setMyProfileFolders(list);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/profile_folders`)
     );
 
     return () => {
@@ -1153,8 +1209,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           getSyncCachedMediaUrl(item.localPreviewUrl, item.messageId) ||
           item.localPreviewUrl ||
           '',
+        mediaName: item.mediaFilename,
+        mediaSize: item.mediaSize,
         duration: item.duration,
-        status: 'pending',
+        status: item.attempts > 0 && item.lastError ? 'error' : 'pending',
+        localError: item.lastError,
         likesCount: 0,
         replyToId: item.replyTo?.messageId,
         replyToSender: item.replyTo?.senderName,
@@ -1371,6 +1430,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   ? 'image/jpeg'
                   : m.type === 'voice'
                   ? 'audio/webm'
+                  : m.type === 'file'
+                  ? 'application/octet-stream'
                   : 'video/mp4';
               void cacheMediaUrlForOffline(m.mediaUrl, m.messageId, fallbackMime);
             }
@@ -1384,15 +1445,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       where('chatId', '==', chatId),
       where('role', 'in', ['owner', 'admin', 'moderator', 'member'])
     );
-    const unsubMembers = onSnapshot(
-      membersQuery,
-      snap => {
-        setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
-      },
-      err => {
-        if (isRecoverableFirestoreWatchError(err)) return;
-        handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`);
-      }
+    const unsubMembers = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          membersQuery,
+          snap => {
+            setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`)
     );
 
     let unsubMessages1: (() => void) | null = null;
@@ -1404,18 +1466,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         where('chatId', '==', chatId),
         where('chatVisibility', '==', 'public')
       );
-      unsubMessages1 = onSnapshot(
-        pubMsgQuery,
-        snap => {
-          const list = snap.docs
-            .map(d => d.data() as Message)
-            .sort((a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId));
-          persistAndCacheMessages(list);
-        },
-        err => {
-          if (isRecoverableFirestoreWatchError(err)) return;
-          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages`);
-        }
+      unsubMessages1 = subscribeWithRecovery(
+        onErr =>
+          onSnapshot(
+            pubMsgQuery,
+            snap => {
+              const list = snap.docs
+                .map(d => d.data() as Message)
+                .sort((a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId));
+              persistAndCacheMessages(list);
+            },
+            onErr
+          ),
+        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages`)
       );
     } else {
       let sentMsgs: Message[] = [];
@@ -1441,28 +1504,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         where('recipientId', '==', uid)
       );
 
-      unsubMessages1 = onSnapshot(
-        sentQuery,
-        snap => {
-          sentMsgs = snap.docs.map(d => d.data() as Message);
-          mergePrivateMsgs();
-        },
-        err => {
-          if (isRecoverableFirestoreWatchError(err)) return;
-          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`);
-        }
+      unsubMessages1 = subscribeWithRecovery(
+        onErr =>
+          onSnapshot(
+            sentQuery,
+            snap => {
+              sentMsgs = snap.docs.map(d => d.data() as Message);
+              mergePrivateMsgs();
+            },
+            onErr
+          ),
+        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`)
       );
 
-      unsubMessages2 = onSnapshot(
-        recQuery,
-        snap => {
-          receivedMsgs = snap.docs.map(d => d.data() as Message);
-          mergePrivateMsgs();
-        },
-        err => {
-          if (isRecoverableFirestoreWatchError(err)) return;
-          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`);
-        }
+      unsubMessages2 = subscribeWithRecovery(
+        onErr =>
+          onSnapshot(
+            recQuery,
+            snap => {
+              receivedMsgs = snap.docs.map(d => d.data() as Message);
+              mergePrivateMsgs();
+            },
+            onErr
+          ),
+        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`)
       );
     }
 
@@ -1473,6 +1538,36 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (unsubMessages2) unsubMessages2();
     };
   }, [activeChat?.chatId, activeChat?.visibility, firebaseUser, profile, hasCloudAuth]);
+
+  // Automatically mark unread incoming messages as 'read' when the user views an active chat online
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || !hasCloudAuth || !isOnline || !activeChat?.chatId) return;
+    const chatId = activeChat.chatId;
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) return;
+
+    const unreadIncoming = rawMessages.filter(
+      m =>
+        m.chatId === chatId &&
+        m.senderId !== uid &&
+        m.senderId !== 'mender_security_bot' &&
+        m.status !== 'read' &&
+        m.status !== 'pending' &&
+        m.status !== 'error'
+    );
+    if (unreadIncoming.length === 0) return;
+
+    const batch = writeBatch(db);
+    unreadIncoming.slice(0, 20).forEach(m => {
+      batch.update(doc(db, 'chats', chatId, 'messages', m.messageId), {
+        status: 'read',
+        updatedAt: serverTimestamp(),
+      });
+    });
+    batch.commit().catch(() => {
+      // Ignore transient offline or permission errors when updating read status
+    });
+  }, [activeChat?.chatId, firebaseUser?.uid, hasCloudAuth, isOnline, rawMessages]);
 
   const watchTypingIdsKey = React.useMemo(() => {
     if (!firebaseUser || !profile || !hasCloudAuth) return '';
@@ -2450,7 +2545,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       for (const item of queued) {
         if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        const msgRef = doc(db, 'chats', item.chatId, 'messages', item.messageId);
         try {
+          // Idempotency guard: if this message already reached Firestore, remove from outbox without duplicating
+          const existingSnap = await getDoc(msgRef).catch(() => null);
+          if (existingSnap?.exists()) {
+            await removeOutboxMessage(item.messageId);
+            setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
+            setLastSyncedAt(Date.now());
+            continue;
+          }
+
           let uploadedUrl = '';
           if (item.mediaBlob) {
             const folder =
@@ -2458,6 +2563,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ? 'voice'
                 : item.type === 'video_circle'
                 ? 'video_circles'
+                : item.type === 'file'
+                ? 'documents'
                 : 'messages';
             const fname = item.mediaFilename || `${item.type}_${item.createdAtMs}.webm`;
             uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname);
@@ -2466,7 +2573,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           const batch = writeBatch(db);
-          const msgRef = doc(db, 'chats', item.chatId, 'messages', item.messageId);
           const newMsg: Record<string, any> = {
             messageId: item.messageId,
             chatId: item.chatId,
@@ -2484,6 +2590,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (item.mediaFilename) {
+            newMsg.mediaName = item.mediaFilename.slice(0, 255);
+          }
+          if (typeof item.mediaSize === 'number' && item.mediaSize >= 0) {
+            newMsg.mediaSize = Math.round(item.mediaSize);
+          }
           if (item.replyTo?.messageId) {
             newMsg.replyToId = sanitizeId(item.replyTo.messageId);
             newMsg.replyToSender = (item.replyTo.senderName || 'Собеседник').slice(0, 80);
@@ -2510,6 +2622,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
           setLastSyncedAt(Date.now());
         } catch (err: any) {
+          const errCode = String(err?.code || '').toLowerCase();
+          if (errCode.includes('already-exists')) {
+            await removeOutboxMessage(item.messageId);
+            setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
+            continue;
+          }
           const updatedItem: OfflineOutboxMessage = {
             ...item,
             attempts: (item.attempts || 0) + 1,
@@ -2526,7 +2644,31 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isFlushingOutboxRef.current = false;
       setIsSyncingOutbox(false);
     }
-  }, [firebaseUser, profile, hasCloudAuth]);
+  }, [firebaseUser, profile, hasCloudAuth, isOnline]);
+
+  const retryOutboxMessage = useCallback(
+    async (messageId: string) => {
+      const target = pendingOutbox.find(item => item.messageId === messageId);
+      if (target) {
+        const resetItem: OfflineOutboxMessage = {
+          ...target,
+          attempts: 0,
+          lastError: undefined,
+        };
+        await enqueueOutboxMessage(resetItem);
+        setPendingOutbox(prev =>
+          prev.map(x => (x.messageId === messageId ? resetItem : x))
+        );
+      }
+      await syncOfflineOutboxNow();
+    },
+    [pendingOutbox, syncOfflineOutboxNow]
+  );
+
+  const discardOutboxMessage = useCallback(async (messageId: string) => {
+    await removeOutboxMessage(messageId);
+    setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
+  }, []);
 
   // Automatically flush offline outbox whenever network returns or pending items exist
   useEffect(() => {
@@ -2579,6 +2721,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
     const cleanContent = (params.content || 'Медиасообщение').trim().slice(0, 4000);
     const createdAtMs = Date.now();
+    const attachedName =
+      params.mediaBlobOrFile instanceof File
+        ? params.mediaBlobOrFile.name
+        : msgType === 'file'
+        ? cleanContent.slice(0, 120)
+        : `${msgType}_${createdAtMs}.webm`;
+    const attachedSize = params.mediaBlobOrFile?.size;
 
     let localPreviewUrl = '';
     if (params.mediaBlobOrFile) {
@@ -2587,6 +2736,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ? 'image/jpeg'
           : msgType === 'voice'
           ? 'audio/webm'
+          : msgType === 'file'
+          ? 'application/octet-stream'
           : 'video/mp4';
       localPreviewUrl = await saveLocalMediaBlobForOffline(
         messageId,
@@ -2617,11 +2768,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       type: msgType,
       content: cleanContent,
       mediaBlob: params.mediaBlobOrFile || null,
-      mediaFilename:
-        params.mediaBlobOrFile instanceof File
-          ? params.mediaBlobOrFile.name
-          : `${msgType}_${createdAtMs}.webm`,
+      mediaFilename: attachedName,
       mediaMimeType: params.mediaBlobOrFile?.type || '',
+      mediaSize: typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
       localPreviewUrl,
       duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
       replyTo: params.replyTo || null,
@@ -2647,6 +2796,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         type: msgType,
         content: cleanContent,
         mediaUrl: localPreviewUrl,
+        mediaName: msgType === 'file' ? attachedName.slice(0, 255) : undefined,
+        mediaSize: msgType === 'file' && typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
         duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
         status: 'sent',
         likesCount: 0,
@@ -2704,12 +2855,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             ? 'voice'
             : msgType === 'video_circle'
             ? 'video_circles'
+            : msgType === 'file'
+            ? 'documents'
             : 'messages';
-        const filename =
-          params.mediaBlobOrFile instanceof File
-            ? params.mediaBlobOrFile.name
-            : `${msgType}_${createdAtMs}.webm`;
-        mediaUrl = await uploadMediaFile(params.mediaBlobOrFile, myUid, folder, filename);
+        mediaUrl = await uploadMediaFile(params.mediaBlobOrFile, myUid, folder, attachedName);
       }
 
       const batch = writeBatch(db);
@@ -2731,6 +2880,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       };
+      if (attachedName && msgType === 'file') {
+        newMsg.mediaName = attachedName.slice(0, 255);
+      }
+      if (typeof attachedSize === 'number' && attachedSize >= 0 && msgType === 'file') {
+        newMsg.mediaSize = Math.round(attachedSize);
+      }
 
       if (params.replyTo?.messageId) {
         newMsg.replyToId = sanitizeId(params.replyTo.messageId);
@@ -4759,6 +4914,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastSyncedAt,
         checkNetworkNow,
         syncOfflineOutboxNow,
+        retryOutboxMessage,
+        discardOutboxMessage,
         setActiveTab,
         setActiveChatId,
         setSearchQuery,

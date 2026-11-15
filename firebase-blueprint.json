@@ -167,7 +167,7 @@
         "peerUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "membersCount": { "type": "integer" },
         "lastMessageText": { "type": "string", "maxLength": 500 },
-        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle"] },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file"] },
         "lastMessageSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -233,9 +233,11 @@
         "senderAvatar": { "type": "string", "maxLength": 2000 },
         "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "chatVisibility": { "type": "string", "enum": ["public", "private"] },
-        "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle"] },
+        "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file"] },
         "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
         "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaName": { "type": "string", "maxLength": 255 },
+        "mediaSize": { "type": "integer" },
         "duration": { "type": "integer" },
         "status": { "type": "string", "enum": ["sent", "delivered", "read"] },
         "likesCount": { "type": "integer" },
@@ -736,6 +738,39 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Friend request or accepted friendship between two Mender users.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "toUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "fromUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "fromAvatar": { "type": "string", "maxLength": 2000 },
+        "toName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "toUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "toAvatar": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "fromUid",
+        "toUid",
+        "fromName",
+        "fromUsername",
+        "fromAvatar",
+        "toName",
+        "toUsername",
+        "toAvatar",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -850,6 +885,10 @@
     "/reports/{reportId}": {
       "schema": "Report",
       "description": "Submitted moderation reports."
+    },
+    "/friend_requests/{requestId}": {
+      "schema": "FriendRequest",
+      "description": "Cross-platform incoming/outgoing friend requests and accepted friends list."
     }
   }
 }

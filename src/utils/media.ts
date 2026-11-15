@@ -84,7 +84,9 @@ export function normalizePlayableBlob(blob: Blob, fallbackMime = 'video/mp4'): B
     blob.type &&
     (blob.type.startsWith('video/') ||
       blob.type.startsWith('audio/') ||
-      blob.type.startsWith('image/'))
+      blob.type.startsWith('image/') ||
+      blob.type.startsWith('application/') ||
+      blob.type.startsWith('text/'))
   ) {
     if (blob.type === 'video/quicktime') {
       return new Blob([blob], { type: 'video/mp4' });
@@ -483,7 +485,7 @@ export function getSyncCachedMediaUrl(rawUrl?: string | null, mediaIdHint?: stri
 export async function uploadMediaFile(
   fileOrBlob: File | Blob,
   uid: string,
-  folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers',
+  folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents',
   filename = 'media',
   maxDataUrlChars = 320000
 ): Promise<string> {
@@ -495,7 +497,7 @@ export async function uploadMediaFile(
     const uploadResult = await Promise.race([
       uploadBytes(storageRef, fileOrBlob),
       new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Storage upload timeout')), 2500)
+        setTimeout(() => reject(new Error('Storage upload timeout')), 4000)
       ),
     ]);
     const downloadUrl = await getDownloadURL(uploadResult.ref);
@@ -509,7 +511,7 @@ export async function uploadMediaFile(
       return await compressImageToDataUrl(fileOrBlob, 1080, 0.78, maxDataUrlChars);
     }
 
-    // For video or audio: if small enough to fit directly in Firestore, store as Data URL
+    // For video, audio, or document: if small enough to fit directly in Firestore, store as Data URL
     if (fileOrBlob.size <= 450 * 1024) {
       try {
         const directDataUrl = await blobToDataUrl(fileOrBlob);
@@ -521,7 +523,7 @@ export async function uploadMediaFile(
       }
     }
 
-    // Store full video/audio Blob in IndexedDB + memory cache so large videos/files work without errors
+    // Store full video/audio/document Blob in IndexedDB + memory cache so large files work without errors
     const mediaId = `media_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const localObjUrl = URL.createObjectURL(fileOrBlob);
     memoryBlobUrlCache.set(mediaId, localObjUrl);

@@ -1,0 +1,14 @@
+{
+  "fileName": "Mender-Lite-Android.apk",
+  "version": "7.6.0-lite",
+  "buildNumber": 11,
+  "architecture": "Capacitor 8 + Android Gradle (minSdk 24 / targetSdk 34)",
+  "realApkCompiled": false,
+  "gradleProjectReady": true,
+  "sizeBytes": 5495922,
+  "sizeKB": 5367,
+  "sizeMB": 5.24,
+  "maxLimitMB": 20,
+  "filesBundled": 21,
+  "builtAt": "2026-11-15T18:31:12.529Z"
+}

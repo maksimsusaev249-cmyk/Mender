@@ -46,6 +46,9 @@ import {
   ArchiveRestore,
   Info,
   Clock,
+  FileText,
+  AlertCircle,
+  RotateCcw,
 } from 'lucide-react';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from './CreateGroupModal';
@@ -138,6 +141,8 @@ export const ChatWindow: React.FC = () => {
     openUserProfile,
     joinPublicChat,
     getEffectiveWallpaper,
+    retryOutboxMessage,
+    discardOutboxMessage,
   } = useChat();
   const { profile, blockUser, unblockUser, isUserBlocked, submitReport } = useAuth();
 
@@ -208,6 +213,7 @@ export const ChatWindow: React.FC = () => {
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const docInputRef = useRef<HTMLInputElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const visibleMessages = useMemo(() => {
@@ -658,18 +664,35 @@ export const ChatWindow: React.FC = () => {
     setTimeout(() => textInputRef.current?.focus(), 50);
   };
 
-  const sendMediaFile = async (file: File) => {
+  const formatFileSize = (bytes?: number): string => {
+    if (!bytes || bytes <= 0) return '';
+    if (bytes < 1024) return `${bytes} Б`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+  };
+
+  const sendMediaFile = async (file: File, forceDocument = false) => {
     if (!file || uploadingMedia || blockedOtherUser || !canPostInChannel) return;
-    if (!file.type.startsWith('image/') && !file.type.startsWith('video/')) return;
     setUploadingMedia(true);
     setShowAttachmentsMenu(false);
     try {
-      const isVideo = file.type.startsWith('video/');
-      await sendMessage({
-        content: isVideo ? 'Видеозапись' : 'Фотография',
-        type: isVideo ? 'video' : 'image',
-        mediaBlobOrFile: file,
-      });
+      const isVideo = !forceDocument && file.type.startsWith('video/');
+      const isImage = !forceDocument && file.type.startsWith('image/');
+      if (isVideo || isImage) {
+        await sendMessage({
+          content: isVideo ? 'Видеозапись' : 'Фотография',
+          type: isVideo ? 'video' : 'image',
+          mediaBlobOrFile: file,
+        });
+      } else {
+        await sendMessage({
+          content: file.name || 'Документ',
+          type: 'file',
+          mediaBlobOrFile: file,
+          mediaName: file.name || 'document',
+          mediaSize: file.size || 0,
+        });
+      }
     } finally {
       setUploadingMedia(false);
     }
@@ -678,9 +701,17 @@ export const ChatWindow: React.FC = () => {
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      await sendMediaFile(file);
+      await sendMediaFile(file, false);
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
+  };
+
+  const handleDocFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      await sendMediaFile(file, true);
+    }
+    if (docInputRef.current) docInputRef.current.value = '';
   };
 
   const handleComposerPaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
@@ -688,7 +719,7 @@ export const ChatWindow: React.FC = () => {
     if (!items) return;
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
-      if (item.kind === 'file' && (item.type.startsWith('image/') || item.type.startsWith('video/'))) {
+      if (item.kind === 'file') {
         const file = item.getAsFile();
         if (file) {
           e.preventDefault();
@@ -944,7 +975,7 @@ export const ChatWindow: React.FC = () => {
           <div className="bg-white border border-[#E1E3E6] rounded-2xl px-6 py-4 shadow-lg flex items-center gap-3">
             <Upload className="w-5 h-5 text-[#0077FF]" />
             <span className="text-sm font-semibold text-[#19191A]">
-              Отпустите фото или видео для отправки в чат
+              Отпустите фото, видео или документ для отправки в чат
             </span>
           </div>
         </div>
@@ -1776,6 +1807,57 @@ export const ChatWindow: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Document / File Attachment */}
+                      {msg.type === 'file' && (
+                        <div
+                          className={`flex items-center gap-3 p-2.5 rounded-xl border min-w-[210px] max-w-[300px] ${
+                            isMe
+                              ? 'bg-white/65 border-[#0077FF]/25'
+                              : 'bg-[#F7F8FA] border-[#E1E3E6]'
+                          }`}
+                        >
+                          <div className="w-10 h-10 rounded-xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center shrink-0">
+                            <FileText className="w-5 h-5" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-[#19191A] truncate">
+                              {renderHighlightedText(msg.mediaName || msg.content || 'Документ')}
+                            </div>
+                            <div className="text-[11px] text-[#626D7A] tabular-nums">
+                              {formatFileSize(msg.mediaSize) || 'Документ'}
+                            </div>
+                          </div>
+                          {msg.mediaUrl && (
+                            <button
+                              type="button"
+                              onClick={async e => {
+                                e.stopPropagation();
+                                const fileName = msg.mediaName || msg.content || 'document';
+                                const resolved = await resolvePlayableMediaUrl(
+                                  msg.mediaUrl,
+                                  msg.messageId
+                                );
+                                if (!resolved) return;
+                                try {
+                                  const res = await fetch(resolved);
+                                  const blob = await res.blob();
+                                  await saveBlobOnDesktopOrBrowser(blob, fileName);
+                                } catch {
+                                  const a = document.createElement('a');
+                                  a.href = resolved;
+                                  a.download = fileName;
+                                  a.click();
+                                }
+                              }}
+                              className="w-8 h-8 rounded-lg bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] text-[#0077FF] flex items-center justify-center shrink-0 cursor-pointer"
+                              title="Скачать файл"
+                            >
+                              <Download className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      )}
+
                       {/* Timestamp & Delivery Status */}
                       <div
                         className={`flex items-center gap-1 mt-1 justify-end text-[10px] tabular-nums ${
@@ -1788,10 +1870,53 @@ export const ChatWindow: React.FC = () => {
                             <span title="Сохранено локально — отправится автоматически после подключения">
                               <Clock className="w-3.5 h-3.5 text-amber-600" />
                             </span>
+                          ) : msg.status === 'error' ? (
+                            <span
+                              className="inline-flex items-center gap-1 text-red-600"
+                              title={msg.localError || 'Ошибка отправки'}
+                            >
+                              <AlertCircle className="w-3.5 h-3.5" />
+                            </span>
+                          ) : msg.status === 'sent' ? (
+                            <span title="Отправлено">
+                              <Check className="w-3.5 h-3.5 text-[#626D7A]" />
+                            </span>
+                          ) : msg.status === 'delivered' ? (
+                            <span title="Доставлено">
+                              <CheckCheck className="w-3.5 h-3.5 text-[#626D7A]" />
+                            </span>
                           ) : (
-                            <CheckCheck className="w-3.5 h-3.5 text-[#0077FF]" />
+                            <span title="Прочитано">
+                              <CheckCheck className="w-3.5 h-3.5 text-[#0077FF]" />
+                            </span>
                           ))}
                       </div>
+                      {isMe && msg.status === 'error' && (
+                        <div className="flex items-center justify-end gap-1.5 mt-1.5 pt-1 border-t border-red-200/70">
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              void retryOutboxMessage(msg.messageId);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-white/90 hover:bg-white text-[10px] font-semibold text-[#0077FF] border border-[#0077FF]/30 flex items-center gap-1 cursor-pointer"
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            <span>Повторить</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={e => {
+                              e.stopPropagation();
+                              void discardOutboxMessage(msg.messageId);
+                            }}
+                            className="px-2 py-0.5 rounded-md bg-white/90 hover:bg-red-50 text-[10px] font-semibold text-red-600 border border-red-200 cursor-pointer"
+                            title="Удалить неотправленное сообщение из очереди"
+                          >
+                            Удалить
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Desktop Quick Hover Actions */}
@@ -2016,6 +2141,14 @@ export const ChatWindow: React.FC = () => {
                   <Camera className="w-4 h-4 text-[#0077FF]" />
                   <span>Видеокружочек</span>
                 </button>
+                <button
+                  type="button"
+                  onClick={() => docInputRef.current?.click()}
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#19191A] hover:bg-[#F2F3F5] transition-colors cursor-pointer"
+                >
+                  <FileText className="w-4 h-4 text-[#8B5CF6]" />
+                  <span>Документ или файл</span>
+                </button>
               </div>
             )}
 
@@ -2036,6 +2169,13 @@ export const ChatWindow: React.FC = () => {
               type="file"
               accept="image/*,video/*"
               onChange={handleFileChange}
+              className="hidden"
+            />
+            <input
+              ref={docInputRef}
+              type="file"
+              accept="*/*"
+              onChange={handleDocFileChange}
               className="hidden"
             />
 

@@ -28,6 +28,15 @@ service firebase.storage {
         && request.resource.contentType.matches('audio/(mpeg|mp3|wav|x-wav|ogg|webm|mp4|aac|flac|x-flac|m4a)');
     }
 
+    function isSafeDocumentContentType() {
+      return request.resource != null
+        && request.resource.contentType != null
+        && (
+          request.resource.contentType.matches('application/(pdf|zip|x-zip-compressed|msword|vnd\\.openxmlformats-officedocument\\..*|vnd\\.ms-.*|rtf|json|octet-stream)')
+          || request.resource.contentType.matches('text/(plain|csv|markdown)')
+        );
+    }
+
     function isValidAvatarImage() {
       return isSafeImageContentType() && request.resource.size <= 10 * 1024 * 1024;
     }
@@ -37,7 +46,7 @@ service firebase.storage {
     }
 
     function isValidChatMedia() {
-      return (isSafeImageContentType() || isSafeVideoContentType() || isSafeAudioContentType())
+      return (isSafeImageContentType() || isSafeVideoContentType() || isSafeAudioContentType() || isSafeDocumentContentType())
         && request.resource.size <= 25 * 1024 * 1024;
     }
 
@@ -64,6 +73,12 @@ service firebase.storage {
     }
 
     match /mender_messages/{userId}/{fileName} {
+      allow read: if isSignedIn();
+      allow create, update: if isOwner(userId) && isValidChatMedia();
+      allow delete: if isOwner(userId);
+    }
+
+    match /mender_documents/{userId}/{fileName} {
       allow read: if isSignedIn();
       allow create, update: if isOwner(userId) && isValidChatMedia();
       allow delete: if isOwner(userId);

@@ -3,7 +3,7 @@ export type PrivacyLevel = 'everyone' | 'contacts' | 'nobody';
 export type MemberRole = 'owner' | 'admin' | 'moderator' | 'member';
 export type ChatType = 'direct' | 'group' | 'channel';
 export type VisibilityType = 'public' | 'private';
-export type MessageType = 'text' | 'image' | 'video' | 'voice' | 'video_circle';
+export type MessageType = 'text' | 'image' | 'video' | 'voice' | 'video_circle' | 'file';
 
 export type WallpaperCategory =
   | 'space'
@@ -99,6 +99,23 @@ export interface Subscription {
   createdAt?: any;
 }
 
+export type FriendRequestStatus = 'pending' | 'accepted' | 'declined';
+
+export interface FriendRequest {
+  requestId: string;
+  fromUid: string;
+  toUid: string;
+  fromName: string;
+  fromUsername: string;
+  fromAvatar: string;
+  toName: string;
+  toUsername: string;
+  toAvatar: string;
+  status: FriendRequestStatus;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
 export interface UserMembership {
   userId: string;
   chatId: string;
@@ -153,8 +170,11 @@ export interface Message {
   type: MessageType;
   content: string;
   mediaUrl: string;
+  mediaName?: string;
+  mediaSize?: number;
   duration: number;
-  status: 'pending' | 'sent' | 'delivered' | 'read';
+  status: 'pending' | 'sent' | 'delivered' | 'read' | 'error';
+  localError?: string;
   likesCount: number;
   reactionEmoji?: string;
   replyToId?: string;

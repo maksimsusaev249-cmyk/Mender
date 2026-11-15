@@ -135,6 +135,34 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidFriendRequest(data) {
+      return data.keys().hasAll([
+        'requestId', 'fromUid', 'toUid',
+        'fromName', 'fromUsername', 'fromAvatar',
+        'toName', 'toUsername', 'toAvatar',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'requestId', 'fromUid', 'toUid',
+        'fromName', 'fromUsername', 'fromAvatar',
+        'toName', 'toUsername', 'toAvatar',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.requestId)
+      && isValidId(data.fromUid)
+      && isValidId(data.toUid)
+      && data.fromUid != data.toUid
+      && data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80
+      && data.fromUsername is string && data.fromUsername.size() >= 1 && data.fromUsername.size() <= 40
+      && data.fromAvatar is string && data.fromAvatar.size() <= 2000
+      && data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 80
+      && data.toUsername is string && data.toUsername.size() >= 1 && data.toUsername.size() <= 40
+      && data.toAvatar is string && data.toAvatar.size() <= 2000
+      && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'accepted', 'declined']
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
     function isValidWallpaperConfig(data) {
       return data.keys().hasAll([
         'scopeId', 'userId', 'wallpaperId', 'sourceType', 'imageUrl',
@@ -223,7 +251,7 @@ service cloud.firestore {
       && isValidId(data.peerUserId)
       && data.membersCount is int && data.membersCount >= 1
       && data.lastMessageText is string && data.lastMessageText.size() <= 500
-      && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle']
+      && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file']
       && isValidId(data.lastMessageSenderId)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -249,6 +277,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'messageId', 'chatId', 'senderId', 'senderName', 'senderAvatar',
         'recipientId', 'chatVisibility', 'type', 'content', 'mediaUrl',
+        'mediaName', 'mediaSize',
         'duration', 'status', 'likesCount', 'reactionEmoji',
         'replyToId', 'replyToSender', 'replyToText', 'forwardedFromName',
         'deletedForUserIds', 'createdAt', 'updatedAt'
@@ -260,9 +289,11 @@ service cloud.firestore {
       && data.senderAvatar is string && data.senderAvatar.size() <= 2000
       && isValidId(data.recipientId)
       && data.chatVisibility is string && data.chatVisibility.size() <= 20 && data.chatVisibility in ['public', 'private']
-      && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle']
+      && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file']
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
       && data.mediaUrl is string && data.mediaUrl.size() <= 800000
+      && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 255))
+      && (!('mediaSize' in data) || (data.mediaSize is int && data.mediaSize >= 0))
       && data.duration is int && data.duration >= 0 && data.duration <= 3600
       && data.status is string && data.status.size() <= 20 && data.status in ['sent', 'delivered', 'read']
       && data.likesCount is int && data.likesCount >= 0
@@ -1502,6 +1533,46 @@ service cloud.firestore {
         && incoming().createdAt == request.time;
 
       allow update, delete: if false;
+    }
+
+    match /friend_requests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidId(requestId)
+        && (
+          resource == null
+          || isOwner(existing().fromUid)
+          || isOwner(existing().toUid)
+        );
+
+      allow list: if isSignedIn()
+        && (isOwner(existing().fromUid) || isOwner(existing().toUid));
+
+      allow create: if isVerified()
+        && isValidId(requestId)
+        && isValidFriendRequest(incoming())
+        && incoming().requestId == requestId
+        && isOwner(incoming().fromUid)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(requestId)
+        && isValidFriendRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().fromUid == existing().fromUid
+        && incoming().toUid == existing().toUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        && (
+          (isOwner(existing().toUid) && existing().status == 'pending' && incoming().status in ['accepted', 'declined'])
+          || (isOwner(existing().fromUid) && existing().status == 'declined' && incoming().status == 'pending')
+        );
+
+      allow delete: if isVerified()
+        && isValidId(requestId)
+        && (isOwner(existing().fromUid) || isOwner(existing().toUid));
     }
 
     match /mender_videos/{videoId} {

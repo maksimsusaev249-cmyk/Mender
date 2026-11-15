@@ -1,5 +1,11 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import {
+  getAuth,
+  GoogleAuthProvider,
+  setPersistence,
+  indexedDBLocalPersistence,
+  browserLocalPersistence,
+} from 'firebase/auth';
 import {
   initializeFirestore,
   getFirestore,
@@ -33,6 +39,14 @@ export const db = initPersistentDb();
 export const auth = getAuth(app);
 export const storage = getStorage(app);
 export const googleProvider = new GoogleAuthProvider();
+googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export const authPersistenceReady: Promise<void> = setPersistence(
+  auth,
+  indexedDBLocalPersistence
+)
+  .catch(() => setPersistence(auth, browserLocalPersistence))
+  .catch(() => {});
 
 export enum OperationType {
   CREATE = 'create',

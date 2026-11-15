@@ -21,7 +21,7 @@ import { CreateGroupModal } from '../chats/CreateGroupModal';
 
 export const Sidebar: React.FC = () => {
   const { activeTab, setActiveTab, chats } = useChat();
-  const { privateData, lockSessionWithPin, logout } = useAuth();
+  const { privateData, incomingFriendRequests, lockSessionWithPin, logout } = useAuth();
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [createChatModalType, setCreateChatModalType] = useState<
     'direct' | 'group' | 'channel' | null
@@ -31,7 +31,7 @@ export const Sidebar: React.FC = () => {
 
   const navItems = [
     { id: 'chats', tab: 'chats', label: 'Чаты', icon: MessageSquare, count: activeChatsCount },
-    { id: 'people', tab: 'people', label: 'Люди', icon: UserCheck },
+    { id: 'people', tab: 'people', label: 'Люди', icon: UserCheck, count: incomingFriendRequests.length },
     { id: 'feed', tab: 'feed', label: 'Новости', icon: Newspaper },
     { id: 'video', tab: 'video', label: 'Видео', icon: Film },
     { id: 'music', tab: 'music', label: 'Музыка', icon: Music },

@@ -1,0 +1,81 @@
+name: Build Mender Android APK (Capacitor + Gradle)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+
+      - name: Setup Java JDK 21 for Android Gradle
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Verify TypeScript & security tests
+        run: |
+          npm run lint
+          npm run test:security
+
+      - name: Build production web bundle (Vite)
+        run: npm run build
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL || 'https://mender-sigma.vercel.app' }}
+
+      - name: Sync web bundle into Capacitor Android project
+        run: npx cap sync android
+
+      - name: Make gradlew executable & assemble Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+
+      - name: Rename and prepare APK artifact
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk public/Mender-Lite-Android.apk
+          ls -lh public/Mender-Lite-Android.apk
+
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Mender-Android-APK
+          path: |
+            public/Mender-Lite-Android.apk
+            android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach Android APK to GitHub Release (on tag push v*)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            public/Mender-Lite-Android.apk

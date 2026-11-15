@@ -2521,23 +2521,26 @@ export const SettingsView: React.FC = () => {
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-[#0B1E36] flex items-center gap-1.5">
                     <Smartphone className="w-4 h-4 text-[#0077FF]" />
-                    <span>Android APK — Облегчённая сборка (Lite ≤ 20 МБ):</span>
+                    <span>Android APK — Нативный проект Capacitor + Gradle:</span>
                   </div>
                   <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#0077FF] text-white">
-                    ~1.5 МБ · arm64-v8a
+                    minSdk 24 · targetSdk 34
                   </span>
                 </div>
                 <p className="text-[#2C3138] leading-relaxed">
-                  Компактная сборка без лишних движков (использует системный Android WebView + сжатие ресурсов R8/Deflate), весит менее 20 МБ:
+                  В репозитории подготовлен полноценный Android-проект в папке <code>/android</code> и автосборка GitHub Actions (<code>.github/workflows/build-android-apk.yml</code>). Вы также можете установить веб-приложение (PWA) на главный экран в 1 клик или собрать APK командой <code>cd android &amp;&amp; ./gradlew assembleDebug</code>:
                 </p>
-                <a
-                  href="/Mender-Lite-Android.apk"
-                  download="Mender-Lite-Android.apk"
-                  className="v7-btn justify-center py-2 text-xs w-full"
-                >
-                  <Download className="w-4 h-4 shrink-0" />
-                  <span>Скачать Mender-Lite-Android.apk (≤ 20 МБ)</span>
-                </a>
+                <div className="flex flex-wrap gap-2">
+                  <a
+                    href="https://github.com/maksimsusaev249-cmyk/Mender/actions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="v7-btn justify-center py-2 text-xs flex-1"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>Открыть сборки APK (GitHub Actions)</span>
+                  </a>
+                </div>
               </div>
 
               <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">

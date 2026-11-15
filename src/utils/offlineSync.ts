@@ -17,6 +17,7 @@ export interface OfflineOutboxMessage {
   mediaBlob?: Blob | null;
   mediaFilename?: string;
   mediaMimeType?: string;
+  mediaSize?: number;
   localPreviewUrl?: string;
   duration: number;
   replyTo?: { messageId: string; senderName: string; content: string } | null;

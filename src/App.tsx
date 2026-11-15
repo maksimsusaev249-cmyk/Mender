@@ -37,7 +37,13 @@ import {
   Download,
   CheckCircle2,
   Loader2,
+  Mail,
 } from 'lucide-react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapApp } from '@capacitor/app';
+import { Network as CapNetwork } from '@capacitor/network';
+import { SplashScreen } from '@capacitor/splash-screen';
+import { StatusBar, Style as StatusBarStyle } from '@capacitor/status-bar';
 import {
   APP_VERSION_FULL,
   APP_BUILD_NUMBER,
@@ -60,12 +66,18 @@ const MainMessenger: React.FC = () => {
     isPinVerified,
     needsOnboarding,
     needsPinSetup,
+    isEmailVerificationPending,
+    resendVerificationEmail,
+    refreshEmailVerification,
   } = useAuth();
   const {
     activeTab,
     setActiveTab,
     activeChatId,
+    setActiveChatId,
     activeChat,
+    viewedUserProfile,
+    closeUserProfile,
     isOnline,
     isCheckingNetwork,
     pendingOutboxCount,
@@ -101,6 +113,9 @@ const MainMessenger: React.FC = () => {
     }
   };
 
+  const [verifyingEmailBannerBusy, setVerifyingEmailBannerBusy] = useState(false);
+  const [emailBannerNotice, setEmailBannerNotice] = useState<string | null>(null);
+
   useEffect(() => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
@@ -119,6 +134,77 @@ const MainMessenger: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
+
+  // Native Android (Capacitor) lifecycle, status bar, hardware back button & network listener
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return;
+
+    SplashScreen.hide().catch(() => {});
+    StatusBar.setStyle({
+      style: themeMode === 'dark' ? StatusBarStyle.Dark : StatusBarStyle.Light,
+    }).catch(() => {});
+    StatusBar.setBackgroundColor({
+      color: themeMode === 'dark' ? '#13161B' : '#FFFFFF',
+    }).catch(() => {});
+
+    let backListenerHandle: { remove: () => Promise<void> } | null = null;
+    let netListenerHandle: { remove: () => Promise<void> } | null = null;
+
+    CapApp.addListener('backButton', () => {
+      if (showVersionModal) {
+        setShowVersionModal(false);
+      } else if (showSearchModal) {
+        setShowSearchModal(false);
+      } else if (showWallpaperModal) {
+        setShowWallpaperModal(false);
+      } else if (createModalType) {
+        setCreateModalType(null);
+      } else if (viewedUserProfile) {
+        closeUserProfile();
+      } else if (activeTab === 'chats' && activeChatId) {
+        setActiveChatId(null);
+      } else if (activeTab !== 'chats') {
+        setActiveTab('chats');
+      } else {
+        CapApp.minimizeApp().catch(() => {});
+      }
+    })
+      .then(h => {
+        backListenerHandle = h;
+      })
+      .catch(() => {});
+
+    CapNetwork.addListener('networkStatusChange', status => {
+      if (status.connected) {
+        void checkNetworkNow().then(() => syncOfflineOutboxNow());
+      } else {
+        void checkNetworkNow();
+      }
+    })
+      .then(h => {
+        netListenerHandle = h;
+      })
+      .catch(() => {});
+
+    return () => {
+      backListenerHandle?.remove().catch(() => {});
+      netListenerHandle?.remove().catch(() => {});
+    };
+  }, [
+    themeMode,
+    showVersionModal,
+    showSearchModal,
+    showWallpaperModal,
+    createModalType,
+    viewedUserProfile,
+    closeUserProfile,
+    activeTab,
+    activeChatId,
+    setActiveChatId,
+    setActiveTab,
+    checkNetworkNow,
+    syncOfflineOutboxNow,
+  ]);
 
   const isMobileChatOpen = activeTab === 'chats' && Boolean(activeChatId && activeChat);
 
@@ -291,6 +377,55 @@ const MainMessenger: React.FC = () => {
           >
             Синхронизировать
           </button>
+        </div>
+      )}
+
+      {/* Индикатор подтверждения Email для полной облачной синхронизации Firestore */}
+      {isEmailVerificationPending && (
+        <div className="bg-[#EBF3FF] border-b border-[#B8D9FF] text-[#0B1E36] px-3 py-1.5 text-xs font-medium flex flex-wrap items-center justify-center gap-2 z-30 shrink-0">
+          <Mail className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+          <span className="truncate">
+            Подтвердите вашу почту ({firebaseUser?.email}) для полной облачной синхронизации чатов и друзей между Web, Android и Windows.
+            {emailBannerNotice ? ` · ${emailBannerNotice}` : ''}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={verifyingEmailBannerBusy}
+              onClick={async () => {
+                setVerifyingEmailBannerBusy(true);
+                try {
+                  const verified = await refreshEmailVerification();
+                  setEmailBannerNotice(
+                    verified ? 'Почта подтверждена!' : 'Письмо ещё не подтверждено'
+                  );
+                } finally {
+                  setVerifyingEmailBannerBusy(false);
+                }
+              }}
+              className="px-2 py-0.5 rounded bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+            >
+              Я подтвердил почту
+            </button>
+            <button
+              type="button"
+              disabled={verifyingEmailBannerBusy}
+              onClick={async () => {
+                setVerifyingEmailBannerBusy(true);
+                try {
+                  await resendVerificationEmail();
+                  setEmailBannerNotice('Письмо отправлено повторно');
+                } catch {
+                  setEmailBannerNotice('Подождите минуту перед повторной отправкой');
+                } finally {
+                  setVerifyingEmailBannerBusy(false);
+                }
+              }}
+              className="px-2 py-0.5 rounded bg-white hover:bg-[#F2F4F7] border border-[#B8D9FF] text-[#0077FF] text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+            >
+              Отправить письмо ещё раз
+            </button>
+          </div>
         </div>
       )}
 

@@ -7,6 +7,8 @@ import {
   Phone,
   Video,
   UserPlus,
+  UserCheck,
+  Clock,
   Check,
   Ban,
   Heart,
@@ -49,6 +51,11 @@ export const UserProfileModal: React.FC = () => {
     isUserBlocked,
     blockUser,
     unblockUser,
+    getFriendStatus,
+    sendFriendRequest,
+    acceptFriendRequest,
+    cancelFriendRequest,
+    removeFriend,
   } = useAuth();
 
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
@@ -62,6 +69,7 @@ export const UserProfileModal: React.FC = () => {
   const isMe = profile?.uid === viewedUserProfile.uid;
   const subscribed = isSubscribed(viewedUserProfile.uid);
   const blocked = isUserBlocked(viewedUserProfile.uid);
+  const friendStatus = getFriendStatus(viewedUserProfile.uid);
 
   const userPosts = posts.filter(p => p.authorId === viewedUserProfile.uid);
   const activeFolder = viewedUserFolders.find(f => f.folderId === selectedFolderId);
@@ -191,7 +199,7 @@ export const UserProfileModal: React.FC = () => {
 
           {/* Кнопки взаимодействия с пользователем */}
           {!isMe && (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <button
                 type="button"
                 onClick={handleMessageUser}
@@ -199,6 +207,47 @@ export const UserProfileModal: React.FC = () => {
               >
                 <MessageSquare className="w-4 h-4 shrink-0" />
                 <span>Написать</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (friendStatus === 'friends') void removeFriend(viewedUserProfile.uid);
+                  else if (friendStatus === 'incoming_pending')
+                    void acceptFriendRequest(viewedUserProfile.uid);
+                  else if (friendStatus === 'outgoing_pending')
+                    void cancelFriendRequest(viewedUserProfile.uid);
+                  else void sendFriendRequest(viewedUserProfile);
+                }}
+                className={`py-2.5 px-3 rounded-[8px] border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                  friendStatus === 'friends'
+                    ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-red-50 hover:border-red-200 hover:text-red-600'
+                    : friendStatus === 'incoming_pending'
+                    ? 'bg-[#E5EBF1] border-[#B8D9FF] text-[#0077FF]'
+                    : 'bg-white hover:bg-[#F2F3F5] border-[#E1E3E6] text-[#2C3138]'
+                }`}
+              >
+                {friendStatus === 'friends' ? (
+                  <>
+                    <UserCheck className="w-4 h-4 shrink-0" />
+                    <span>В друзьях</span>
+                  </>
+                ) : friendStatus === 'incoming_pending' ? (
+                  <>
+                    <Check className="w-4 h-4 shrink-0" />
+                    <span>Принять в друзья</span>
+                  </>
+                ) : friendStatus === 'outgoing_pending' ? (
+                  <>
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>Заявка отправлена</span>
+                  </>
+                ) : (
+                  <>
+                    <UserPlus className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span>Добавить в друзья</span>
+                  </>
+                )}
               </button>
 
               <button
@@ -230,7 +279,7 @@ export const UserProfileModal: React.FC = () => {
                     ? unblockUser(viewedUserProfile.uid)
                     : blockUser(viewedUserProfile.uid)
                 }
-                className={`py-2.5 px-3 rounded-[8px] border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                className={`col-span-2 sm:col-span-1 py-2.5 px-3 rounded-[8px] border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                   blocked
                     ? 'bg-[#E8F9E8] border-[#C8E6C9] text-[#2E7D32]'
                     : 'bg-[#FFEAEA] border-[#FFCCCC] text-[#E64646] hover:bg-[#FFD6D6]'

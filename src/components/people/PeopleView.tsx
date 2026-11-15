@@ -4,6 +4,9 @@ import { useAuth } from '../../context/AuthContext';
 import {
   Search,
   UserPlus,
+  UserCheck,
+  UserX,
+  Clock,
   MessageSquare,
   Phone,
   Check,
@@ -12,9 +15,9 @@ import {
 } from 'lucide-react';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { Avatar } from '../common/Avatar';
-import { UserPublic } from '../../types';
+import { FriendRequest, UserPublic } from '../../types';
 
-type PeopleFilter = 'all' | 'online' | 'subscriptions';
+type PeopleFilter = 'all' | 'friends' | 'incoming' | 'outgoing' | 'online' | 'subscriptions';
 
 export const PeopleView: React.FC = () => {
   const {
@@ -24,50 +27,91 @@ export const PeopleView: React.FC = () => {
     startDirectChatWithUser,
     startCall,
   } = useChat();
-  const { profile, isUserBlocked, isSubscribed, toggleSubscription } = useAuth();
+  const {
+    profile,
+    isUserBlocked,
+    isSubscribed,
+    toggleSubscription,
+    incomingFriendRequests,
+    outgoingFriendRequests,
+    friendsUids,
+    getFriendStatus,
+    sendFriendRequest,
+    acceptFriendRequest,
+    declineFriendRequest,
+    cancelFriendRequest,
+    removeFriend,
+  } = useAuth();
 
   const [queryText, setQueryText] = useState('');
   const [filter, setFilter] = useState<PeopleFilter>('all');
   const [showFindModal, setShowFindModal] = useState(false);
+  const [busyUid, setBusyUid] = useState<string | null>(null);
 
   const normalizedQuery = queryText.trim().toLowerCase();
+  const friendsSet = useMemo(() => new Set(friendsUids), [friendsUids]);
 
   const allPeople = useMemo(() => {
-    const seenUsernames = new Set<string>();
-    if (profile?.username) {
-      seenUsernames.add(profile.username.toLowerCase());
-    }
+    const seenUids = new Set<string>();
     return usersDirectory
       .filter(u => {
-        if (u.uid === profile?.uid || isUserBlocked(u.uid)) return false;
-        const uname = (u.username || '').toLowerCase();
-        if (uname && seenUsernames.has(uname)) return false;
-        if (uname) seenUsernames.add(uname);
+        if (!u.uid || u.uid === profile?.uid || isUserBlocked(u.uid)) return false;
+        if (seenUids.has(u.uid)) return false;
+        seenUids.add(u.uid);
         return true;
       })
       .sort((a, b) => {
+        const aFriend = friendsSet.has(a.uid) ? 1 : 0;
+        const bFriend = friendsSet.has(b.uid) ? 1 : 0;
+        if (aFriend !== bFriend) return bFriend - aFriend;
         const aOnline = a.status === 'online' && a.privacyLastSeen !== 'nobody' ? 1 : 0;
         const bOnline = b.status === 'online' && b.privacyLastSeen !== 'nobody' ? 1 : 0;
         if (aOnline !== bOnline) return bOnline - aOnline;
         return a.displayName.localeCompare(b.displayName, 'ru');
       });
-  }, [usersDirectory, profile?.uid, profile?.username, isUserBlocked]);
+  }, [usersDirectory, profile?.uid, isUserBlocked, friendsSet]);
 
   const counts = useMemo(() => {
     const online = allPeople.filter(
       u => u.status === 'online' && u.privacyLastSeen !== 'nobody'
     ).length;
+    const friends = allPeople.filter(u => friendsSet.has(u.uid)).length;
     const subscriptions = allPeople.filter(u => isSubscribed(u.uid)).length;
     return {
       all: allPeople.length,
+      friends,
+      incoming: incomingFriendRequests.length,
+      outgoing: outgoingFriendRequests.length,
       online,
       subscriptions,
     };
-  }, [allPeople, isSubscribed]);
+  }, [allPeople, friendsSet, incomingFriendRequests.length, outgoingFriendRequests.length, isSubscribed]);
+
+  const filteredIncoming = useMemo(() => {
+    return incomingFriendRequests.filter(req => {
+      if (!normalizedQuery) return true;
+      return (
+        req.fromName.toLowerCase().includes(normalizedQuery) ||
+        req.fromUsername.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [incomingFriendRequests, normalizedQuery]);
+
+  const filteredOutgoing = useMemo(() => {
+    return outgoingFriendRequests.filter(req => {
+      if (!normalizedQuery) return true;
+      return (
+        req.toName.toLowerCase().includes(normalizedQuery) ||
+        req.toUsername.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [outgoingFriendRequests, normalizedQuery]);
 
   const filteredPeople = useMemo(() => {
     return allPeople.filter(u => {
-      if (filter === 'online') {
+      if (filter === 'friends') {
+        if (!friendsSet.has(u.uid)) return false;
+      } else if (filter === 'online') {
         if (!(u.status === 'online' && u.privacyLastSeen !== 'nobody')) return false;
       } else if (filter === 'subscriptions') {
         if (!isSubscribed(u.uid)) return false;
@@ -80,7 +124,7 @@ export const PeopleView: React.FC = () => {
         (u.bio && u.bio.toLowerCase().includes(normalizedQuery))
       );
     });
-  }, [allPeople, filter, normalizedQuery, isSubscribed]);
+  }, [allPeople, filter, normalizedQuery, friendsSet, isSubscribed]);
 
   const handleCallPerson = async (person: UserPublic) => {
     const chatId = await startDirectChatWithUser(person);
@@ -101,6 +145,96 @@ export const PeopleView: React.FC = () => {
     await startCall('audio', existingChat);
   };
 
+  const runFriendAction = async (targetUid: string, fn: () => Promise<void>) => {
+    setBusyUid(targetUid);
+    try {
+      await fn();
+    } finally {
+      setBusyUid(null);
+    }
+  };
+
+  const renderFriendRequestRow = (req: FriendRequest, direction: 'incoming' | 'outgoing') => {
+    const peerUid = direction === 'incoming' ? req.fromUid : req.toUid;
+    const peerName = direction === 'incoming' ? req.fromName : req.toName;
+    const peerUsername = direction === 'incoming' ? req.fromUsername : req.toUsername;
+    const peerAvatar = direction === 'incoming' ? req.fromAvatar : req.toAvatar;
+    const peerDirObj = usersDirectory.find(u => u.uid === peerUid);
+    const isBusy = busyUid === peerUid;
+
+    return (
+      <div
+        key={req.requestId}
+        className="bg-white border border-[#E8EAED] rounded-2xl p-3.5 flex flex-col justify-between gap-3"
+      >
+        <div
+          onClick={() => openUserProfile(peerDirObj || peerUid)}
+          role="button"
+          tabIndex={0}
+          onKeyDown={e => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              openUserProfile(peerDirObj || peerUid);
+            }
+          }}
+          className="flex items-center gap-3 min-w-0 cursor-pointer group"
+        >
+          <Avatar
+            src={peerDirObj?.avatarUrl || peerAvatar}
+            name={peerName}
+            className="w-12 h-12 rounded-full border border-[#E8EAED] shrink-0"
+          />
+          <div className="flex-1 min-w-0">
+            <div className="text-[14px] font-semibold text-[#18191C] group-hover:text-[#0077FF] truncate">
+              {peerDirObj?.displayName || peerName}
+            </div>
+            <div className="text-xs text-[#7B8494] truncate">
+              @{peerDirObj?.username || peerUsername} ·{' '}
+              <span className="text-[#0077FF] font-medium">
+                {direction === 'incoming' ? 'Хочет добавить вас в друзья' : 'Заявка отправлена'}
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          {direction === 'incoming' ? (
+            <>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => runFriendAction(peerUid, () => acceptFriendRequest(req))}
+                className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Check className="w-3.5 h-3.5 shrink-0" />
+                <span>Принять в друзья</span>
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => runFriendAction(peerUid, () => declineFriendRequest(req))}
+                className="min-h-[40px] px-3 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#FFEAEA] hover:text-[#E64646] disabled:opacity-60 text-[#505965] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <UserX className="w-3.5 h-3.5 shrink-0" />
+                <span>Отклонить</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => runFriendAction(peerUid, () => cancelFriendRequest(req))}
+              className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#FFEAEA] hover:text-[#E64646] disabled:opacity-60 text-[#505965] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5 shrink-0" />
+              <span>Отменить заявку</span>
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="flex-1 bg-[#F6F7F9] overflow-y-auto px-3 py-3 sm:p-5 select-none text-[#18191C] transition-colors duration-200">
       <div className="max-w-4xl mx-auto space-y-3 pb-4">
@@ -109,10 +243,10 @@ export const PeopleView: React.FC = () => {
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-baseline gap-2 min-w-0">
               <h1 className="text-[18px] sm:text-xl font-bold tracking-tight text-[#18191C] whitespace-nowrap">
-                Люди
+                Люди и друзья
               </h1>
               <span className="text-xs text-[#7B8494] font-medium tabular-nums whitespace-nowrap">
-                · {counts.all}
+                · {counts.friends} друзей
                 {counts.online > 0 ? ` · в сети ${counts.online}` : ''}
               </span>
             </div>
@@ -151,10 +285,13 @@ export const PeopleView: React.FC = () => {
           </div>
 
           {/* Segmented Filter Tabs */}
-          <div className="flex bg-[#F6F7F9] p-1 rounded-xl gap-1">
+          <div className="flex bg-[#F6F7F9] p-1 rounded-xl gap-1 overflow-x-auto no-scrollbar">
             {(
               [
                 { id: 'all', label: 'Все', count: counts.all },
+                { id: 'friends', label: 'Друзья', count: counts.friends },
+                { id: 'incoming', label: 'Входящие', count: counts.incoming, alert: counts.incoming > 0 },
+                { id: 'outgoing', label: 'Исходящие', count: counts.outgoing },
                 { id: 'online', label: 'В сети', count: counts.online },
                 { id: 'subscriptions', label: 'Подписки', count: counts.subscriptions },
               ] as const
@@ -165,7 +302,7 @@ export const PeopleView: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`flex-1 min-h-[36px] py-1.5 px-2 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 ${
+                  className={`min-h-[36px] py-1.5 px-3 text-xs font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap flex items-center justify-center gap-1.5 shrink-0 ${
                     isActive
                       ? 'bg-white text-[#0077FF] font-semibold shadow-2xs'
                       : 'text-[#7B8494] hover:text-[#18191C]'
@@ -174,7 +311,11 @@ export const PeopleView: React.FC = () => {
                   <span>{tab.label}</span>
                   <span
                     className={`text-[11px] tabular-nums ${
-                      isActive ? 'text-[#0077FF]' : 'text-[#7B8494]'
+                      'alert' in tab && tab.alert
+                        ? 'px-1.5 py-0.2 rounded-full bg-[#0077FF] text-white font-bold'
+                        : isActive
+                        ? 'text-[#0077FF]'
+                        : 'text-[#7B8494]'
                     }`}
                   >
                     {tab.count}
@@ -185,8 +326,40 @@ export const PeopleView: React.FC = () => {
           </div>
         </div>
 
-        {/* People List / Responsive Grid */}
-        {filteredPeople.length === 0 ? (
+        {/* Incoming Requests View */}
+        {filter === 'incoming' ? (
+          filteredIncoming.length === 0 ? (
+            <div className="bg-white border border-[#E8EAED] rounded-2xl p-6 sm:p-8 text-center space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center mx-auto">
+                <UserPlus className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-bold text-[#18191C]">Нет входящих заявок в друзья</div>
+              <p className="text-xs text-[#7B8494]">
+                Новые заявки с сайта, Android и Windows Desktop появятся здесь автоматически.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+              {filteredIncoming.map(req => renderFriendRequestRow(req, 'incoming'))}
+            </div>
+          )
+        ) : filter === 'outgoing' ? (
+          filteredOutgoing.length === 0 ? (
+            <div className="bg-white border border-[#E8EAED] rounded-2xl p-6 sm:p-8 text-center space-y-2">
+              <div className="w-11 h-11 rounded-2xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center mx-auto">
+                <Clock className="w-5 h-5" />
+              </div>
+              <div className="text-sm font-bold text-[#18191C]">Нет исходящих заявок</div>
+              <p className="text-xs text-[#7B8494]">
+                Отправленные вами приглашения в друзья отображаются в этом разделе.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5 sm:gap-3">
+              {filteredOutgoing.map(req => renderFriendRequestRow(req, 'outgoing'))}
+            </div>
+          )
+        ) : filteredPeople.length === 0 ? (
           <div className="bg-white border border-[#E8EAED] rounded-2xl p-6 sm:p-8 text-center space-y-3">
             <div className="w-11 h-11 rounded-2xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center mx-auto">
               <Users className="w-5 h-5" />
@@ -194,6 +367,8 @@ export const PeopleView: React.FC = () => {
             <div className="text-sm font-bold text-[#18191C]">
               {normalizedQuery
                 ? 'Никого не найдено'
+                : filter === 'friends'
+                ? 'У вас пока нет добавленных друзей'
                 : filter === 'online'
                 ? 'Сейчас никого нет в сети'
                 : filter === 'subscriptions'
@@ -203,6 +378,8 @@ export const PeopleView: React.FC = () => {
             <p className="text-xs text-[#7B8494] max-w-sm mx-auto leading-relaxed">
               {normalizedQuery
                 ? `По запросу «${queryText.trim()}» пользователи не найдены. Попробуйте найти человека напрямую по @username.`
+                : filter === 'friends'
+                ? 'Откройте вкладку «Все» и отправьте заявку в друзья нужным пользователям.'
                 : filter === 'subscriptions'
                 ? 'Подпишитесь на интересных людей, чтобы следить за их записями в ленте «Новости».'
                 : 'Добавьте собеседника по @username или электронной почте, чтобы начать общение.'}
@@ -229,6 +406,8 @@ export const PeopleView: React.FC = () => {
             {filteredPeople.map(person => {
               const isOnline = person.status === 'online' && person.privacyLastSeen !== 'nobody';
               const subscribed = isSubscribed(person.uid);
+              const friendStatus = getFriendStatus(person.uid);
+              const isBusy = busyUid === person.uid;
               const statusText =
                 person.privacyLastSeen === 'nobody'
                   ? 'статус скрыт'
@@ -269,8 +448,15 @@ export const PeopleView: React.FC = () => {
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="text-[14px] font-semibold text-[#18191C] group-hover:text-[#0077FF] truncate transition-colors">
-                        {person.displayName}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-[14px] font-semibold text-[#18191C] group-hover:text-[#0077FF] truncate transition-colors">
+                          {person.displayName}
+                        </span>
+                        {friendStatus === 'friends' && (
+                          <span className="px-1.5 py-0.5 rounded-md bg-emerald-50 text-emerald-700 text-[10px] font-semibold shrink-0">
+                            Друг
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-1.5 text-xs text-[#7B8494] truncate">
                         <span className="truncate">@{person.username}</span>
@@ -288,42 +474,77 @@ export const PeopleView: React.FC = () => {
                   </div>
 
                   {/* Mobile-Friendly Single-Line Actions */}
-                  <div className="flex items-center gap-2 pt-0.5">
+                  <div className="flex items-center gap-1.5 pt-0.5">
                     <button
                       type="button"
                       onClick={() => startDirectChatWithUser(person)}
-                      className="flex-1 min-h-[40px] px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
+                      className="flex-1 min-h-[40px] px-2.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
                     >
                       <MessageSquare className="w-3.5 h-3.5 shrink-0" />
                       <span>Написать</span>
                     </button>
 
+                    {friendStatus === 'friends' ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => runFriendAction(person.uid, () => removeFriend(person.uid))}
+                        className="min-h-[40px] px-2.5 py-2 rounded-xl bg-emerald-50 hover:bg-red-50 text-emerald-700 hover:text-red-600 text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                        title="В друзьях (нажмите, чтобы удалить из друзей)"
+                      >
+                        <UserCheck className="w-3.5 h-3.5 shrink-0" />
+                        <span>В друзьях</span>
+                      </button>
+                    ) : friendStatus === 'incoming_pending' ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => runFriendAction(person.uid, () => acceptFriendRequest(person.uid))}
+                        className="min-h-[40px] px-2.5 py-2 rounded-xl bg-[#E5EBF1] text-[#0077FF] hover:bg-[#D5E3F3] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                        <span>Принять</span>
+                      </button>
+                    ) : friendStatus === 'outgoing_pending' ? (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => runFriendAction(person.uid, () => cancelFriendRequest(person.uid))}
+                        className="min-h-[40px] px-2.5 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#626D7A] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                        title="Заявка отправлена — нажмите, чтобы отменить"
+                      >
+                        <Clock className="w-3.5 h-3.5 shrink-0" />
+                        <span>Заявка</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => runFriendAction(person.uid, () => sendFriendRequest(person))}
+                        className="min-h-[40px] px-2.5 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#E5EBF1] hover:text-[#0077FF] text-[#18191C] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors whitespace-nowrap"
+                      >
+                        <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                        <span>В друзья</span>
+                      </button>
+                    )}
+
                     <button
                       type="button"
                       onClick={() => toggleSubscription(person.uid, 'user')}
-                      className={`min-h-[40px] px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
+                      className={`min-h-[40px] min-w-[40px] px-2 py-2 rounded-xl text-xs font-semibold flex items-center justify-center cursor-pointer transition-colors ${
                         subscribed
                           ? 'bg-[#E5EBF1] text-[#0077FF] hover:bg-[#DCE3EA]'
-                          : 'bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#18191C]'
+                          : 'bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#626D7A]'
                       }`}
+                      title={subscribed ? 'Вы подписаны (отписаться)' : 'Подписаться на новости'}
                     >
-                      {subscribed ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 shrink-0" />
-                          <span>В подписках</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                          <span>Подписаться</span>
-                        </>
-                      )}
+                      <Check className="w-4 h-4" />
                     </button>
 
                     <button
                       type="button"
                       onClick={() => handleCallPerson(person)}
-                      className="min-h-[40px] min-w-[42px] px-2.5 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#0077FF] flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                      className="min-h-[40px] min-w-[40px] px-2 py-2 rounded-xl bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#0077FF] flex items-center justify-center cursor-pointer transition-colors shrink-0"
                       title={`Позвонить ${person.displayName}`}
                       aria-label={`Позвонить ${person.displayName}`}
                     >
@@ -346,3 +567,4 @@ export const PeopleView: React.FC = () => {
     </div>
   );
 };
+

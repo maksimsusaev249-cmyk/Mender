@@ -1,8 +1,14 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import {
   User as FirebaseUser,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
+  getRedirectResult,
+  signInWithEmailAndPassword,
+  createUserWithEmailAndPassword,
+  sendEmailVerification,
+  updateProfile as updateFirebaseAuthProfile,
   signInWithPhoneNumber,
   signInWithCustomToken,
   RecaptchaVerifier,
@@ -26,6 +32,7 @@ import {
 } from 'firebase/firestore';
 import {
   auth,
+  authPersistenceReady,
   db,
   googleProvider,
   handleFirestoreError,
@@ -33,7 +40,16 @@ import {
   isTargetIdCollisionError,
   OperationType,
 } from '../firebase';
-import { UserPublic, UserPrivate, UserBlock, Subscription, PrivacyLevel, UserStatus, UserSessionDoc } from '../types';
+import {
+  UserPublic,
+  UserPrivate,
+  UserBlock,
+  Subscription,
+  FriendRequest,
+  PrivacyLevel,
+  UserStatus,
+  UserSessionDoc,
+} from '../types';
 import {
   generateSalt,
   hashPin,
@@ -115,8 +131,21 @@ interface AuthContextType {
   setCustomThemeCardTone: (tone: 'light' | 'dark') => void;
   blocks: UserBlock[];
   subscriptions: Subscription[];
+  friendRequests: FriendRequest[];
+  incomingFriendRequests: FriendRequest[];
+  outgoingFriendRequests: FriendRequest[];
+  friendsUids: string[];
+  getFriendStatus: (targetUid: string) => 'none' | 'friends' | 'incoming_pending' | 'outgoing_pending' | 'declined';
+  sendFriendRequest: (targetUser: UserPublic) => Promise<void>;
+  acceptFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
+  declineFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
+  cancelFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
+  removeFriend: (friendUid: string) => Promise<void>;
   isAuthReady: boolean;
   isCloudSession: boolean;
+  isEmailVerificationPending: boolean;
+  resendVerificationEmail: () => Promise<void>;
+  refreshEmailVerification: () => Promise<boolean>;
   isPinVerified: boolean;
   needsOnboarding: boolean;
   needsPinSetup: boolean;
@@ -221,6 +250,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
   const [blocks, setBlocks] = useState<UserBlock[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [userSessions, setUserSessions] = useState<UserSessionDoc[]>([]);
   const [currentSessionId] = useState<string>(() => {
     let sid = localStorage.getItem('mender_current_session_id');
@@ -366,62 +396,94 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Listen to Firebase Auth state AND restore persisted local/offline desktop session cleanly
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async fbUser => {
-      if (fbUser) {
-        setFirebaseUser(fbUser);
-        return;
-      }
+    let active = true;
+    let unsubscribe: (() => void) | null = null;
 
-      // Restore local/offline Mender Desktop account session if previously signed in
-      try {
-        const savedRaw = localStorage.getItem(EMAIL_SESSION_STORAGE_KEY);
-        if (savedRaw) {
-          const savedSession = JSON.parse(savedRaw) as SessionUser;
-          if (savedSession?.uid) {
-            const localAccounts = readLocalAccountsMap();
-            const record = localAccounts[savedSession.uid];
-            const offlinePubRaw = localStorage.getItem(`mender_offline_profile_${savedSession.uid}`);
-            const offlinePrivRaw = localStorage.getItem(`mender_offline_private_${savedSession.uid}`);
-
-            const restoredPub = offlinePubRaw
-              ? (JSON.parse(offlinePubRaw) as UserPublic)
-              : (record?.publicDoc as unknown as UserPublic | undefined) || null;
-            const restoredPriv = offlinePrivRaw
-              ? (JSON.parse(offlinePrivRaw) as UserPrivate)
-              : (record?.privateDoc as unknown as UserPrivate | undefined) || null;
-
-            if (restoredPub) setProfile(restoredPub);
-            if (restoredPriv) {
-              setPrivateData(restoredPriv);
-              if (!restoredPriv.pinHash) {
-                setIsPinVerified(true);
-              } else {
-                const verifiedInSession =
-                  sessionStorage.getItem(getPinVerifiedStorageKey(savedSession.uid)) === 'true';
-                setIsPinVerified(verifiedInSession);
-              }
-            } else {
-              setIsPinVerified(true);
-            }
-            setFirebaseUser(savedSession);
-            setIsAuthReady(true);
-            return;
+    authPersistenceReady.finally(() => {
+      if (!active) return;
+      getRedirectResult(auth)
+        .then(res => {
+          if (active && res?.user) {
+            setFirebaseUser(res.user);
           }
-        }
-      } catch {
-        // ignore corrupted local session JSON
-      }
+        })
+        .catch(() => {});
 
-      setFirebaseUser(null);
-      setProfile(null);
-      setPrivateData(null);
-      setBlocks([]);
-      setSubscriptions([]);
-      setUserSessions([]);
-      setIsPinVerified(false);
-      setIsAuthReady(true);
+      unsubscribe = onAuthStateChanged(auth, async fbUser => {
+        if (!active) return;
+        if (fbUser) {
+          // Clear stale unauthenticated fallback marker so real Firebase Auth stays authoritative
+          try {
+            const savedRaw = localStorage.getItem(EMAIL_SESSION_STORAGE_KEY);
+            if (savedRaw) {
+              const saved = JSON.parse(savedRaw) as SessionUser;
+              if (saved?.uid && saved.uid !== fbUser.uid) {
+                localStorage.removeItem(EMAIL_SESSION_STORAGE_KEY);
+              }
+            }
+          } catch {
+            // ignore
+          }
+          setFirebaseUser(fbUser);
+          return;
+        }
+
+        // Restore local/offline Mender Desktop account session if previously signed in without Custom Token
+        try {
+          const savedRaw = localStorage.getItem(EMAIL_SESSION_STORAGE_KEY);
+          if (savedRaw) {
+            const savedSession = JSON.parse(savedRaw) as SessionUser;
+            if (savedSession?.uid) {
+              const localAccounts = readLocalAccountsMap();
+              const record = localAccounts[savedSession.uid];
+              const offlinePubRaw = localStorage.getItem(`mender_offline_profile_${savedSession.uid}`);
+              const offlinePrivRaw = localStorage.getItem(`mender_offline_private_${savedSession.uid}`);
+
+              const restoredPub = offlinePubRaw
+                ? (JSON.parse(offlinePubRaw) as UserPublic)
+                : (record?.publicDoc as unknown as UserPublic | undefined) || null;
+              const restoredPriv = offlinePrivRaw
+                ? (JSON.parse(offlinePrivRaw) as UserPrivate)
+                : (record?.privateDoc as unknown as UserPrivate | undefined) || null;
+
+              if (restoredPub) setProfile(restoredPub);
+              if (restoredPriv) {
+                setPrivateData(restoredPriv);
+                if (!restoredPriv.pinHash) {
+                  setIsPinVerified(true);
+                } else {
+                  const verifiedInSession =
+                    sessionStorage.getItem(getPinVerifiedStorageKey(savedSession.uid)) === 'true';
+                  setIsPinVerified(verifiedInSession);
+                }
+              } else {
+                setIsPinVerified(true);
+              }
+              setFirebaseUser(savedSession);
+              setIsAuthReady(true);
+              return;
+            }
+          }
+        } catch {
+          // ignore corrupted local session JSON
+        }
+
+        setFirebaseUser(null);
+        setProfile(null);
+        setPrivateData(null);
+        setBlocks([]);
+        setSubscriptions([]);
+        setFriendRequests([]);
+        setUserSessions([]);
+        setIsPinVerified(false);
+        setIsAuthReady(true);
+      });
     });
-    return () => unsubscribe();
+
+    return () => {
+      active = false;
+      if (unsubscribe) unsubscribe();
+    };
   }, []);
 
   // Attach real-time Firestore listeners only when authenticated with Firebase Auth; always hydrate offline cache
@@ -552,6 +614,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       start();
     };
 
+    // Hydrate cached offline friend requests immediately
+    try {
+      const cachedFr = localStorage.getItem(`mender_offline_friend_requests_${uid}`);
+      if (cachedFr) {
+        setFriendRequests(JSON.parse(cachedFr) as FriendRequest[]);
+      }
+    } catch {
+      // ignore
+    }
+
     subscribeWithRecovery(
       onErr =>
         onSnapshot(
@@ -565,11 +637,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               } catch {
                 // ignore
               }
-            } else if (!publicLoaded) {
-              setProfile(null);
+              publicLoaded = true;
+              checkReady();
+            } else if (!snap.metadata.fromCache) {
+              if (!publicLoaded) {
+                setProfile(null);
+              }
+              publicLoaded = true;
+              checkReady();
+            } else if (publicLoaded) {
+              checkReady();
             }
-            publicLoaded = true;
-            checkReady();
           },
           err => {
             publicLoaded = true;
@@ -601,11 +679,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   sessionStorage.getItem(getPinVerifiedStorageKey(uid)) === 'true';
                 setIsPinVerified(verifiedInSession);
               }
-            } else if (!privateLoaded) {
-              setPrivateData(null);
+              privateLoaded = true;
+              checkReady();
+            } else if (!snap.metadata.fromCache) {
+              if (!privateLoaded) {
+                setPrivateData(null);
+              }
+              privateLoaded = true;
+              checkReady();
+            } else if (privateLoaded) {
+              checkReady();
             }
-            privateLoaded = true;
-            checkReady();
           },
           err => {
             privateLoaded = true;
@@ -649,6 +733,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ),
       OperationType.LIST,
       `users/${uid}/subscriptions`
+    );
+
+    // Cross-platform Friend Requests (outgoing + incoming)
+    let outgoingReqs: FriendRequest[] = [];
+    let incomingReqs: FriendRequest[] = [];
+    const mergeAndCacheFriendRequests = () => {
+      const merged = new Map<string, FriendRequest>();
+      [...outgoingReqs, ...incomingReqs].forEach(r => merged.set(r.requestId, r));
+      const list = Array.from(merged.values());
+      setFriendRequests(list);
+      try {
+        localStorage.setItem(`mender_offline_friend_requests_${uid}`, JSON.stringify(list));
+      } catch {
+        // ignore
+      }
+    };
+
+    const outgoingFrQuery = query(
+      collection(db, 'friend_requests'),
+      where('fromUid', '==', uid)
+    );
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          outgoingFrQuery,
+          snap => {
+            outgoingReqs = snap.docs.map(d => d.data() as FriendRequest);
+            mergeAndCacheFriendRequests();
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      'friend_requests (outgoing)'
+    );
+
+    const incomingFrQuery = query(
+      collection(db, 'friend_requests'),
+      where('toUid', '==', uid)
+    );
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          incomingFrQuery,
+          snap => {
+            incomingReqs = snap.docs.map(d => d.data() as FriendRequest);
+            mergeAndCacheFriendRequests();
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      'friend_requests (incoming)'
     );
 
     // Register / update current session in Firestore
@@ -1019,11 +1154,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // Direct Local / Firestore PBKDF2 fallback when Server Service Account key is not provisioned
+    // Direct Firebase Email Auth (cross-device) + Offline PBKDF2 cache fallback when Server Custom Token is not provisioned
+    const looksLikeRealEmail =
+      lowered.includes('@') && !lowered.startsWith('@') && !lowered.endsWith('@mender.app');
+
+    if (looksLikeRealEmail) {
+      try {
+        const cred = await signInWithEmailAndPassword(auth, lowered, rawPassword);
+        localStorage.setItem(getPinAttemptsStorageKey(attemptScope), '0');
+        localStorage.removeItem(getPinLockoutStorageKey(attemptScope));
+        localStorage.setItem(getPinAttemptsStorageKey(cred.user.uid), '0');
+        localStorage.removeItem(getPinLockoutStorageKey(cred.user.uid));
+        setFailedPinAttempts(0);
+
+        const privSnap = await getDoc(doc(db, 'users_private', cred.user.uid)).catch(() => null);
+        const privData = privSnap?.exists() ? (privSnap.data() as UserPrivate) : null;
+        if (privData?.pinHash && privData?.twoFactorEnabled) {
+          setIsPinVerified(false);
+          sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
+        } else {
+          setIsPinVerified(true);
+          sessionStorage.setItem(getPinVerifiedStorageKey(cred.user.uid), 'true');
+        }
+        setFirebaseUser(cred.user);
+        sendSystemLoginSecurityNotification(cred.user.uid).catch(() => {});
+        return;
+      } catch (fbErr: any) {
+        const fbCode = String(fbErr?.code || '');
+        if (fbCode === 'auth/wrong-password' || fbCode === 'auth/invalid-credential') {
+          const localFallback = await findAccountByIdentifierClient(trimmed);
+          if (!localFallback.pubDoc) {
+            recordInvalidPasswordAttempt();
+          }
+        } else if (fbCode === 'auth/too-many-requests') {
+          const msg = 'Слишком много попыток входа. Попробуйте позже или сбросьте пароль.';
+          setAuthError(msg);
+          throw new Error(msg);
+        } else if (fbCode !== 'auth/user-not-found' && fbCode !== 'auth/network-request-failed') {
+          console.warn('Firebase Email Auth fallback info:', fbCode);
+        }
+      }
+    }
+
     const { uid, normalizedEmail, pubDoc, privDoc } = await findAccountByIdentifierClient(trimmed);
     if (!pubDoc) {
       const msg =
-        'Аккаунт с таким @юзернеймом, именем или почтой не найден! Нажмите «Регистрация», чтобы создать аккаунт.';
+        !looksLikeRealEmail && useDirectFallback
+          ? 'Вход по @username с другого устройства требует настройки FIREBASE_SERVICE_ACCOUNT_JSON на сервере. Войдите по реальной почте (Email + пароль), через Google или SMS.'
+          : 'Аккаунт с таким @юзернеймом, именем или почтой не найден! Нажмите «Регистрация», чтобы создать аккаунт.';
       setAuthError(msg);
       throw new Error(msg);
     }
@@ -1222,6 +1400,109 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const msg = 'Слабый 2FA PIN-код! Не используйте одинаковые цифры (0000, 1111) или 1234.';
         setAuthError(msg);
         throw new Error(msg);
+      }
+    }
+
+    const hasRealEmail =
+      Boolean(trimmedEmail) && trimmedEmail.includes('@') && !trimmedEmail.endsWith('@mender.app');
+
+    // Cross-device Firebase Email + Password registration when Server Custom Token API is unavailable
+    if (hasRealEmail) {
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, trimmedEmail, password);
+        await updateFirebaseAuthProfile(cred.user, { displayName: cleanName }).catch(() => {});
+        if (!cred.user.emailVerified) {
+          await sendEmailVerification(cred.user).catch(() => {});
+        }
+        const fbUid = cred.user.uid;
+        const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+          cleanName
+        )}&background=0077FF&color=fff&bold=true`;
+        const passwordSalt = generateSalt(16);
+        const passwordHash = await hashPassword(password, passwordSalt);
+        const pinSalt = cleanPin ? generateSalt(16) : '';
+        const pinHash = cleanPin ? await hashPin(cleanPin, pinSalt) : '';
+        const nowMs = Date.now();
+        const nowTs = { seconds: Math.floor(nowMs / 1000) };
+
+        const publicDoc: UserPublic = {
+          uid: fbUid,
+          displayName: cleanName.slice(0, 80),
+          username: cleanUsername,
+          avatarUrl: defaultAvatar,
+          bio: 'Привет! Я на связи в Mender.',
+          status: 'online',
+          privacyLastSeen: 'everyone',
+          privacyPhoto: 'everyone',
+          privacyCalls: 'everyone',
+          followersCount: 0,
+          followingCount: 0,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        };
+        const privateDoc: UserPrivate = {
+          uid: fbUid,
+          email: trimmedEmail.slice(0, 254),
+          phone: '',
+          pinHash,
+          pinSalt,
+          passwordHash,
+          passwordSalt,
+          darkMode: false,
+          notificationsEnabled: true,
+          soundEnabled: true,
+          twoFactorEnabled: Boolean(pinHash),
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        };
+
+        try {
+          localStorage.setItem(`mender_offline_profile_${fbUid}`, JSON.stringify(publicDoc));
+          localStorage.setItem(`mender_offline_private_${fbUid}`, JSON.stringify(privateDoc));
+        } catch {
+          // ignore
+        }
+        setProfile(publicDoc);
+        setPrivateData(privateDoc);
+        setIsPinVerified(true);
+        sessionStorage.setItem(getPinVerifiedStorageKey(fbUid), 'true');
+
+        if (cred.user.emailVerified) {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', fbUid), {
+            ...publicDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users_private', fbUid), {
+            ...privateDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit().catch(() => {});
+        }
+
+        setFirebaseUser(cred.user);
+        setIsAuthReady(true);
+        return;
+      } catch (fbErr: any) {
+        const code = String(fbErr?.code || '');
+        if (code === 'auth/email-already-in-use') {
+          const msg = 'Эта почта уже зарегистрирована! Нажмите «Войти» и введите свой пароль.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (code === 'auth/weak-password') {
+          const msg = 'Пароль должен содержать минимум 6 символов.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (code === 'auth/invalid-email') {
+          const msg = 'Некорректный адрес электронной почты.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        console.warn('Firebase Email signup fallback:', fbErr);
       }
     }
 
@@ -1571,14 +1852,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err: any) {
       const code = String(err?.code || '');
-      if (code === 'auth/popup-blocked') {
-        setAuthError('Окно входа Google заблокировано. Разрешите всплывающие окна и попробуйте снова.');
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment'
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr: any) {
+          setAuthError(redirectErr?.message || 'Не удалось открыть вход Google.');
+          throw redirectErr;
+        }
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('Окно входа Google было закрыто до завершения входа.');
       } else if (code === 'auth/unauthorized-domain') {
-        setAuthError('Этот адрес ещё не добавлен в Authorized Domains Firebase. Используйте регистрацию по @username.');
+        setAuthError('Этот адрес ещё не добавлен в Authorized Domains Firebase. Войдите по Email + пароль.');
       } else if (code === 'auth/network-request-failed') {
-        setAuthError('Нет подключения к сети для входа через Google. Войдите по логину и паролю офлайн.');
+        setAuthError('Нет подключения к сети для входа через Google. Войдите по сохранённому паролю офлайн.');
       } else {
         setAuthError(err?.message || 'Ошибка входа через Google');
       }
@@ -1722,19 +2012,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isCloudAuthUser(uid)) return;
 
     try {
+      // Never overwrite an existing profile on server (prevents blank profile replacement bug)
+      const [existingPubSnap, existingPrivSnap] = await Promise.all([
+        getDoc(doc(db, 'users', uid)),
+        getDoc(doc(db, 'users_private', uid)),
+      ]);
+      if (existingPubSnap.exists() && existingPrivSnap.exists()) {
+        const restoredPub = existingPubSnap.data() as UserPublic;
+        const restoredPriv = existingPrivSnap.data() as UserPrivate;
+        setProfile(restoredPub);
+        setPrivateData(restoredPriv);
+        try {
+          localStorage.setItem(`mender_offline_profile_${uid}`, JSON.stringify(restoredPub));
+          localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(restoredPriv));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+
       const batch = writeBatch(db);
-      batch.set(doc(db, 'users', uid), {
-        ...publicDoc,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'users_private', uid), {
-        ...privateDoc,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+      if (!existingPubSnap.exists()) {
+        batch.set(doc(db, 'users', uid), {
+          ...publicDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+      if (!existingPrivSnap.exists()) {
+        batch.set(doc(db, 'users_private', uid), {
+          ...privateDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
       await batch.commit();
     } catch (err) {
+      if (
+        auth.currentUser &&
+        !auth.currentUser.emailVerified &&
+        auth.currentUser.providerData.some(p => p.providerId === 'password')
+      ) {
+        // Pending email verification: local profile saved; cloud sync unlocks after verifying email
+        return;
+      }
       handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
     }
   };
@@ -2666,6 +2987,224 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const incomingFriendRequests = useMemo(
+    () =>
+      firebaseUser?.uid
+        ? friendRequests.filter(r => r.toUid === firebaseUser.uid && r.status === 'pending')
+        : [],
+    [friendRequests, firebaseUser?.uid]
+  );
+
+  const outgoingFriendRequests = useMemo(
+    () =>
+      firebaseUser?.uid
+        ? friendRequests.filter(r => r.fromUid === firebaseUser.uid && r.status === 'pending')
+        : [],
+    [friendRequests, firebaseUser?.uid]
+  );
+
+  const friendsUids = useMemo(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return [];
+    const set = new Set<string>();
+    friendRequests.forEach(r => {
+      if (r.status === 'accepted') {
+        if (r.fromUid === uid) set.add(r.toUid);
+        else if (r.toUid === uid) set.add(r.fromUid);
+      }
+    });
+    return Array.from(set);
+  }, [friendRequests, firebaseUser?.uid]);
+
+  const getFriendStatus = useCallback(
+    (targetUid: string): 'none' | 'friends' | 'incoming_pending' | 'outgoing_pending' | 'declined' => {
+      const uid = firebaseUser?.uid;
+      if (!uid || !targetUid || targetUid === uid) return 'none';
+      const rel = friendRequests.find(
+        r =>
+          (r.fromUid === uid && r.toUid === targetUid) ||
+          (r.fromUid === targetUid && r.toUid === uid)
+      );
+      if (!rel) return 'none';
+      if (rel.status === 'accepted') return 'friends';
+      if (rel.status === 'declined') return 'declined';
+      return rel.fromUid === uid ? 'outgoing_pending' : 'incoming_pending';
+    },
+    [friendRequests, firebaseUser?.uid]
+  );
+
+  const findFriendRequestByTarget = (requestOrUid: FriendRequest | string): FriendRequest | undefined => {
+    if (typeof requestOrUid !== 'string') return requestOrUid;
+    const uid = firebaseUser?.uid;
+    return friendRequests.find(
+      r =>
+        r.requestId === requestOrUid ||
+        (uid &&
+          ((r.fromUid === uid && r.toUid === requestOrUid) ||
+            (r.fromUid === requestOrUid && r.toUid === uid)))
+    );
+  };
+
+  const sendFriendRequest = async (targetUser: UserPublic) => {
+    if (!firebaseUser || !profile || targetUser.uid === firebaseUser.uid) return;
+    const myUid = firebaseUser.uid;
+    const pair = [myUid, targetUser.uid].sort();
+    const requestId = sanitizeId(`fr_${pair[0].slice(0, 48)}_${pair[1].slice(0, 48)}`);
+
+    const existing = friendRequests.find(
+      r =>
+        r.requestId === requestId ||
+        (r.fromUid === myUid && r.toUid === targetUser.uid) ||
+        (r.fromUid === targetUser.uid && r.toUid === myUid)
+    );
+    if (existing?.status === 'accepted') return;
+    if (existing?.status === 'pending' && existing.fromUid === myUid) return;
+    if (existing?.status === 'pending' && existing.toUid === myUid) {
+      await acceptFriendRequest(existing);
+      return;
+    }
+
+    const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+    const reqDoc: FriendRequest = {
+      requestId,
+      fromUid: myUid,
+      toUid: sanitizeId(targetUser.uid),
+      fromName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
+      fromUsername: (profile.username || 'user').slice(0, 40),
+      fromAvatar: (profile.avatarUrl || '').slice(0, 2000),
+      toName: (targetUser.displayName || targetUser.username || 'Пользователь').slice(0, 80),
+      toUsername: (targetUser.username || 'user').slice(0, 40),
+      toAvatar: (targetUser.avatarUrl || '').slice(0, 2000),
+      status: 'pending',
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+
+    setFriendRequests(prev => {
+      const next = [...prev.filter(r => r.requestId !== requestId), reqDoc];
+      try {
+        localStorage.setItem(`mender_offline_friend_requests_${myUid}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+
+    if (!isCloudAuthUser(myUid)) return;
+    try {
+      if (existing) {
+        await deleteDoc(doc(db, 'friend_requests', existing.requestId)).catch(() => {});
+      }
+      await setDoc(doc(db, 'friend_requests', requestId), {
+        ...reqDoc,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `friend_requests/${requestId}`);
+    }
+  };
+
+  const acceptFriendRequest = async (requestOrUid: FriendRequest | string) => {
+    if (!firebaseUser) return;
+    const req = findFriendRequestByTarget(requestOrUid);
+    if (!req) return;
+    const myUid = firebaseUser.uid;
+    setFriendRequests(prev => {
+      const next = prev.map(r => (r.requestId === req.requestId ? { ...r, status: 'accepted' as const } : r));
+      try {
+        localStorage.setItem(`mender_offline_friend_requests_${myUid}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (!isCloudAuthUser(myUid)) return;
+    try {
+      await updateDoc(doc(db, 'friend_requests', req.requestId), {
+        status: 'accepted',
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `friend_requests/${req.requestId}`);
+    }
+  };
+
+  const declineFriendRequest = async (requestOrUid: FriendRequest | string) => {
+    if (!firebaseUser) return;
+    const req = findFriendRequestByTarget(requestOrUid);
+    if (!req) return;
+    const myUid = firebaseUser.uid;
+    setFriendRequests(prev => {
+      const next = prev.filter(r => r.requestId !== req.requestId);
+      try {
+        localStorage.setItem(`mender_offline_friend_requests_${myUid}`, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+    if (!isCloudAuthUser(myUid)) return;
+    try {
+      await deleteDoc(doc(db, 'friend_requests', req.requestId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `friend_requests/${req.requestId}`);
+    }
+  };
+
+  const cancelFriendRequest = async (requestOrUid: FriendRequest | string) => {
+    await declineFriendRequest(requestOrUid);
+  };
+
+  const removeFriend = async (friendUid: string) => {
+    await declineFriendRequest(friendUid);
+  };
+
+  const resendVerificationEmail = async () => {
+    if (!auth.currentUser) return;
+    await sendEmailVerification(auth.currentUser);
+  };
+
+  const refreshEmailVerification = async (): Promise<boolean> => {
+    const user = auth.currentUser;
+    if (!user) return false;
+    await user.reload();
+    const refreshed = auth.currentUser;
+    if (!refreshed) return false;
+    setFirebaseUser({ ...refreshed } as FirebaseUser);
+    if (refreshed.emailVerified && profile && privateData) {
+      // Flush cached profile to Firestore once email is verified
+      try {
+        const [pubSnap, privSnap] = await Promise.all([
+          getDoc(doc(db, 'users', refreshed.uid)),
+          getDoc(doc(db, 'users_private', refreshed.uid)),
+        ]);
+        const batch = writeBatch(db);
+        let dirty = false;
+        if (!pubSnap.exists()) {
+          batch.set(doc(db, 'users', refreshed.uid), {
+            ...profile,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          dirty = true;
+        }
+        if (!privSnap.exists()) {
+          batch.set(doc(db, 'users_private', refreshed.uid), {
+            ...privateData,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          dirty = true;
+        }
+        if (dirty) await batch.commit();
+      } catch {
+        // ignore
+      }
+    }
+    return Boolean(refreshed.emailVerified);
+  };
+
   const submitReport = async (
     targetId: string,
     targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment',
@@ -2744,6 +3283,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setFirebaseUser(null);
     setProfile(null);
     setPrivateData(null);
+    setBlocks([]);
+    setSubscriptions([]);
+    setFriendRequests([]);
+    setUserSessions([]);
     setIsPinVerified(false);
     try {
       await signOut(auth);
@@ -2752,6 +3295,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const isEmailVerificationPending = Boolean(
+    auth.currentUser &&
+      firebaseUser?.uid === auth.currentUser.uid &&
+      !auth.currentUser.emailVerified &&
+      auth.currentUser.providerData?.some(p => p.providerId === 'password')
+  );
   const needsOnboarding = Boolean(firebaseUser && isAuthReady && (!profile || !privateData));
   const needsPinSetup = false;
   const isCloudSession = Boolean(firebaseUser && isCloudAuthUser(firebaseUser.uid));
@@ -2772,8 +3321,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setCustomThemeCardTone,
         blocks,
         subscriptions,
+        friendRequests,
+        incomingFriendRequests,
+        outgoingFriendRequests,
+        friendsUids,
+        getFriendStatus,
+        sendFriendRequest,
+        acceptFriendRequest,
+        declineFriendRequest,
+        cancelFriendRequest,
+        removeFriend,
         isAuthReady,
         isCloudSession,
+        isEmailVerificationPending,
+        resendVerificationEmail,
+        refreshEmailVerification,
         isPinVerified,
         needsOnboarding,
         needsPinSetup,
