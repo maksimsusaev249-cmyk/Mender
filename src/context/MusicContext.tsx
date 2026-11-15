@@ -20,7 +20,13 @@ import {
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isRecoverableFirestoreWatchError,
+  OperationType,
+} from '../firebase';
 import { useAuth } from './AuthContext';
 import {
   MenderMusicTrack,
@@ -42,7 +48,16 @@ import {
   uploadAudioTrackWithProgress,
   uploadMediaFile,
   validateCoverImageFile,
+  saveAudioForOffline,
+  removeAudioFromOffline,
+  listOfflineAudioIds,
+  cacheMediaUrlForOffline,
 } from '../utils/media';
+import {
+  saveOfflineSnapshot,
+  loadOfflineSnapshot,
+  sanitizeForSnapshot,
+} from '../utils/offlineSync';
 import { sanitizeId } from '../utils/crypto';
 
 export type MusicSubView =
@@ -186,6 +201,10 @@ interface MusicContextType {
   removeFromQueue: (trackId: string) => void;
   clearQueue: () => void;
   closePlayer: () => void;
+  // Offline downloads
+  offlineAudioIds: Record<string, boolean>;
+  downloadingAudioIds: Record<string, number>;
+  toggleOfflineTrack: (track: MenderMusicTrack) => Promise<void>;
   // Library & Playlists Actions
   toggleFavoriteTrack: (track: MenderMusicTrack) => Promise<void>;
   clearListeningHistory: () => void;
@@ -219,7 +238,10 @@ interface MusicContextType {
 const MusicContext = createContext<MusicContextType | undefined>(undefined);
 
 export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isAuthReady } = useAuth();
+  const { firebaseUser, profile, isAuthReady, isCloudSession } = useAuth();
+  const hasCloudAuth = Boolean(
+    isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
 
   const [publicUploadedTracks, setPublicUploadedTracks] = useState<MenderMusicTrack[]>([]);
   const [myUploadedTracks, setMyUploadedTracks] = useState<MenderMusicTrack[]>([]);
@@ -227,6 +249,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [myPlaylists, setMyPlaylists] = useState<MenderMusicPlaylist[]>([]);
 
   const [favoriteTrackIds, setFavoriteTrackIds] = useState<Record<string, boolean>>({});
+  const [offlineAudioIds, setOfflineAudioIds] = useState<Record<string, boolean>>({});
+  const [downloadingAudioIds, setDownloadingAudioIds] = useState<Record<string, number>>({});
   const [localBuiltinStats, setLocalBuiltinStats] = useState<
     Record<string, { playsDelta: number; likesDelta: number }>
   >({});
@@ -288,7 +312,23 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [firebaseUser?.uid]);
 
-  // Subscribe to Firestore music tracks and playlists
+  // Load cached offline audio IDs on mount
+  useEffect(() => {
+    let active = true;
+    listOfflineAudioIds().then(ids => {
+      if (!active) return;
+      const map: Record<string, boolean> = {};
+      ids.forEach(id => {
+        map[id] = true;
+      });
+      setOfflineAudioIds(map);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // Subscribe to Firestore music tracks and playlists + hydrate/persist offline snapshots
   useEffect(() => {
     if (!isAuthReady || !firebaseUser || !profile) {
       setPublicUploadedTracks([]);
@@ -300,6 +340,26 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const uid = firebaseUser.uid;
+    let active = true;
+
+    Promise.all([
+      loadOfflineSnapshot<MenderMusicTrack[]>(`music_pub_tracks_${uid}`),
+      loadOfflineSnapshot<MenderMusicTrack[]>(`music_my_tracks_${uid}`),
+      loadOfflineSnapshot<MenderMusicPlaylist[]>(`music_pub_playlists_${uid}`),
+      loadOfflineSnapshot<MenderMusicPlaylist[]>(`music_my_playlists_${uid}`),
+    ]).then(([pubT, myT, pubP, myP]) => {
+      if (!active) return;
+      if (pubT?.length) setPublicUploadedTracks(prev => (prev.length === 0 ? pubT : prev));
+      if (myT?.length) setMyUploadedTracks(prev => (prev.length === 0 ? myT : prev));
+      if (pubP?.length) setPublicPlaylists(prev => (prev.length === 0 ? pubP : prev));
+      if (myP?.length) setMyPlaylists(prev => (prev.length === 0 ? myP : prev));
+    });
+
+    if (!hasCloudAuth) {
+      return () => {
+        active = false;
+      };
+    }
 
     // 1. Public tracks in Firestore
     const pubTracksQuery = query(
@@ -327,7 +387,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         });
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_music_tracks (public)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_music_tracks (public)');
+      }
     );
 
     // 2. User's own uploaded tracks
@@ -343,7 +406,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) => extractTsMs(b.createdAt, b.trackId) - extractTsMs(a.createdAt, a.trackId));
         setMyUploadedTracks(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_music_tracks (uploaderId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_music_tracks (uploaderId)');
+      }
     );
 
     // 3. Public music playlists
@@ -362,7 +428,10 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           );
         setPublicPlaylists(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_music_playlists (public)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_music_playlists (public)');
+      }
     );
 
     // 4. User's own music playlists
@@ -381,16 +450,38 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           );
         setMyPlaylists(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_music_playlists (ownerId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_music_playlists (ownerId)');
+      }
     );
 
     return () => {
+      active = false;
       unsubPubTracks();
       unsubMyTracks();
       unsubPubPlaylists();
       unsubMyPlaylists();
     };
-  }, [isAuthReady, firebaseUser, profile]);
+  }, [isAuthReady, firebaseUser, profile, hasCloudAuth]);
+
+  // Persist music snapshots whenever lists change
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (publicUploadedTracks.length > 0) {
+      void saveOfflineSnapshot(`music_pub_tracks_${uid}`, sanitizeForSnapshot(publicUploadedTracks.slice(0, 120)));
+    }
+    if (myUploadedTracks.length > 0) {
+      void saveOfflineSnapshot(`music_my_tracks_${uid}`, sanitizeForSnapshot(myUploadedTracks.slice(0, 120)));
+    }
+    if (publicPlaylists.length > 0) {
+      void saveOfflineSnapshot(`music_pub_playlists_${uid}`, sanitizeForSnapshot(publicPlaylists));
+    }
+    if (myPlaylists.length > 0) {
+      void saveOfflineSnapshot(`music_my_playlists_${uid}`, sanitizeForSnapshot(myPlaylists));
+    }
+  }, [firebaseUser?.uid, publicUploadedTracks, myUploadedTracks, publicPlaylists, myPlaylists]);
 
   // Combine uploaded tracks and built-in tracks
   const uploadedTracks = useMemo(() => {
@@ -588,7 +679,8 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     }
 
-    if (/^https?:\/\//i.test(track.audioUrl) || track.audioUrl.startsWith('blob:')) {
+    const offlineMode = typeof navigator !== 'undefined' && !navigator.onLine;
+    if (!offlineMode && (/^https?:\/\//i.test(track.audioUrl) || track.audioUrl.startsWith('blob:'))) {
       resolvedSrcCacheRef.current.set(key, track.audioUrl);
       return track.audioUrl;
     }
@@ -601,13 +693,54 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const syncCached = getCachedTrackAudioSrc(track);
       if (syncCached) return syncCached;
 
-      const resolved = await resolvePlayableMediaUrl(track.audioUrl);
+      const resolved = await resolvePlayableMediaUrl(track.audioUrl, track.trackId);
       if (resolved) {
         resolvedSrcCacheRef.current.set(getTrackSourceKey(track), resolved);
       }
       return resolved;
     },
     [getCachedTrackAudioSrc]
+  );
+
+  const toggleOfflineTrack = useCallback(
+    async (track: MenderMusicTrack) => {
+      if (!track?.trackId) return;
+      if (offlineAudioIds[track.trackId]) {
+        await removeAudioFromOffline(track.trackId);
+        resolvedSrcCacheRef.current.delete(getTrackSourceKey(track));
+        setOfflineAudioIds(prev => {
+          const next = { ...prev };
+          delete next[track.trackId];
+          return next;
+        });
+        return;
+      }
+
+      setDownloadingAudioIds(prev => ({ ...prev, [track.trackId]: 10 }));
+      try {
+        const srcUrl =
+          track.audioUrl.startsWith('synth://') && track.synthPreset
+            ? resolveSynthAudioUrl(track.synthPreset) || track.audioUrl
+            : track.audioUrl;
+        const ok = await saveAudioForOffline(track.trackId, srcUrl, pct => {
+          setDownloadingAudioIds(prev => ({ ...prev, [track.trackId]: pct }));
+        });
+        if (ok) {
+          if (track.coverUrl && /^https?:\/\//i.test(track.coverUrl)) {
+            void cacheMediaUrlForOffline(track.coverUrl, `cov_${track.trackId}`, 'image/png');
+          }
+          resolvedSrcCacheRef.current.delete(getTrackSourceKey(track));
+          setOfflineAudioIds(prev => ({ ...prev, [track.trackId]: true }));
+        }
+      } finally {
+        setDownloadingAudioIds(prev => {
+          const next = { ...prev };
+          delete next[track.trackId];
+          return next;
+        });
+      }
+    },
+    [offlineAudioIds]
   );
 
   // Pre-resolve current, next, and previous track URLs so background `ended` transitions have zero async delay
@@ -1264,7 +1397,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
-      if (!firebaseUser) return;
+      if (!firebaseUser || !hasCloudAuth) return;
 
       const likeRef = doc(db, 'mender_music_tracks', track.trackId, 'likes', firebaseUser.uid);
       const trackRef = doc(db, 'mender_music_tracks', track.trackId);
@@ -1340,6 +1473,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       };
 
+      if (!hasCloudAuth) {
+        setMyPlaylists(prev => [newPl, ...prev]);
+        return newPl;
+      }
+
       try {
         await setDoc(doc(db, 'mender_music_playlists', playlistId), newPl);
         return newPl;
@@ -1352,11 +1490,19 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         throw err;
       }
     },
-    [firebaseUser, profile]
+    [firebaseUser, profile, hasCloudAuth]
   );
 
   const deleteMusicPlaylist = useCallback(
     async (playlistId: string) => {
+      if (!hasCloudAuth) {
+        setMyPlaylists(prev => prev.filter(p => p.playlistId !== playlistId));
+        if (selectedPlaylistId === playlistId) {
+          setSelectedPlaylistId(null);
+          setMusicSubView('playlists');
+        }
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'mender_music_playlists', playlistId));
         if (selectedPlaylistId === playlistId) {
@@ -1371,7 +1517,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
     },
-    [selectedPlaylistId]
+    [selectedPlaylistId, hasCloudAuth]
   );
 
   const toggleTrackInPlaylist = useCallback(
@@ -1383,6 +1529,13 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       const nextTrackIds = exists
         ? target.trackIds.filter(id => id !== trackId)
         : [...target.trackIds, trackId].slice(0, 500);
+
+      if (!hasCloudAuth) {
+        setMyPlaylists(prev =>
+          prev.map(p => (p.playlistId === playlistId ? { ...p, trackIds: nextTrackIds } : p))
+        );
+        return;
+      }
 
       try {
         await updateDoc(doc(db, 'mender_music_playlists', playlistId), {
@@ -1397,7 +1550,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
     },
-    [playlists]
+    [playlists, hasCloudAuth]
   );
 
   // Upload a new audio track to Storage/IndexedDB and save metadata to Firestore
@@ -1481,6 +1634,11 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         updatedAt: serverTimestamp(),
       };
 
+      if (!hasCloudAuth) {
+        setMyUploadedTracks(prev => [newTrack, ...prev]);
+        return newTrack;
+      }
+
       try {
         await setDoc(doc(db, 'mender_music_tracks', trackId), newTrack);
         return newTrack;
@@ -1493,12 +1651,19 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         throw err;
       }
     },
-    [firebaseUser, profile]
+    [firebaseUser, profile, hasCloudAuth]
   );
 
   const deleteUploadedTrack = useCallback(
     async (track: MenderMusicTrack) => {
       if (track.isBuiltIn) return;
+      if (!hasCloudAuth) {
+        if (currentTrack?.trackId === track.trackId) {
+          closePlayer();
+        }
+        setMyUploadedTracks(prev => prev.filter(t => t.trackId !== track.trackId));
+        return;
+      }
       try {
         if (currentTrack?.trackId === track.trackId) {
           closePlayer();
@@ -1512,7 +1677,7 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         );
       }
     },
-    [closePlayer, currentTrack]
+    [closePlayer, currentTrack, hasCloudAuth]
   );
 
   const openAlbum = useCallback((albumId: string) => {
@@ -1585,6 +1750,9 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         removeFromQueue,
         clearQueue,
         closePlayer,
+        offlineAudioIds,
+        downloadingAudioIds,
+        toggleOfflineTrack,
         toggleFavoriteTrack,
         clearListeningHistory,
         createMusicPlaylist,

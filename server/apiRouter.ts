@@ -31,12 +31,19 @@ export interface ApiRouterDeps {
   fetchFn?: typeof fetch;
 }
 
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+};
+
 function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
+      ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
@@ -180,7 +187,7 @@ export async function handleApiRequest(
   const fetchImpl = deps?.fetchFn || fetch;
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204 });
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
 
   if (pathname === '/api/health' && request.method === 'GET') {
@@ -200,7 +207,7 @@ export async function handleApiRequest(
     return jsonResponse({
       ok: true,
       service: 'mender-api',
-      version: '7.5.0',
+      version: '7.6.0',
       customAuthConfigured,
       ...(authConfigIssue ? { authConfigIssue } : {}),
       turnConfigured,

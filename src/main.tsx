@@ -1,8 +1,9 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
+import {isElectronApp} from './utils/electron';
 
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !isElectronApp()) {
   window.addEventListener('load', () => {
     if (import.meta.env.DEV) {
       navigator.serviceWorker

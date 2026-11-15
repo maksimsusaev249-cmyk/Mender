@@ -60,6 +60,21 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isTargetIdCollisionError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return msg.includes('target id already exists');
+}
+
+export function isRecoverableFirestoreWatchError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    msg.includes('target id already exists') ||
+    msg.includes('the client is offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('failed to get document because the client is offline')
+  );
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
@@ -95,7 +110,7 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
+    if (isRecoverableFirestoreWatchError(error)) {
       console.warn('Mender работает в автономном офлайн-режиме (локальный кэш активен).');
     }
   }

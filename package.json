@@ -1,18 +1,72 @@
 {
   "name": "mender-messenger",
+  "description": "Mender Desktop — мессенджер, видеоплатформа, музыка и звонки для Windows с работой онлайн и офлайн",
+  "author": "Mender",
   "private": true,
-  "version": "7.5.0",
+  "version": "7.6.0",
   "type": "module",
+  "main": "electron/main.cjs",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
     "build": "vite build",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
     "test:security": "tsx scripts/verify-security.ts",
     "build:apk": "vite build && node scripts/build-apk-lite.mjs",
+    "desktop:assets": "node scripts/generate-desktop-assets.mjs",
+    "desktop:dev": "node scripts/generate-desktop-assets.mjs && electron .",
+    "desktop:pack": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --dir --publish never",
+    "desktop:win": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --win nsis --x64 --ia32 --publish never",
+    "build:exe": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --win nsis --publish never",
     "deploy": "vite build && npx wrangler deploy",
     "deploy:pages": "vite build && npx wrangler pages deploy dist --project-name=mender"
+  },
+  "build": {
+    "appId": "app.mender.desktop",
+    "productName": "Mender",
+    "copyright": "Copyright © 2026 Mender",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "dist/**/*",
+      "electron/**/*",
+      "build/**/*.png",
+      "firebase-applet-config.json",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "ia32"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico",
+      "artifactName": "Mender-Setup-${version}-${arch}.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Mender",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
+      "installerLanguages": [
+        "ru_RU",
+        "en_US"
+      ],
+      "runAfterFinish": true
+    }
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
@@ -30,14 +84,16 @@
     "vite": "^8.3.0"
   },
   "devDependencies": {
+    "@types/express": "^4.17.21",
     "@types/node": "^22.14.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "autoprefixer": "^10.4.21",
+    "electron": "^45.3.2",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.25.0",
     "tailwindcss": "^4.3.3",
     "tsx": "^4.21.0",
-    "typescript": "^7.0.2",
-    "@types/express": "^4.17.21"
+    "typescript": "^7.0.2"
   }
 }

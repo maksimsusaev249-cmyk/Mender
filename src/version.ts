@@ -8,13 +8,13 @@ export interface VersionReleaseNote {
   highlights: string[];
 }
 
-export const APP_VERSION = '7.5.0';
-export const APP_VERSION_FULL = 'v7.5.0-lite';
-export const APP_BUILD_NUMBER = 10;
-export const APP_RELEASE_DATE = '13 ноя 2026';
+export const APP_VERSION = '7.6.0';
+export const APP_VERSION_FULL = 'v7.6.0-lite';
+export const APP_BUILD_NUMBER = 11;
+export const APP_RELEASE_DATE = '15 ноя 2026';
 export const APK_FILE_NAME = 'Mender-Lite-Android.apk';
 export const APK_VERSIONED_NAME = `Mender-${APP_VERSION_FULL}-Android.apk`;
-export const APK_SIZE_LABEL = '3.43 МБ (≤ 20 МБ)';
+export const APK_SIZE_LABEL = '3.47 МБ (≤ 20 МБ)';
 
 export interface OfficialNewsPost {
   id: string;
@@ -39,11 +39,25 @@ export const OFFICIAL_MENDER_COMMUNITY_ID = 'mender_official';
 
 export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
   {
+    version: 'v7.6.0-lite',
+    buildNumber: 11,
+    date: '15 ноя 2026',
+    title: 'Mender Desktop для Windows 10/11 (.exe) + Офлайн-очередь и синхронизация + Оптимизация ноутбука',
+    badge: 'Актуальная версия',
+    apkSize: '3.47 МБ (3550 КБ)',
+    highlights: [
+      'Полноценное приложение Mender Desktop для Windows 10/11 на Electron с прямым установщиком Mender-Setup-7.6.0-x64.exe (проверка SHA-256, чанковая загрузка без обрывов, ярлык на Рабочем столе).',
+      'Системные кнопки окна для ноутбуков (свернуть, развернуть на весь экран, закрыть в трей), адаптивная сетка чатов и исправленная прокрутка на экранах 1366×768 и 1920×1080.',
+      'Усиленный ONLINE/OFFLINE-режим: чтение сохранённых чатов, фото, скачанной музыки и видео без интернета, очередь отправки сообщений и автосинхронизация с mender-sigma.vercel.app и Firebase.',
+      'Исправлены конфликты реального времени Firestore (Target ID already exists) и повышена стабильность входа, регистрации и звонков.',
+    ],
+  },
+  {
     version: 'v7.5.0-lite',
     buildNumber: 10,
     date: '13 ноя 2026',
     title: 'Mender Music — самостоятельная музыкальная платформа + Новая навигация и Настройки',
-    badge: 'Актуальная версия',
+    badge: 'Предыдущий релиз',
     apkSize: '3.43 МБ (3514 КБ)',
     highlights: [
       'Запущена отдельная музыкальная платформа Mender Music: рекомендации, чарты, новинки, 8 жанров, альбомы, страницы исполнителей, плейлисты, избранное и история.',
@@ -108,6 +122,24 @@ export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
 ];
 
 export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
+  {
+    id: 'mender_news_v760',
+    title: 'Вышло обновление Mender v7.6.0-lite (Build #11) — Mender Desktop для Windows (.exe), стабильная сеть и улучшенный офлайн!',
+    versionTag: 'v7.6.0-lite · Build #11',
+    date: '15 ноя 2026 в 12:00',
+    category: 'release',
+    content:
+      'Встречайте Mender v7.6.0-lite! Мы доработали клиент Mender Desktop для Windows 10/11 с прямой установкой в 1 клик, улучшили работу интерфейса на ноутбуках, усилили локальный офлайн-кэш и стабилизировали синхронизацию с Firebase и Android.',
+    bullets: [
+      'Прямое скачивание установщика Mender-Setup-7.6.0-x64.exe с проверкой целостности SHA-256 прямо из настроек.',
+      'Удобная верхняя панель окна на ноутбуках: свернуть, на весь экран, закрыть + адаптивная вёрстка без смещений.',
+      'Надёжная работа онлайн и офлайн: сохранённые чаты, медиа и очередь сообщений синхронизируются автоматически при восстановлении сети.',
+      'Устранены дублирующие подписки Firestore (Target ID) и улучшен поиск сети через mender-sigma.vercel.app.',
+    ],
+    likesCount: 640,
+    viewsCount: 3890,
+    initialComments: [],
+  },
   {
     id: 'mender_news_v740',
     title: 'Вышло обновление Mender v7.4.0-lite (Build #9) — Офлайн-режим, Универсальный плеер и Официальное сообщество!',

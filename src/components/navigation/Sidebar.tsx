@@ -51,7 +51,7 @@ export const Sidebar: React.FC = () => {
 
   return (
     <>
-      <aside className="hidden md:flex w-[208px] lg:w-[224px] flex-col justify-between py-3.5 px-3 shrink-0 select-none h-full bg-white text-[#18191C] border-r border-[#E8EAED]">
+      <aside className="hidden md:flex w-[192px] lg:w-[212px] xl:w-[224px] flex-col justify-between py-3 px-2.5 lg:px-3 shrink-0 select-none h-full bg-white text-[#18191C] border-r border-[#E8EAED]">
         <div className="space-y-1 overflow-y-auto no-scrollbar">
           {/* Primary Navigation */}
           <nav aria-label="Разделы Mender" className="space-y-0.5">

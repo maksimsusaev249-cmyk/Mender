@@ -133,8 +133,8 @@ export const AuthScreen: React.FC = () => {
     };
 
     return (
-      <div className="h-[100dvh] overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-6 px-4 text-[#19191A] select-none">
-        <div className="w-full max-w-md my-auto bg-white rounded-2xl p-6 md:p-7 shadow-sm border border-[#E1E3E6]">
+      <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A] select-none">
+        <div className="w-full max-w-md my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
               <ShieldCheck className="w-4 h-4 text-[#4BB34B]" />
@@ -300,8 +300,8 @@ export const AuthScreen: React.FC = () => {
     };
 
     return (
-      <div className="h-[100dvh] overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-6 px-4 text-[#19191A]">
-        <div className="w-full max-w-lg my-auto bg-white rounded-2xl p-7 shadow-sm border border-[#E1E3E6]">
+      <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A]">
+        <div className="w-full max-w-lg my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
           <div className="text-xs font-semibold text-[#0077FF] mb-1">Настройка страницы</div>
           <h1 className="text-xl font-bold text-[#19191A] mb-1">Создание профиля Mender</h1>
           <p className="text-xs text-[#626D7A] mb-5">
@@ -588,10 +588,10 @@ export const AuthScreen: React.FC = () => {
   };
 
   return (
-    <div className="h-[100dvh] overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-6 px-4 text-[#19191A] select-none">
-      <div className="w-full max-w-md my-auto bg-white rounded-2xl p-6 sm:p-7 shadow-sm border border-[#E1E3E6]">
+    <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A] select-none">
+      <div className="w-full max-w-md my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
         {/* Шапка с логотипом Mender и быстрым переключателем темы (Светлая / Тёмная / Свой) */}
-        <div className="flex items-center justify-between gap-2 mb-4">
+        <div className="flex items-center justify-between gap-2 mb-3.5">
           <div className="flex items-center gap-3">
             <div className="w-11 h-11 rounded-xl bg-[#0077FF] flex items-center justify-center text-white font-black text-2xl shadow-xs shrink-0">
               M
@@ -935,7 +935,7 @@ export const AuthScreen: React.FC = () => {
                 className="v7-btn-secondary justify-center text-xs py-2"
               >
                 <Shield className="w-4 h-4 text-[#0077FF] shrink-0" />
-                <span>Через Google</span>
+                <span>Через Google (облако)</span>
               </button>
 
               <button

@@ -154,7 +154,7 @@ export interface Message {
   content: string;
   mediaUrl: string;
   duration: number;
-  status: 'sent' | 'delivered' | 'read';
+  status: 'pending' | 'sent' | 'delivered' | 'read';
   likesCount: number;
   reactionEmoji?: string;
   replyToId?: string;

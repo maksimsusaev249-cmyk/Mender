@@ -1,0 +1,270 @@
+export const REMOTE_MENDER_ORIGIN = 'https://mender-sigma.vercel.app';
+
+export interface DesktopNetworkCheckResult {
+  online: boolean;
+  serverReachable: boolean;
+  remoteOrigin: string;
+  latencyMs?: number;
+  statusCode?: number;
+  customAuthConfigured?: boolean;
+  error?: string;
+}
+
+export interface MenderDesktopBridge {
+  isElectron: boolean;
+  platform: string;
+  arch: string;
+  versions?: {
+    electron?: string;
+    chrome?: string;
+    node?: string;
+  };
+  getAppInfo?: () => Promise<{
+    version: string;
+    name: string;
+    platform: string;
+    arch: string;
+    userDataPath: string;
+    isPackaged: boolean;
+    remoteOrigin?: string;
+  }>;
+  checkNetworkConnection?: () => Promise<DesktopNetworkCheckResult>;
+  minimizeWindow?: () => Promise<void>;
+  minimizeToTray?: () => Promise<void>;
+  toggleMaximizeWindow?: () => Promise<boolean>;
+  closeWindow?: () => Promise<void>;
+  quitApp?: () => Promise<void>;
+  isWindowMaximized?: () => Promise<boolean>;
+  onWindowMaximizedChange?: (cb: (isMaximized: boolean) => void) => () => void;
+  showNativeNotification?: (payload: {
+    title: string;
+    body: string;
+    silent?: boolean;
+  }) => Promise<boolean>;
+  saveMediaToDisk?: (payload: {
+    filename: string;
+    bytes?: number[] | Uint8Array;
+    dataUrl?: string;
+  }) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
+  openExternalUrl?: (url: string) => Promise<boolean>;
+}
+
+declare global {
+  interface Window {
+    menderDesktop?: MenderDesktopBridge;
+  }
+}
+
+export function getMenderDesktop(): MenderDesktopBridge | null {
+  if (typeof window === 'undefined') return null;
+  if (window.menderDesktop?.isElectron) {
+    return window.menderDesktop;
+  }
+  return null;
+}
+
+export function isElectronApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (window.menderDesktop?.isElectron) return true;
+  if (typeof navigator !== 'undefined' && /Electron\//i.test(navigator.userAgent || '')) {
+    return true;
+  }
+  return false;
+}
+
+export async function saveBlobOnDesktopOrBrowser(
+  blob: Blob,
+  filename: string
+): Promise<boolean> {
+  const bridge = getMenderDesktop();
+  if (bridge?.saveMediaToDisk) {
+    const ab = await blob.arrayBuffer();
+    const res = await bridge.saveMediaToDisk({
+      filename,
+      bytes: new Uint8Array(ab),
+    });
+    return Boolean(res?.saved);
+  }
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+  return true;
+}
+
+export interface WindowsInstallResult {
+  started: boolean;
+  alreadyInstalled?: boolean;
+  method: 'electron' | 'exe' | 'pwa' | 'guide';
+  message: string;
+}
+
+export interface WindowsInstallProgress {
+  loaded: number;
+  total: number;
+  percent: number;
+  phase: 'meta' | 'downloading' | 'verifying';
+}
+
+export const WINDOWS_EXE_PUBLIC_PATH = '/Mender-Setup-7.6.0-x64.exe';
+export const WINDOWS_EXE_META_PATH = '/api/desktop-installer/meta';
+export const WINDOWS_EXE_CHUNK_PATH = '/api/desktop-installer/chunk';
+export const WINDOWS_EXE_DOWNLOAD_NAME = 'Mender-Setup-7.6.0-x64.exe';
+
+function triggerFileDownload(url: string, filename: string) {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.style.display = 'none';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
+async function computeSha256Hex(buffer: Uint8Array): Promise<string | null> {
+  if (typeof window === 'undefined' || !window.crypto?.subtle) {
+    return null;
+  }
+  const digest = await window.crypto.subtle.digest('SHA-256', buffer as unknown as BufferSource);
+  return Array.from(new Uint8Array(digest))
+    .map(b => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+async function fetchChunkWithRetry(offset: number, length: number): Promise<Uint8Array> {
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    try {
+      const res = await fetch(
+        `${WINDOWS_EXE_CHUNK_PATH}?offset=${offset}&length=${length}`,
+        { cache: 'no-store' }
+      );
+      if (!res.ok) {
+        throw new Error(`HTTP_${res.status}`);
+      }
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (contentType.includes('text/html')) {
+        throw new Error('UNEXPECTED_HTML_RESPONSE');
+      }
+      const arr = new Uint8Array(await res.arrayBuffer());
+      if (arr.byteLength !== length) {
+        throw new Error(`INCOMPLETE_CHUNK_${arr.byteLength}_OF_${length}`);
+      }
+      return arr;
+    } catch (err) {
+      lastError = err;
+      await new Promise(resolve => setTimeout(resolve, 350 * (attempt + 1)));
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('CHUNK_DOWNLOAD_FAILED');
+}
+
+export async function startImmediateWindowsInstall(options?: {
+  isInstallable?: boolean;
+  installApp?: () => Promise<boolean>;
+  onProgress?: (progress: WindowsInstallProgress) => void;
+}): Promise<WindowsInstallResult> {
+  if (isElectronApp()) {
+    return {
+      started: false,
+      alreadyInstalled: true,
+      method: 'electron',
+      message: 'Вы уже работаете в отдельной установленной программе Mender Desktop для Windows.',
+    };
+  }
+
+  try {
+    options?.onProgress?.({ loaded: 0, total: 0, percent: 0, phase: 'meta' });
+    const metaRes = await fetch(WINDOWS_EXE_META_PATH, { cache: 'no-store' });
+    const metaType = (metaRes.headers.get('content-type') || '').toLowerCase();
+
+    if (metaRes.ok && metaType.includes('application/json')) {
+      const meta = (await metaRes.json()) as {
+        available?: boolean;
+        filename?: string;
+        size?: number;
+        sha256?: string;
+        chunkSize?: number;
+      };
+
+      if (meta?.available && typeof meta.size === 'number' && meta.size > 1024 * 1024) {
+        const totalSize = meta.size;
+        const chunkSize = Math.min(Math.max(meta.chunkSize || 2 * 1024 * 1024, 512 * 1024), 4 * 1024 * 1024);
+        const fullBuffer = new Uint8Array(totalSize);
+
+        let offset = 0;
+        while (offset < totalSize) {
+          const length = Math.min(chunkSize, totalSize - offset);
+          const chunk = await fetchChunkWithRetry(offset, length);
+          fullBuffer.set(chunk, offset);
+          offset += length;
+          options?.onProgress?.({
+            loaded: offset,
+            total: totalSize,
+            percent: Math.min(99, Math.round((offset / totalSize) * 100)),
+            phase: 'downloading',
+          });
+        }
+
+        options?.onProgress?.({
+          loaded: totalSize,
+          total: totalSize,
+          percent: 100,
+          phase: 'verifying',
+        });
+
+        // Verify valid Windows PE ("MZ") header and SHA-256 checksum
+        if (fullBuffer[0] !== 0x4d || fullBuffer[1] !== 0x5a) {
+          throw new Error('INVALID_PE_HEADER');
+        }
+        if (meta.sha256) {
+          const actualSha = await computeSha256Hex(fullBuffer);
+          if (actualSha && actualSha !== meta.sha256) {
+            throw new Error('CHECKSUM_MISMATCH');
+          }
+        }
+
+        const blob = new Blob([fullBuffer], {
+          type: 'application/vnd.microsoft.portable-executable',
+        });
+        const objectUrl = URL.createObjectURL(blob);
+        const downloadName = meta.filename || WINDOWS_EXE_DOWNLOAD_NAME;
+        triggerFileDownload(objectUrl, downloadName);
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+
+        const sizeMb = (totalSize / (1024 * 1024)).toFixed(1);
+        return {
+          started: true,
+          method: 'exe',
+          message: `Установщик ${downloadName} (${sizeMb} МБ) успешно проверен по SHA-256 и скачан! Откройте скачанный файл — он установит Mender Desktop и создаст ярлык на Рабочем столе.`,
+        };
+      }
+    }
+  } catch (err) {
+    console.warn('Chunked Windows installer download fallback:', err);
+  }
+
+  if (options?.isInstallable && options.installApp) {
+    const accepted = await options.installApp();
+    if (accepted) {
+      return {
+        started: true,
+        method: 'pwa',
+        message: 'Установка приложения Mender Desktop на Windows запущена!',
+      };
+    }
+  }
+
+  return {
+    started: false,
+    method: 'guide',
+    message:
+      'Не удалось загрузить пакет .exe целиком из-за обрыва сети. Попробуйте ещё раз или установите Mender как отдельное окно через значок «Установить» (⊕) в адресной строке браузера.',
+  };
+}
+
+

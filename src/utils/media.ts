@@ -125,25 +125,36 @@ export function dataUrlToTypedBlob(dataUrl: string, defaultMime = 'video/mp4'): 
  */
 export async function resolvePlayableMediaUrl(
   rawUrl?: string | null,
-  videoId?: string
+  mediaIdHint?: string
 ): Promise<string> {
-  if (videoId) {
-    const offlineKey = `offline_vid_${videoId}`;
-    const memOffline = memoryBlobUrlCache.get(offlineKey);
-    if (memOffline) return memOffline;
+  if (mediaIdHint) {
+    const candidateKeys = [
+      `offline_vid_${mediaIdHint}`,
+      `offline_aud_${mediaIdHint}`,
+      `offline_media_${mediaIdHint}`,
+    ];
+    for (const key of candidateKeys) {
+      const memCached = memoryBlobUrlCache.get(key);
+      if (memCached) return memCached;
 
-    const offlineBlob = await getBlobFromIdb(offlineKey);
-    if (offlineBlob && offlineBlob.size > 0) {
-      const normalized = normalizePlayableBlob(offlineBlob, 'video/mp4');
-      const objUrl = URL.createObjectURL(normalized);
-      memoryBlobUrlCache.set(offlineKey, objUrl);
-      return objUrl;
+      const idbBlob = await getBlobFromIdb(key);
+      if (idbBlob && idbBlob.size > 0) {
+        const fallbackMime = key.startsWith('offline_aud_')
+          ? 'audio/mpeg'
+          : key.startsWith('offline_vid_')
+          ? 'video/mp4'
+          : 'application/octet-stream';
+        const normalized = normalizePlayableBlob(idbBlob, fallbackMime);
+        const objUrl = URL.createObjectURL(normalized);
+        memoryBlobUrlCache.set(key, objUrl);
+        return objUrl;
+      }
     }
   }
 
   if (!rawUrl) return '';
 
-  // Конвертируем base64 видео в полноценный типизированный Blob URL для совместимости со всеми устройствами
+  // Convert base64 video/audio into typed Blob URLs for cross-platform compatibility
   if (rawUrl.startsWith('data:video/') || rawUrl.startsWith('data:audio/')) {
     const cacheKey = `dataurl_${rawUrl.length}_${rawUrl.slice(0, 48)}`;
     const cachedObjUrl = memoryBlobUrlCache.get(cacheKey);
@@ -152,8 +163,9 @@ export async function resolvePlayableMediaUrl(
     if (typedBlob) {
       const objUrl = URL.createObjectURL(typedBlob);
       memoryBlobUrlCache.set(cacheKey, objUrl);
-      if (videoId) {
-        void saveBlobToIdb(`offline_vid_${videoId}`, typedBlob);
+      if (mediaIdHint) {
+        const prefix = rawUrl.startsWith('data:audio/') ? 'offline_aud_' : 'offline_vid_';
+        void saveBlobToIdb(`${prefix}${mediaIdHint}`, typedBlob);
       }
       return objUrl;
     }
@@ -161,6 +173,20 @@ export async function resolvePlayableMediaUrl(
   }
 
   if (!rawUrl.startsWith('idb://')) {
+    // Check if a remote URL was previously mirrored into IndexedDB by URL key or message cache
+    const remoteKey = `offline_url_${rawUrl}`;
+    const memRemote = memoryBlobUrlCache.get(remoteKey);
+    if (memRemote && typeof navigator !== 'undefined' && !navigator.onLine) {
+      return memRemote;
+    }
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const offlineBlob = await getBlobFromIdb(remoteKey);
+      if (offlineBlob && offlineBlob.size > 0) {
+        const objUrl = URL.createObjectURL(offlineBlob);
+        memoryBlobUrlCache.set(remoteKey, objUrl);
+        return objUrl;
+      }
+    }
     return rawUrl;
   }
 
@@ -174,13 +200,72 @@ export async function resolvePlayableMediaUrl(
 
   const blob = await getBlobFromIdb(mediaId);
   if (blob) {
-    const normalized = normalizePlayableBlob(blob, 'video/mp4');
+    const normalized = normalizePlayableBlob(blob, mediaId.startsWith('aud_') ? 'audio/mpeg' : 'video/mp4');
     const objUrl = URL.createObjectURL(normalized);
     memoryBlobUrlCache.set(mediaId, objUrl);
     return objUrl;
   }
 
   return fallbackDataUrl;
+}
+
+/**
+ * Quietly caches any viewed photo, audio, or video URL in IndexedDB so it stays available offline.
+ */
+export async function cacheMediaUrlForOffline(
+  rawUrl?: string | null,
+  mediaIdHint?: string,
+  fallbackMime = 'image/jpeg'
+): Promise<string | null> {
+  if (!rawUrl) return null;
+  if (rawUrl.startsWith('data:') || rawUrl.startsWith('blob:') || rawUrl.startsWith('idb://')) {
+    if (rawUrl.startsWith('blob:') && mediaIdHint) {
+      const mem = memoryBlobUrlCache.get(`offline_media_${mediaIdHint}`);
+      if (mem) return mem;
+    }
+    return rawUrl;
+  }
+  const cacheKey = mediaIdHint ? `offline_media_${mediaIdHint}` : `offline_url_${rawUrl}`;
+  const memExisting = memoryBlobUrlCache.get(cacheKey);
+  if (memExisting) return memExisting;
+
+  const existing = await getBlobFromIdb(cacheKey);
+  if (existing && existing.size > 0) {
+    const objUrl = URL.createObjectURL(existing);
+    memoryBlobUrlCache.set(cacheKey, objUrl);
+    return objUrl;
+  }
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return null;
+  }
+
+  try {
+    const res = await fetch(rawUrl);
+    if (!res.ok) return null;
+    const blob = await res.blob();
+    if (!blob || blob.size === 0) return null;
+    const normalized = normalizePlayableBlob(blob, fallbackMime);
+    await saveBlobToIdb(cacheKey, normalized);
+    const objUrl = URL.createObjectURL(normalized);
+    memoryBlobUrlCache.set(cacheKey, objUrl);
+    return objUrl;
+  } catch {
+    return null;
+  }
+}
+
+export async function saveLocalMediaBlobForOffline(
+  mediaIdHint: string,
+  blob: Blob,
+  fallbackMime = 'image/jpeg'
+): Promise<string> {
+  const key = `offline_media_${mediaIdHint}`;
+  const normalized = normalizePlayableBlob(blob, fallbackMime);
+  await saveBlobToIdb(key, normalized);
+  const objUrl = URL.createObjectURL(normalized);
+  memoryBlobUrlCache.set(key, objUrl);
+  return objUrl;
 }
 
 /**
@@ -273,9 +358,116 @@ export async function listOfflineVideoIds(): Promise<string[]> {
     .map(k => k.slice('offline_vid_'.length));
 }
 
-export function getSyncCachedMediaUrl(rawUrl?: string | null): string {
+export async function isAudioSavedOffline(
+  trackId: string,
+  rawAudioUrl?: string
+): Promise<boolean> {
+  if (!trackId) return false;
+  if (rawAudioUrl?.startsWith('synth://') || rawAudioUrl?.startsWith('data:audio/')) {
+    return true;
+  }
+  const offlineKey = `offline_aud_${trackId}`;
+  if (memoryBlobUrlCache.has(offlineKey)) return true;
+  const directBlob = await getBlobFromIdb(offlineKey);
+  if (directBlob && directBlob.size > 0) return true;
+
+  if (rawAudioUrl?.startsWith('idb://')) {
+    const withoutPrefix = rawAudioUrl.slice('idb://'.length);
+    const pipeIndex = withoutPrefix.indexOf('|');
+    const mediaId = pipeIndex >= 0 ? withoutPrefix.slice(0, pipeIndex) : withoutPrefix;
+    const idbBlob = await getBlobFromIdb(mediaId);
+    if (idbBlob && idbBlob.size > 0) return true;
+  }
+  return false;
+}
+
+export async function saveAudioForOffline(
+  trackId: string,
+  rawAudioUrl: string,
+  onProgress?: (pct: number) => void
+): Promise<boolean> {
+  if (!trackId || !rawAudioUrl) return false;
+  if (rawAudioUrl.startsWith('synth://')) {
+    onProgress?.(100);
+    return true;
+  }
+  const offlineKey = `offline_aud_${trackId}`;
+  onProgress?.(15);
+
+  try {
+    if (rawAudioUrl.startsWith('idb://')) {
+      const withoutPrefix = rawAudioUrl.slice('idb://'.length);
+      const pipeIndex = withoutPrefix.indexOf('|');
+      const mediaId = pipeIndex >= 0 ? withoutPrefix.slice(0, pipeIndex) : withoutPrefix;
+      const existingBlob = await getBlobFromIdb(mediaId);
+      if (existingBlob) {
+        const normalized = normalizePlayableBlob(existingBlob, 'audio/mpeg');
+        await saveBlobToIdb(offlineKey, normalized);
+        memoryBlobUrlCache.set(offlineKey, URL.createObjectURL(normalized));
+        onProgress?.(100);
+        return true;
+      }
+    }
+
+    if (rawAudioUrl.startsWith('data:audio/')) {
+      const blob = dataUrlToTypedBlob(rawAudioUrl, 'audio/mpeg');
+      if (blob) {
+        await saveBlobToIdb(offlineKey, blob);
+        memoryBlobUrlCache.set(offlineKey, URL.createObjectURL(blob));
+        onProgress?.(100);
+        return true;
+      }
+    }
+
+    onProgress?.(45);
+    const response = await fetch(rawAudioUrl);
+    if (!response.ok) return false;
+    onProgress?.(80);
+    const rawBlob = await response.blob();
+    const normalized = normalizePlayableBlob(rawBlob, 'audio/mpeg');
+    await saveBlobToIdb(offlineKey, normalized);
+    memoryBlobUrlCache.set(offlineKey, URL.createObjectURL(normalized));
+    onProgress?.(100);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function removeAudioFromOffline(trackId: string): Promise<void> {
+  if (!trackId) return;
+  const offlineKey = `offline_aud_${trackId}`;
+  const cachedUrl = memoryBlobUrlCache.get(offlineKey);
+  if (cachedUrl) {
+    URL.revokeObjectURL(cachedUrl);
+    memoryBlobUrlCache.delete(offlineKey);
+  }
+  await deleteBlobFromIdb(offlineKey);
+}
+
+export async function listOfflineAudioIds(): Promise<string[]> {
+  const keys = await getAllKeysFromIdb();
+  return keys
+    .filter(k => typeof k === 'string' && k.startsWith('offline_aud_'))
+    .map(k => k.slice('offline_aud_'.length));
+}
+
+export function getSyncCachedMediaUrl(rawUrl?: string | null, mediaIdHint?: string): string {
+  if (mediaIdHint) {
+    const cachedHint =
+      memoryBlobUrlCache.get(`offline_media_${mediaIdHint}`) ||
+      memoryBlobUrlCache.get(`offline_vid_${mediaIdHint}`) ||
+      memoryBlobUrlCache.get(`offline_aud_${mediaIdHint}`);
+    if (cachedHint) return cachedHint;
+  }
   if (!rawUrl) return '';
-  if (!rawUrl.startsWith('idb://')) return rawUrl;
+  if (!rawUrl.startsWith('idb://')) {
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      const remoteCached = memoryBlobUrlCache.get(`offline_url_${rawUrl}`);
+      if (remoteCached) return remoteCached;
+    }
+    return rawUrl;
+  }
   const withoutPrefix = rawUrl.slice('idb://'.length);
   const pipeIndex = withoutPrefix.indexOf('|');
   const mediaId = pipeIndex >= 0 ? withoutPrefix.slice(0, pipeIndex) : withoutPrefix;

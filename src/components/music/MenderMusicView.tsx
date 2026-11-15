@@ -45,9 +45,11 @@ import {
   Headphones,
   Library,
   TrendingUp,
+  Download,
+  Loader2,
 } from 'lucide-react';
 
-type LibraryTab = 'favorites' | 'recent' | 'uploads' | 'genres';
+type LibraryTab = 'favorites' | 'offline' | 'recent' | 'uploads' | 'genres';
 
 export const MenderMusicView: React.FC = () => {
   const {
@@ -86,6 +88,9 @@ export const MenderMusicView: React.FC = () => {
     toggleTrackInPlaylist,
     uploadMusicTrack,
     deleteUploadedTrack,
+    offlineAudioIds,
+    downloadingAudioIds,
+    toggleOfflineTrack,
   } = useMusic();
 
   const { profile } = useAuth();
@@ -187,6 +192,10 @@ export const MenderMusicView: React.FC = () => {
     if (selectedGenre === 'Все жанры') return allTracks;
     return allTracks.filter(t => t.genre === selectedGenre);
   }, [allTracks, selectedGenre]);
+
+  const offlineTracks = useMemo(() => {
+    return allTracks.filter(t => t.isBuiltIn || Boolean(offlineAudioIds[t.trackId]));
+  }, [allTracks, offlineAudioIds]);
 
   const activeAlbum: MenderMusicAlbum | null = useMemo(
     () => albums.find(a => a.albumId === selectedAlbumId) || null,
@@ -394,6 +403,8 @@ export const MenderMusicView: React.FC = () => {
     const isCurrent = currentTrack?.trackId === track.trackId;
     const isFav = Boolean(favoriteTrackIds[track.trackId]);
     const isMine = track.uploaderId === profile?.uid && !track.isBuiltIn;
+    const isSavedOffline = track.isBuiltIn || Boolean(offlineAudioIds[track.trackId]);
+    const downloadPct = downloadingAudioIds[track.trackId];
 
     return (
       <div
@@ -488,6 +499,41 @@ export const MenderMusicView: React.FC = () => {
           >
             <Plus className="w-4 h-4" />
           </button>
+
+          {!track.isBuiltIn ? (
+            <button
+              type="button"
+              onClick={() => void toggleOfflineTrack(track)}
+              disabled={downloadPct !== undefined}
+              className={`p-2 rounded-xl transition-colors cursor-pointer ${
+                isSavedOffline
+                  ? 'text-emerald-400 bg-emerald-500/10 hover:bg-emerald-500/20'
+                  : 'text-[#8E9BAE] hover:text-white hover:bg-white/5'
+              }`}
+              title={
+                downloadPct !== undefined
+                  ? `Сохранение для офлайна: ${downloadPct}%`
+                  : isSavedOffline
+                  ? 'Сохранено на устройстве (нажмите, чтобы удалить из офлайн-кэша)'
+                  : 'Скачать трек для прослушивания без интернета'
+              }
+            >
+              {downloadPct !== undefined ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#52A8FF]" />
+              ) : isSavedOffline ? (
+                <CheckCircle2 className="w-4 h-4" />
+              ) : (
+                <Download className="w-4 h-4" />
+              )}
+            </button>
+          ) : (
+            <span
+              className="hidden sm:inline-flex p-2 rounded-xl text-emerald-400/80"
+              title="Доступно без интернета"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+            </span>
+          )}
 
           <button
             type="button"
@@ -944,6 +990,11 @@ export const MenderMusicView: React.FC = () => {
                           icon: Heart,
                         },
                         {
+                          id: 'offline',
+                          label: `Офлайн (${offlineTracks.length})`,
+                          icon: Download,
+                        },
+                        {
                           id: 'recent',
                           label: `Недавние (${recentlyPlayedTracks.length})`,
                           icon: Clock,
@@ -1003,6 +1054,20 @@ export const MenderMusicView: React.FC = () => {
                         favoriteTracks.map((trk, idx) =>
                           renderTrackRow(trk, favoriteTracks, idx)
                         )
+                      )}
+                    </div>
+                  )}
+
+                  {/* Скачано и доступно офлайн (без интернета) */}
+                  {musicSubView === 'library' && libraryTab === 'offline' && (
+                    <div className="space-y-2.5">
+                      <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-300 flex items-center justify-between gap-2">
+                        <span>
+                          Все композиции в этом списке сохранены локально и играют полностью без интернета.
+                        </span>
+                      </div>
+                      {offlineTracks.map((trk, idx) =>
+                        renderTrackRow(trk, offlineTracks, idx)
                       )}
                     </div>
                   )}

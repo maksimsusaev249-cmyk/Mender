@@ -45,15 +45,18 @@ import {
   Archive,
   ArchiveRestore,
   Info,
+  Clock,
 } from 'lucide-react';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatEmojiPicker } from './ChatEmojiPicker';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
 import { Avatar } from '../common/Avatar';
+import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
-import { resolvePlayableMediaUrl, getSyncCachedMediaUrl } from '../../utils/media';
+import { resolvePlayableMediaUrl } from '../../utils/media';
+import { isElectronApp, saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import { Message, Chat } from '../../types';
 
 const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '🎉'];
@@ -818,7 +821,7 @@ export const ChatWindow: React.FC = () => {
     if (audioPlayerRef.current) {
       audioPlayerRef.current.pause();
     }
-    const resolved = await resolvePlayableMediaUrl(mediaUrl);
+    const resolved = await resolvePlayableMediaUrl(mediaUrl, msgId);
     if (!resolved) return;
     const audio = new Audio(resolved);
     audioPlayerRef.current = audio;
@@ -1682,13 +1685,13 @@ export const ChatWindow: React.FC = () => {
                       {/* Image with Lightbox Click */}
                       {msg.type === 'image' && (
                         <div className="space-y-1.5">
-                          <img
-                            src={getSyncCachedMediaUrl(msg.mediaUrl)}
+                          <OfflineMediaImage
+                            src={msg.mediaUrl}
+                            mediaId={msg.messageId}
                             alt={msg.content || 'Фото'}
-                            onClick={e => {
+                            onClick={(e, resolvedUrl) => {
                               e.stopPropagation();
-                              const url = getSyncCachedMediaUrl(msg.mediaUrl);
-                              if (url) setLightboxImageUrl(url);
+                              if (resolvedUrl) setLightboxImageUrl(resolvedUrl);
                             }}
                             className="rounded-xl max-h-72 object-cover w-full cursor-zoom-in hover:opacity-95 transition-opacity"
                           />
@@ -1701,8 +1704,9 @@ export const ChatWindow: React.FC = () => {
                       {/* Video */}
                       {msg.type === 'video' && (
                         <div className="space-y-1.5">
-                          <video
-                            src={getSyncCachedMediaUrl(msg.mediaUrl)}
+                          <OfflineMediaVideo
+                            src={msg.mediaUrl}
+                            mediaId={msg.messageId}
                             controls
                             className="rounded-xl max-h-72 w-full bg-black"
                           />
@@ -1757,8 +1761,9 @@ export const ChatWindow: React.FC = () => {
                       {msg.type === 'video_circle' && (
                         <div className="relative w-48 h-48">
                           <div className="w-full h-full rounded-full overflow-hidden border-[3px] border-white shadow-md bg-black relative">
-                            <video
-                              src={getSyncCachedMediaUrl(msg.mediaUrl)}
+                            <OfflineMediaVideo
+                              src={msg.mediaUrl}
+                              mediaId={msg.messageId}
                               controls
                               loop
                               playsInline
@@ -1778,7 +1783,14 @@ export const ChatWindow: React.FC = () => {
                         }`}
                       >
                         <span>{formatTime(msg.createdAt)}</span>
-                        {isMe && <CheckCheck className="w-3.5 h-3.5 text-[#0077FF]" />}
+                        {isMe &&
+                          (msg.status === 'pending' ? (
+                            <span title="Сохранено локально — отправится автоматически после подключения">
+                              <Clock className="w-3.5 h-3.5 text-amber-600" />
+                            </span>
+                          ) : (
+                            <CheckCheck className="w-3.5 h-3.5 text-[#0077FF]" />
+                          ))}
                       </div>
                     </div>
 
@@ -2162,7 +2174,19 @@ export const ChatWindow: React.FC = () => {
             <a
               href={lightboxImageUrl}
               download="mender-image.jpg"
-              onClick={e => e.stopPropagation()}
+              onClick={async e => {
+                e.stopPropagation();
+                if (isElectronApp()) {
+                  e.preventDefault();
+                  try {
+                    const res = await fetch(lightboxImageUrl);
+                    const blob = await res.blob();
+                    await saveBlobOnDesktopOrBrowser(blob, `mender-image-${Date.now()}.jpg`);
+                  } catch {
+                    // ignore fetch error
+                  }
+                }
+              }}
               className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
               title="Скачать изображение"
             >

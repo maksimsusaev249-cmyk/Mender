@@ -41,8 +41,15 @@ import {
   ChevronRight,
   Bell,
   CheckCircle2,
+  HelpCircle,
 } from 'lucide-react';
 import { usePWAInstall } from '../../utils/usePWAInstall';
+import {
+  isElectronApp,
+  startImmediateWindowsInstall,
+  WINDOWS_EXE_DOWNLOAD_NAME,
+  WindowsInstallProgress,
+} from '../../utils/electron';
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
@@ -61,6 +68,8 @@ export const SettingsView: React.FC = () => {
   const {
     profile,
     privateData,
+    isCloudSession,
+    loginWithGoogle,
     themeMode,
     customThemeBgColor,
     customThemeBgImage,
@@ -109,6 +118,9 @@ export const SettingsView: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, installApp } = usePWAInstall();
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
   const [shortcutCreatedMessage, setShortcutCreatedMessage] = useState<string | null>(null);
+  const [installingWindows, setInstallingWindows] = useState(false);
+  const [windowsDownloadProgress, setWindowsDownloadProgress] =
+    useState<WindowsInstallProgress | null>(null);
 
   // Навигация внутри раздела Профиль:
   // 'profile' — Моя страница (шапка профиля, стена «Что у вас нового?», папки, мои записи и понравившиеся)
@@ -122,6 +134,12 @@ export const SettingsView: React.FC = () => {
 
   const handleCreateDesktopShortcut = async () => {
     setShortcutCreatedMessage(null);
+    if (isElectronApp()) {
+      setShortcutCreatedMessage(
+        'Вы уже работаете в отдельной программе Mender Desktop для Windows 10/11 с поддержкой офлайн-хранилища и фоновой синхронизации!'
+      );
+      return;
+    }
     if (isInstallable) {
       const installed = await installApp();
       if (installed) {
@@ -146,6 +164,27 @@ export const SettingsView: React.FC = () => {
       );
     } catch {
       setShowInstallGuideModal(true);
+    }
+  };
+
+  const handleInstallWindowsDesktop = async () => {
+    if (installingWindows) return;
+    setInstallingWindows(true);
+    setShortcutCreatedMessage(null);
+    setWindowsDownloadProgress({ loaded: 0, total: 0, percent: 0, phase: 'meta' });
+    try {
+      const result = await startImmediateWindowsInstall({
+        isInstallable,
+        installApp,
+        onProgress: progress => setWindowsDownloadProgress(progress),
+      });
+      setShortcutCreatedMessage(result.message);
+      if (result.method === 'guide') {
+        setShowInstallGuideModal(true);
+      }
+    } finally {
+      setInstallingWindows(false);
+      setWindowsDownloadProgress(null);
     }
   };
 
@@ -1471,6 +1510,28 @@ export const SettingsView: React.FC = () => {
                       </p>
                     </div>
 
+                    {!isCloudSession && (
+                      <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
+                            <Laptop className="w-4 h-4 shrink-0" />
+                            <span>Локальный профиль (ПК / Офлайн)</span>
+                          </div>
+                          <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
+                            Все чаты, медиа и настройки сохраняются локально на этом компьютере без интернета. Для облачной синхронизации с Android и Web подключите Google-аккаунт.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => loginWithGoogle().catch(() => {})}
+                          className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <Shield className="w-3.5 h-3.5 shrink-0" />
+                          <span>Подключить Google (синхронизация с Android и Web)</span>
+                        </button>
+                      </div>
+                    )}
+
                     <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
                       <div
                         onClick={() => avatarInputRef.current?.click()}
@@ -2247,6 +2308,27 @@ export const SettingsView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleInstallWindowsDesktop}
+                          disabled={installingWindows}
+                          className="px-4 py-2.5 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                        >
+                          {installingWindows ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Monitor className="w-4 h-4" />
+                          )}
+                          <span>
+                            {installingWindows
+                              ? windowsDownloadProgress?.phase === 'verifying'
+                                ? 'Проверка SHA-256...'
+                                : windowsDownloadProgress && windowsDownloadProgress.total > 0
+                                ? `Скачивание ${windowsDownloadProgress.percent}%...`
+                                : 'Подготовка .exe...'
+                              : 'Установщик Windows 10/11 (.exe)'}
+                          </span>
+                        </button>
                         <a
                           href="/Mender-Lite-Android.apk"
                           download={`Mender-${APP_VERSION_FULL}-Android.apk`}
@@ -2260,17 +2342,54 @@ export const SettingsView: React.FC = () => {
                           onClick={handleCreateDesktopShortcut}
                           className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#0077FF]/40 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                         >
-                          <Monitor className="w-4 h-4" />
-                          <span>Создать ярлык на ПК</span>
+                          <Laptop className="w-4 h-4" />
+                          <span>{isElectronApp() ? 'Mender Desktop активен' : 'Создать ярлык на ПК'}</span>
                         </button>
                         <button
                           type="button"
                           onClick={() => setShowInstallGuideModal(true)}
-                          className="px-3.5 py-2.5 rounded-xl bg-white/80 hover:bg-white border border-[#E1E3E6] text-[#19191A] text-xs font-semibold cursor-pointer"
+                          className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs"
                         >
-                          Инструкция по установке
+                          <HelpCircle className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          <span>Инструкция по установке</span>
                         </button>
                       </div>
+
+                      {installingWindows && windowsDownloadProgress && (
+                        <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 space-y-2">
+                          <div className="flex items-center justify-between text-xs font-semibold text-[#19191A]">
+                            <span>
+                              {windowsDownloadProgress.phase === 'verifying'
+                                ? 'Проверка целостности файла (SHA-256)...'
+                                : windowsDownloadProgress.total > 0
+                                ? `Загрузка ${WINDOWS_EXE_DOWNLOAD_NAME} (${(
+                                    windowsDownloadProgress.loaded / 1048576
+                                  ).toFixed(1)} / ${(windowsDownloadProgress.total / 1048576).toFixed(
+                                    1
+                                  )} МБ)`
+                                : 'Подготовка защищённой загрузки установщика...'}
+                            </span>
+                            <span className="font-mono text-[#0077FF]">
+                              {windowsDownloadProgress.percent}%
+                            </span>
+                          </div>
+                          <div className="w-full h-2 rounded-full bg-[#E5EBF1] overflow-hidden">
+                            <div
+                              className="h-full bg-[#0077FF] transition-all duration-150"
+                              style={{ width: `${windowsDownloadProgress.percent}%` }}
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      {isElectronApp() && (
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2 font-medium">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                          <span>
+                            Запущено как программа Mender Desktop (Windows) — локальный кэш чатов, фото, скачанной музыки и видео активен, синхронизация с Android/Web через Firebase включена.
+                          </span>
+                        </div>
+                      )}
 
                       {shortcutCreatedMessage && (
                         <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A]">
@@ -2389,13 +2508,12 @@ export const SettingsView: React.FC = () => {
               <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
                 <div className="font-bold text-[#19191A] flex items-center gap-1.5">
                   <Monitor className="w-4 h-4 text-[#0077FF]" />
-                  <span>Инструкция для компьютера (Windows / Mac / Linux):</span>
+                  <span>Программа Mender Desktop для Windows 10/11 (.exe):</span>
                 </div>
                 <ol className="list-decimal list-inside space-y-1.5 text-[#505965] pl-1">
-                  <li>В правом верхнем углу браузера нажмите <strong>«⋮» (три точки)</strong> или иконку плюса <strong>«⊕»</strong> в адресной строке.</li>
-                  <li>Перейдите в пункт <strong>«Сохранить и поделиться»</strong> → <strong>«Создать ярлык приложения...»</strong> (или «Установить Mender»).</li>
-                  <li>В появившемся окне поставьте галочку <strong>«Открывать в отдельном окне»</strong>.</li>
-                  <li>Нажмите синюю кнопку <strong>«Создать»</strong> — ярлык Mender появится на вашем рабочем столе и в меню «Пуск»!</li>
+                  <li>Нажмите <strong>«Установщик Windows 10/11 (.exe)»</strong>, чтобы сразу начать загрузку и установку программы на компьютер.</li>
+                  <li>Установщик автоматически создаст ярлык <strong>Mender</strong> на Рабочем столе и в меню «Пуск».</li>
+                  <li>Программа работает как с интернетом, так и полностью <strong>офлайн</strong> — все чаты, фото, скачанная музыка и видео сохраняются локально, а новые сообщения автоматически улетают в Firebase после появления сети.</li>
                 </ol>
               </div>
 

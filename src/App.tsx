@@ -23,8 +23,21 @@ import { SearchModal } from './components/search/SearchModal';
 import { UserProfileModal } from './components/profile/UserProfileModal';
 import { PeopleView } from './components/people/PeopleView';
 import { Avatar } from './components/common/Avatar';
+import { DesktopTitleBar } from './components/desktop/DesktopTitleBar';
 
-import { Search, Sun, Moon, Palette, WifiOff, X, Download, CheckCircle2 } from 'lucide-react';
+import {
+  Search,
+  Sun,
+  Moon,
+  Palette,
+  WifiOff,
+  RefreshCw,
+  Monitor,
+  X,
+  Download,
+  CheckCircle2,
+  Loader2,
+} from 'lucide-react';
 import {
   APP_VERSION_FULL,
   APP_BUILD_NUMBER,
@@ -32,6 +45,8 @@ import {
   APK_SIZE_LABEL,
   APP_VERSION_HISTORY,
 } from './version';
+import { usePWAInstall } from './utils/usePWAInstall';
+import { startImmediateWindowsInstall, WindowsInstallProgress } from './utils/electron';
 
 const MainMessenger: React.FC = () => {
   const {
@@ -46,49 +61,64 @@ const MainMessenger: React.FC = () => {
     needsOnboarding,
     needsPinSetup,
   } = useAuth();
-  const { activeTab, setActiveTab, activeChatId, activeChat } = useChat();
+  const {
+    activeTab,
+    setActiveTab,
+    activeChatId,
+    activeChat,
+    isOnline,
+    isCheckingNetwork,
+    pendingOutboxCount,
+    isSyncingOutbox,
+    checkNetworkNow,
+    syncOfflineOutboxNow,
+  } = useChat();
 
+  const { isInstallable, installApp } = usePWAInstall();
   const [createModalType, setCreateModalType] = useState<'direct' | 'group' | null>(null);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showVersionModal, setShowVersionModal] = useState(false);
-  const [isOnline, setIsOnline] = useState<boolean>(() =>
-    typeof navigator !== 'undefined' ? navigator.onLine : true
-  );
+  const [installingWindowsExe, setInstallingWindowsExe] = useState(false);
+  const [windowsInstallNotice, setWindowsInstallNotice] = useState<string | null>(null);
+  const [windowsExeProgress, setWindowsExeProgress] = useState<WindowsInstallProgress | null>(null);
+
+  const handleImmediateWindowsInstallFromModal = async () => {
+    if (installingWindowsExe) return;
+    setInstallingWindowsExe(true);
+    setWindowsInstallNotice(null);
+    setWindowsExeProgress({ loaded: 0, total: 0, percent: 0, phase: 'meta' });
+    try {
+      const result = await startImmediateWindowsInstall({
+        isInstallable,
+        installApp,
+        onProgress: progress => setWindowsExeProgress(progress),
+      });
+      setWindowsInstallNotice(result.message);
+    } finally {
+      setInstallingWindowsExe(false);
+      setWindowsExeProgress(null);
+    }
+  };
 
   useEffect(() => {
-    const handleOnline = () => setIsOnline(true);
-    const handleOffline = () => setIsOnline(false);
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
-    window.addEventListener('online', handleOnline);
-    window.addEventListener('offline', handleOffline);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setShowSearchModal(prev => !prev);
+      }
+    };
     window.addEventListener('mender:open-wallpapers', handleOpenWallpapers);
     window.addEventListener('mender:open-versions', handleOpenVersions);
+    window.addEventListener('keydown', handleKeyDown);
     return () => {
-      window.removeEventListener('online', handleOnline);
-      window.removeEventListener('offline', handleOffline);
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
+      window.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
-
-  if (!isAuthReady) {
-    return (
-      <div className="h-screen w-screen bg-[#F6F7F9] flex flex-col items-center justify-center text-[#18191C] gap-3">
-        <div className="w-11 h-11 rounded-2xl bg-[#0077FF] flex items-center justify-center shadow-sm animate-pulse">
-          <span className="text-white font-extrabold text-lg">M</span>
-        </div>
-        <span className="text-xs font-medium text-[#7B8494]">
-          Подключение к Mender...
-        </span>
-      </div>
-    );
-  }
-
-  if (!firebaseUser || needsOnboarding || needsPinSetup || !isPinVerified) {
-    return <AuthScreen />;
-  }
 
   const isMobileChatOpen = activeTab === 'chats' && Boolean(activeChatId && activeChat);
 
@@ -107,12 +137,29 @@ const MainMessenger: React.FC = () => {
 
   return (
     <div className="h-[100dvh] w-full overflow-hidden relative flex flex-col bg-[#F6F7F9] text-[#18191C] transition-colors duration-200">
-      {/* Clean Responsive Top Bar (hidden on mobile inside active chat so chat header has full room) */}
-      <header
-        className={`${
-          isMobileChatOpen ? 'hidden md:flex' : 'flex'
-        } h-[52px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white border-[#E8EAED] text-[#18191C] z-30 shrink-0 select-none`}
-      >
+      <DesktopTitleBar />
+
+      {!isAuthReady ? (
+        <div className="flex-1 min-h-0 w-full bg-[#F6F7F9] flex flex-col items-center justify-center text-[#18191C] gap-3">
+          <div className="w-11 h-11 rounded-2xl bg-[#0077FF] flex items-center justify-center shadow-sm animate-pulse">
+            <span className="text-white font-extrabold text-lg">M</span>
+          </div>
+          <span className="text-xs font-medium text-[#7B8494]">
+            Подключение к Mender...
+          </span>
+        </div>
+      ) : !firebaseUser || needsOnboarding || needsPinSetup || !isPinVerified ? (
+        <div className="flex-1 min-h-0 w-full overflow-hidden flex flex-col">
+          <AuthScreen />
+        </div>
+      ) : (
+        <div className="flex-1 min-h-0 w-full overflow-hidden relative flex flex-col">
+          {/* Clean Responsive Top Bar (hidden on mobile inside active chat so chat header has full room) */}
+          <header
+            className={`${
+              isMobileChatOpen ? 'hidden md:flex' : 'flex'
+            } h-[52px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white border-[#E8EAED] text-[#18191C] z-30 shrink-0 select-none`}
+          >
         {/* Zone 1: Brand Wordmark + Mobile Section Context */}
         <button
           type="button"
@@ -209,8 +256,41 @@ const MainMessenger: React.FC = () => {
         <div className="bg-amber-500 text-white px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-2 z-30 shrink-0">
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">
-            Автономный режим (без интернета) — чаты, записи и офлайн-видео работают из памяти устройства
+            Автономный режим (без интернета) — чаты, фото, скачанная музыка и видео открываются локально
+            {pendingOutboxCount > 0
+              ? ` · В очереди на отправку: ${pendingOutboxCount}`
+              : ''}
           </span>
+          <button
+            type="button"
+            onClick={() => void checkNetworkNow()}
+            disabled={isCheckingNetwork}
+            className="px-2.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-3 h-3 shrink-0 ${isCheckingNetwork ? 'animate-spin' : ''}`} />
+            <span>{isCheckingNetwork ? 'Поиск сети...' : 'Найти сеть'}</span>
+          </button>
+        </div>
+      )}
+
+      {/* Индикатор автоматической синхронизации очереди с Firebase после восстановления сети */}
+      {isOnline && (isSyncingOutbox || pendingOutboxCount > 0) && (
+        <div className="bg-[#0077FF] text-white px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-2 z-30 shrink-0">
+          <RefreshCw
+            className={`w-3.5 h-3.5 shrink-0 ${isSyncingOutbox ? 'animate-spin' : ''}`}
+          />
+          <span className="truncate">
+            {isSyncingOutbox
+              ? `Синхронизация отложенных сообщений с Firebase (${pendingOutboxCount})...`
+              : `Ожидают синхронизации: ${pendingOutboxCount}`}
+          </span>
+          <button
+            type="button"
+            onClick={() => void syncOfflineOutboxNow()}
+            className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer shrink-0"
+          >
+            Синхронизировать
+          </button>
         </div>
       )}
 
@@ -229,7 +309,7 @@ const MainMessenger: React.FC = () => {
                 <div
                   className={`${
                     isMobileChatOpen ? 'hidden md:flex' : 'flex'
-                  } w-full md:w-[330px] lg:w-[370px] min-w-0 h-full border-r border-[#E1E3E6] bg-white shrink-0 overflow-hidden`}
+                  } w-full md:w-[285px] lg:w-[335px] xl:w-[365px] min-w-0 h-full border-r border-[#E1E3E6] bg-white shrink-0 overflow-hidden`}
                 >
                   <ChatList />
                 </div>
@@ -354,24 +434,76 @@ const MainMessenger: React.FC = () => {
               ))}
             </div>
 
-            <div className="px-4 sm:px-5 py-3 border-t border-[#E1E3E6] bg-[#F7F8FA] flex flex-wrap items-center justify-between gap-2">
-              <a
-                href="/Mender-Lite-Android.apk"
-                download={`Mender-${APP_VERSION_FULL}-Android.apk`}
-                className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-              >
-                <Download className="w-3.5 h-3.5" />
-                <span>Скачать APK {APP_VERSION_FULL} ({APK_SIZE_LABEL})</span>
-              </a>
-              <button
-                type="button"
-                onClick={() => setShowVersionModal(false)}
-                className="px-4 py-2 rounded-xl bg-[#EDEFEF] hover:bg-[#E2E5E8] text-xs font-semibold text-[#19191A] cursor-pointer"
-              >
-                Закрыть
-              </button>
+            <div className="px-4 sm:px-5 py-3 border-t border-[#E1E3E6] bg-[#F7F8FA] space-y-2.5">
+              {installingWindowsExe && windowsExeProgress && (
+                <div className="p-2.5 rounded-xl bg-white border border-[#0077FF]/30 space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-[#19191A]">
+                    <span>
+                      {windowsExeProgress.phase === 'verifying'
+                        ? 'Проверка целостности SHA-256...'
+                        : windowsExeProgress.total > 0
+                        ? `Загрузка (${(windowsExeProgress.loaded / 1048576).toFixed(1)} / ${(
+                            windowsExeProgress.total / 1048576
+                          ).toFixed(1)} МБ)`
+                        : 'Подготовка загрузки...'}
+                    </span>
+                    <span className="font-mono text-[#0077FF]">{windowsExeProgress.percent}%</span>
+                  </div>
+                  <div className="w-full h-1.5 rounded-full bg-[#E5EBF1] overflow-hidden">
+                    <div
+                      className="h-full bg-[#0077FF] transition-all duration-150"
+                      style={{ width: `${windowsExeProgress.percent}%` }}
+                    />
+                  </div>
+                </div>
+              )}
+              {windowsInstallNotice && (
+                <div className="p-2.5 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A]">
+                  {windowsInstallNotice}
+                </div>
+              )}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <a
+                    href="/Mender-Lite-Android.apk"
+                    download={`Mender-${APP_VERSION_FULL}-Android.apk`}
+                    className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>Скачать APK ({APK_SIZE_LABEL})</span>
+                  </a>
+                  <button
+                    type="button"
+                    onClick={handleImmediateWindowsInstallFromModal}
+                    disabled={installingWindowsExe}
+                    className="px-3.5 py-2 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  >
+                    {installingWindowsExe ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Monitor className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {installingWindowsExe
+                        ? windowsExeProgress && windowsExeProgress.total > 0
+                          ? `Загрузка ${windowsExeProgress.percent}%...`
+                          : 'Подготовка...'
+                        : 'Windows Desktop (.exe)'}
+                    </span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowVersionModal(false)}
+                  className="px-4 py-2 rounded-xl bg-[#EDEFEF] hover:bg-[#E2E5E8] text-xs font-semibold text-[#19191A] cursor-pointer"
+                >
+                  Закрыть
+                </button>
+              </div>
             </div>
           </div>
+        </div>
+      )}
         </div>
       )}
     </div>

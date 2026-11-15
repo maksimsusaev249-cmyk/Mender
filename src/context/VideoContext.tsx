@@ -12,7 +12,13 @@ import {
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isRecoverableFirestoreWatchError,
+  OperationType,
+} from '../firebase';
 import { useAuth } from './AuthContext';
 import {
   MenderVideo,
@@ -26,7 +32,14 @@ import {
   uploadVideoWithProgress,
   uploadMediaFile,
   validateCoverImageFile,
+  listOfflineVideoIds,
+  cacheMediaUrlForOffline,
 } from '../utils/media';
+import {
+  saveOfflineSnapshot,
+  loadOfflineSnapshot,
+  sanitizeForSnapshot,
+} from '../utils/offlineSync';
 
 function extractTsMs(ts: any, fallbackId?: string): number {
   if (ts) {
@@ -67,6 +80,8 @@ interface VideoContextType {
   allAccessiblePlaylists: VideoPlaylist[];
   videoNotifications: VideoNotification[];
   unreadNotificationsCount: number;
+  offlineVideoIds: Record<string, boolean>;
+  refreshOfflineVideoIds: () => Promise<void>;
   // Navigation state inside Mender Video
   videoSubView: VideoSubView;
   setVideoSubView: (view: VideoSubView) => void;
@@ -143,7 +158,10 @@ interface VideoContextType {
 const VideoContext = createContext<VideoContextType | undefined>(undefined);
 
 export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isAuthReady } = useAuth();
+  const { firebaseUser, profile, isAuthReady, isCloudSession } = useAuth();
+  const hasCloudAuth = Boolean(
+    isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
 
   const [publicVideos, setPublicVideos] = useState<MenderVideo[]>([]);
   const [myVideos, setMyVideos] = useState<MenderVideo[]>([]);
@@ -152,6 +170,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [publicPlaylists, setPublicPlaylists] = useState<VideoPlaylist[]>([]);
   const [myPlaylists, setMyPlaylists] = useState<VideoPlaylist[]>([]);
   const [videoNotifications, setVideoNotifications] = useState<VideoNotification[]>([]);
+  const [offlineVideoIds, setOfflineVideoIds] = useState<Record<string, boolean>>({});
 
   const [videoSubView, setVideoSubView] = useState<VideoSubView>('home');
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
@@ -161,6 +180,19 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const checkedLikesRef = useRef<Set<string>>(new Set());
   const inFlightViewSetRef = useRef<Set<string>>(new Set());
+
+  const refreshOfflineVideoIds = useCallback(async () => {
+    const ids = await listOfflineVideoIds();
+    const map: Record<string, boolean> = {};
+    ids.forEach(id => {
+      map[id] = true;
+    });
+    setOfflineVideoIds(map);
+  }, []);
+
+  useEffect(() => {
+    void refreshOfflineVideoIds();
+  }, [refreshOfflineVideoIds]);
 
   useEffect(() => {
     if (!isAuthReady || !firebaseUser || !profile) {
@@ -175,6 +207,26 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
 
     const uid = firebaseUser.uid;
+    let active = true;
+
+    Promise.all([
+      loadOfflineSnapshot<MenderVideo[]>(`video_pub_videos_${uid}`),
+      loadOfflineSnapshot<MenderVideo[]>(`video_my_videos_${uid}`),
+      loadOfflineSnapshot<VideoPlaylist[]>(`video_pub_playlists_${uid}`),
+      loadOfflineSnapshot<VideoPlaylist[]>(`video_my_playlists_${uid}`),
+    ]).then(([pubV, myV, pubP, myP]) => {
+      if (!active) return;
+      if (pubV?.length) setPublicVideos(prev => (prev.length === 0 ? pubV : prev));
+      if (myV?.length) setMyVideos(prev => (prev.length === 0 ? myV : prev));
+      if (pubP?.length) setPublicPlaylists(prev => (prev.length === 0 ? pubP : prev));
+      if (myP?.length) setMyPlaylists(prev => (prev.length === 0 ? myP : prev));
+    });
+
+    if (!hasCloudAuth) {
+      return () => {
+        active = false;
+      };
+    }
 
     // 1. Public published videos
     const pubVideosQuery = query(
@@ -201,7 +253,10 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         });
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_videos (public)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_videos (public)');
+      }
     );
 
     // 2. User's own videos (including drafts and private)
@@ -228,7 +283,10 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           }
         });
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'mender_videos (authorId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'mender_videos (authorId)');
+      }
     );
 
     // 3. Public playlists
@@ -244,7 +302,10 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId));
         setPublicPlaylists(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'video_playlists (public)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'video_playlists (public)');
+      }
     );
 
     // 4. User's own playlists (public & private)
@@ -260,7 +321,10 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId));
         setMyPlaylists(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'video_playlists (ownerId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'video_playlists (ownerId)');
+      }
     );
 
     // 5. Real-time notifications for current user
@@ -276,17 +340,46 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) => extractTsMs(b.createdAt, b.notificationId) - extractTsMs(a.createdAt, a.notificationId));
         setVideoNotifications(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/video_notifications`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/video_notifications`);
+      }
     );
 
     return () => {
+      active = false;
       unsubPubVideos();
       unsubMyVideos();
       unsubPubPlaylists();
       unsubMyPlaylists();
       unsubNotifs();
     };
-  }, [isAuthReady, firebaseUser, profile]);
+  }, [isAuthReady, firebaseUser, profile, hasCloudAuth]);
+
+  // Persist video snapshots & pre-cache thumbnails when online
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (publicVideos.length > 0) {
+      void saveOfflineSnapshot(`video_pub_videos_${uid}`, sanitizeForSnapshot(publicVideos.slice(0, 80)));
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        publicVideos.slice(0, 24).forEach(v => {
+          if (v.thumbnailUrl && /^https?:\/\//i.test(v.thumbnailUrl)) {
+            void cacheMediaUrlForOffline(v.thumbnailUrl, `vthumb_${v.videoId}`, 'image/jpeg');
+          }
+        });
+      }
+    }
+    if (myVideos.length > 0) {
+      void saveOfflineSnapshot(`video_my_videos_${uid}`, sanitizeForSnapshot(myVideos.slice(0, 80)));
+    }
+    if (publicPlaylists.length > 0) {
+      void saveOfflineSnapshot(`video_pub_playlists_${uid}`, sanitizeForSnapshot(publicPlaylists));
+    }
+    if (myPlaylists.length > 0) {
+      void saveOfflineSnapshot(`video_my_playlists_${uid}`, sanitizeForSnapshot(myPlaylists));
+    }
+  }, [firebaseUser?.uid, publicVideos, myVideos, publicPlaylists, myPlaylists]);
 
   const allAccessibleVideos: MenderVideo[] = React.useMemo(() => {
     const map = new Map<string, MenderVideo>();
@@ -432,6 +525,17 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updatedAt: serverTimestamp(),
     };
 
+    if (!hasCloudAuth) {
+      setMyVideos(prev => {
+        const next = params.existingVideo
+          ? prev.map(v => (v.videoId === videoId ? videoDoc : v))
+          : [videoDoc, ...prev];
+        return next;
+      });
+      reportProgress(100);
+      return videoDoc;
+    }
+
     try {
       const videoRef = doc(db, 'mender_videos', videoId);
       if (params.existingVideo) {
@@ -487,6 +591,27 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
     );
 
+    if (!hasCloudAuth) {
+      const applyUpdate = (list: MenderVideo[]) =>
+        list.map(v =>
+          v.videoId === videoId
+            ? {
+                ...v,
+                title: updates.title.trim().slice(0, 150),
+                description: updates.description.trim().slice(0, 4000),
+                category: updates.category.trim().slice(0, 60),
+                hashtags: cleanTags,
+                thumbnailUrl: updates.thumbnailUrl.slice(0, 800000),
+                status: updates.status,
+                visibility: updates.visibility,
+              }
+            : v
+        );
+      setMyVideos(applyUpdate);
+      setPublicVideos(applyUpdate);
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'mender_videos', videoId), {
         title: updates.title.trim().slice(0, 150),
@@ -508,6 +633,19 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const target = allAccessibleVideos.find(v => v.videoId === videoId);
     if (!target || target.authorId !== firebaseUser.uid) {
       throw new Error('Удаление чужих видео запрещено.');
+    }
+
+    if (!hasCloudAuth) {
+      setMyVideos(prev => prev.filter(v => v.videoId !== videoId));
+      setPublicVideos(prev => prev.filter(v => v.videoId !== videoId));
+      setMyPlaylists(prev =>
+        prev.map(pl => ({ ...pl, videoIds: pl.videoIds.filter(id => id !== videoId) }))
+      );
+      if (activeVideoId === videoId) {
+        setActiveVideoId(null);
+        setVideoSubView('home');
+      }
+      return;
     }
 
     try {
@@ -548,6 +686,11 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         return;
       }
 
+      if (!hasCloudAuth) {
+        localStorage.setItem(localStorageKey, '1');
+        return;
+      }
+
       inFlightViewSetRef.current.add(viewKey);
       try {
         const viewRef = doc(db, 'mender_videos', video.videoId, 'views', uid);
@@ -575,7 +718,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         inFlightViewSetRef.current.delete(viewKey);
       }
     },
-    [firebaseUser]
+    [firebaseUser, hasCloudAuth]
   );
 
   const toggleLikeVideo = async (video: MenderVideo) => {
@@ -586,6 +729,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const videoRef = doc(db, 'mender_videos', video.videoId);
 
     setVideoLikesByMe(prev => ({ ...prev, [video.videoId]: !isLiked }));
+    if (!hasCloudAuth) return;
 
     try {
       const batch = writeBatch(db);
@@ -632,7 +776,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   };
 
   const subscribeToVideoComments = useCallback((videoId: string) => {
-    if (!videoId) return () => {};
+    if (!videoId || !hasCloudAuth) return () => {};
     const commentsQuery = query(
       collection(db, 'mender_videos', videoId, 'comments'),
       where('videoId', '==', videoId)
@@ -645,10 +789,13 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .sort((a, b) => extractTsMs(a.createdAt, a.commentId) - extractTsMs(b.createdAt, b.commentId));
         setVideoCommentsMap(prev => ({ ...prev, [videoId]: list }));
       },
-      err => handleFirestoreError(err, OperationType.LIST, `mender_videos/${videoId}/comments`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `mender_videos/${videoId}/comments`);
+      }
     );
     return unsub;
-  }, []);
+  }, [hasCloudAuth]);
 
   const addVideoComment = async (
     video: MenderVideo,
@@ -679,6 +826,19 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
+
+    if (!hasCloudAuth) {
+      const localCom: MenderVideoComment = {
+        ...newComment,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) },
+        updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+      setVideoCommentsMap(prev => ({
+        ...prev,
+        [video.videoId]: [...(prev[video.videoId] || []), localCom],
+      }));
+      return;
+    }
 
     try {
       const batch = writeBatch(db);
@@ -745,6 +905,18 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       : [...existingList, uid].slice(0, 100);
     const nextCount = Math.max(0, nextList.length);
 
+    if (!hasCloudAuth) {
+      setVideoCommentsMap(prev => ({
+        ...prev,
+        [video.videoId]: (prev[video.videoId] || []).map(c =>
+          c.commentId === comment.commentId
+            ? { ...c, likedByUserIds: nextList, likesCount: nextCount }
+            : c
+        ),
+      }));
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'mender_videos', video.videoId, 'comments', comment.commentId), {
         likedByUserIds: nextList,
@@ -783,6 +955,14 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const uid = firebaseUser.uid;
     if (comment.authorId !== uid && video.authorId !== uid) {
       throw new Error('Вы можете удалять только собственные комментарии.');
+    }
+
+    if (!hasCloudAuth) {
+      setVideoCommentsMap(prev => ({
+        ...prev,
+        [video.videoId]: (prev[video.videoId] || []).filter(c => c.commentId !== comment.commentId),
+      }));
+      return;
     }
 
     try {
@@ -833,6 +1013,11 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       updatedAt: serverTimestamp(),
     };
 
+    if (!hasCloudAuth) {
+      setMyPlaylists(prev => [newPlaylist, ...prev]);
+      return newPlaylist;
+    }
+
     try {
       await setDoc(doc(db, 'video_playlists', playlistId), newPlaylist);
       return newPlaylist;
@@ -856,6 +1041,23 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       throw new Error('Вы можете редактировать только свои плейлисты.');
     }
 
+    if (!hasCloudAuth) {
+      setMyPlaylists(prev =>
+        prev.map(p =>
+          p.playlistId === playlistId
+            ? {
+                ...p,
+                title: (updates.title ?? existing.title).trim().slice(0, 120),
+                description: (updates.description ?? existing.description).trim().slice(0, 1000),
+                visibility: updates.visibility ?? existing.visibility,
+                coverUrl: (updates.coverUrl ?? existing.coverUrl).slice(0, 800000),
+              }
+            : p
+        )
+      );
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'video_playlists', playlistId), {
         title: (updates.title ?? existing.title).trim().slice(0, 120),
@@ -874,6 +1076,14 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const existing = myPlaylists.find(p => p.playlistId === playlistId);
     if (!existing || existing.ownerId !== firebaseUser.uid) {
       throw new Error('Удаление чужих плейлистов запрещено.');
+    }
+
+    if (!hasCloudAuth) {
+      setMyPlaylists(prev => prev.filter(p => p.playlistId !== playlistId));
+      if (activePlaylistId === playlistId) {
+        setActivePlaylistId(null);
+      }
+      return;
     }
 
     try {
@@ -901,6 +1111,17 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nextCover =
       existing.coverUrl || (!hasVideo && video.thumbnailUrl ? video.thumbnailUrl : existing.coverUrl);
 
+    if (!hasCloudAuth) {
+      setMyPlaylists(prev =>
+        prev.map(p =>
+          p.playlistId === playlistId
+            ? { ...p, videoIds: nextVideoIds, coverUrl: (nextCover || '').slice(0, 800000) }
+            : p
+        )
+      );
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'video_playlists', playlistId), {
         videoIds: nextVideoIds,
@@ -915,6 +1136,12 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const markNotificationRead = async (notificationId: string) => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    if (!hasCloudAuth) {
+      setVideoNotifications(prev =>
+        prev.map(n => (n.notificationId === notificationId ? { ...n, isRead: true } : n))
+      );
+      return;
+    }
     try {
       await updateDoc(doc(db, 'users', uid, 'video_notifications', notificationId), {
         isRead: true,
@@ -933,6 +1160,11 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const uid = firebaseUser.uid;
     const unread = videoNotifications.filter(n => !n.isRead);
     if (unread.length === 0) return;
+
+    if (!hasCloudAuth) {
+      setVideoNotifications(prev => prev.map(n => ({ ...n, isRead: true })));
+      return;
+    }
 
     try {
       const batch = writeBatch(db);
@@ -960,6 +1192,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         allAccessiblePlaylists,
         videoNotifications,
         unreadNotificationsCount,
+        offlineVideoIds,
+        refreshOfflineVideoIds,
         videoSubView,
         setVideoSubView,
         activeVideoId,

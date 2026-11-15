@@ -1,0 +1,28 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('menderDesktop', {
+  isElectron: true,
+  platform: process.platform,
+  arch: process.arch,
+  versions: {
+    electron: process.versions.electron,
+    chrome: process.versions.chrome,
+    node: process.versions.node,
+  },
+  getAppInfo: () => ipcRenderer.invoke('mender:get-app-info'),
+  checkNetworkConnection: () => ipcRenderer.invoke('mender:check-network'),
+  minimizeWindow: () => ipcRenderer.invoke('mender:window-minimize'),
+  minimizeToTray: () => ipcRenderer.invoke('mender:window-hide-to-tray'),
+  toggleMaximizeWindow: () => ipcRenderer.invoke('mender:window-toggle-maximize'),
+  closeWindow: () => ipcRenderer.invoke('mender:window-close'),
+  quitApp: () => ipcRenderer.invoke('mender:app-quit'),
+  isWindowMaximized: () => ipcRenderer.invoke('mender:window-is-maximized'),
+  onWindowMaximizedChange: callback => {
+    const listener = (_event, isMaximized) => callback(Boolean(isMaximized));
+    ipcRenderer.on('mender:window-maximized', listener);
+    return () => ipcRenderer.removeListener('mender:window-maximized', listener);
+  },
+  showNativeNotification: payload => ipcRenderer.invoke('mender:show-notification', payload),
+  saveMediaToDisk: payload => ipcRenderer.invoke('mender:save-media-to-disk', payload),
+  openExternalUrl: url => ipcRenderer.invoke('mender:open-external', url),
+});

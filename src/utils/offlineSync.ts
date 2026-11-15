@@ -1,0 +1,163 @@
+import { MessageType, VisibilityType } from '../types';
+
+const OFFLINE_SYNC_DB = 'mender_offline_sync_db';
+const OUTBOX_STORE = 'outbox';
+const SNAPSHOT_STORE = 'snapshots';
+
+export interface OfflineOutboxMessage {
+  messageId: string;
+  chatId: string;
+  chatVisibility: VisibilityType;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  recipientId: string;
+  type: MessageType;
+  content: string;
+  mediaBlob?: Blob | null;
+  mediaFilename?: string;
+  mediaMimeType?: string;
+  localPreviewUrl?: string;
+  duration: number;
+  replyTo?: { messageId: string; senderName: string; content: string } | null;
+  forwardedFromName?: string;
+  createdAtMs: number;
+  attempts: number;
+  lastError?: string;
+}
+
+function openOfflineSyncDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('IndexedDB unavailable'));
+      return;
+    }
+    const req = indexedDB.open(OFFLINE_SYNC_DB, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(OUTBOX_STORE)) {
+        db.createObjectStore(OUTBOX_STORE, { keyPath: 'messageId' });
+      }
+      if (!db.objectStoreNames.contains(SNAPSHOT_STORE)) {
+        db.createObjectStore(SNAPSHOT_STORE);
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function enqueueOutboxMessage(item: OfflineOutboxMessage): Promise<void> {
+  try {
+    const db = await openOfflineSyncDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(OUTBOX_STORE, 'readwrite');
+      tx.objectStore(OUTBOX_STORE).put(item);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // Fallback to JSON localStorage for text/small preview if IndexedDB unavailable
+    try {
+      const raw = localStorage.getItem('mender_offline_outbox_fallback') || '[]';
+      const arr = JSON.parse(raw) as OfflineOutboxMessage[];
+      const serializable: OfflineOutboxMessage = { ...item, mediaBlob: null };
+      const next = [...arr.filter(x => x.messageId !== item.messageId), serializable];
+      localStorage.setItem('mender_offline_outbox_fallback', JSON.stringify(next));
+    } catch {
+      // ignore quota errors
+    }
+  }
+}
+
+export async function listOutboxMessages(senderUid?: string): Promise<OfflineOutboxMessage[]> {
+  try {
+    const db = await openOfflineSyncDb();
+    const all = await new Promise<OfflineOutboxMessage[]>((resolve, reject) => {
+      const tx = db.transaction(OUTBOX_STORE, 'readonly');
+      const req = tx.objectStore(OUTBOX_STORE).getAll();
+      req.onsuccess = () => resolve((req.result as OfflineOutboxMessage[]) || []);
+      req.onerror = () => reject(req.error);
+    });
+    const filtered = senderUid ? all.filter(m => m.senderId === senderUid) : all;
+    return filtered.sort((a, b) => a.createdAtMs - b.createdAtMs);
+  } catch {
+    try {
+      const raw = localStorage.getItem('mender_offline_outbox_fallback') || '[]';
+      const arr = JSON.parse(raw) as OfflineOutboxMessage[];
+      const filtered = senderUid ? arr.filter(m => m.senderId === senderUid) : arr;
+      return filtered.sort((a, b) => a.createdAtMs - b.createdAtMs);
+    } catch {
+      return [];
+    }
+  }
+}
+
+export async function removeOutboxMessage(messageId: string): Promise<void> {
+  try {
+    const db = await openOfflineSyncDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(OUTBOX_STORE, 'readwrite');
+      tx.objectStore(OUTBOX_STORE).delete(messageId);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore
+  }
+  try {
+    const raw = localStorage.getItem('mender_offline_outbox_fallback');
+    if (raw) {
+      const arr = JSON.parse(raw) as OfflineOutboxMessage[];
+      localStorage.setItem(
+        'mender_offline_outbox_fallback',
+        JSON.stringify(arr.filter(x => x.messageId !== messageId))
+      );
+    }
+  } catch {
+    // ignore
+  }
+}
+
+export async function saveOfflineSnapshot<T>(key: string, data: T): Promise<void> {
+  try {
+    const db = await openOfflineSyncDb();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(SNAPSHOT_STORE, 'readwrite');
+      tx.objectStore(SNAPSHOT_STORE).put(data, key);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch {
+    // ignore IndexedDB snapshot errors
+  }
+}
+
+export async function loadOfflineSnapshot<T>(key: string): Promise<T | null> {
+  try {
+    const db = await openOfflineSyncDb();
+    return await new Promise<T | null>((resolve, reject) => {
+      const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
+      const req = tx.objectStore(SNAPSHOT_STORE).get(key);
+      req.onsuccess = () => resolve((req.result as T) ?? null);
+      req.onerror = () => reject(req.error);
+    });
+  } catch {
+    return null;
+  }
+}
+
+export function sanitizeForSnapshot<T>(val: T): T {
+  try {
+    return JSON.parse(
+      JSON.stringify(val, (_k, v) => {
+        if (v && typeof v === 'object' && typeof v.toMillis === 'function') {
+          return { seconds: Math.floor(v.toMillis() / 1000) };
+        }
+        return v;
+      })
+    ) as T;
+  } catch {
+    return val;
+  }
+}

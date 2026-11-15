@@ -12,8 +12,15 @@ import {
   onSnapshot,
   writeBatch,
   serverTimestamp,
+  enableNetwork,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isRecoverableFirestoreWatchError,
+  OperationType,
+} from '../firebase';
 import { useAuth } from './AuthContext';
 import {
   Chat,
@@ -39,7 +46,21 @@ import {
   uploadMediaFile,
   uploadWallpaperWithProgress,
   deleteStorageWallpaper,
+  cacheMediaUrlForOffline,
+  saveLocalMediaBlobForOffline,
+  getSyncCachedMediaUrl,
+  compressImageToDataUrl,
 } from '../utils/media';
+import {
+  OfflineOutboxMessage,
+  enqueueOutboxMessage,
+  listOutboxMessages,
+  removeOutboxMessage,
+  saveOfflineSnapshot,
+  loadOfflineSnapshot,
+  sanitizeForSnapshot,
+} from '../utils/offlineSync';
+import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
 
 const FALLBACK_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -154,6 +175,16 @@ interface ChatContextType {
   availableCameras: MediaDeviceInfo[];
   selectedCameraId: string;
   groupCallParticipants: GroupCallParticipant[];
+  // Offline & Sync state
+  isOnline: boolean;
+  isCheckingNetwork: boolean;
+  serverReachable: boolean;
+  remoteOrigin: string;
+  pendingOutboxCount: number;
+  isSyncingOutbox: boolean;
+  lastSyncedAt: number | null;
+  checkNetworkNow: () => Promise<boolean>;
+  syncOfflineOutboxNow: () => Promise<void>;
   // Actions
   setActiveTab: (tab: 'chats' | 'feed' | 'people' | 'video' | 'music' | 'calls' | 'channels' | 'settings' | 'menu') => void;
   setActiveChatId: (chatId: string | null) => void;
@@ -244,7 +275,10 @@ interface ChatContextType {
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isAuthReady } = useAuth();
+  const { firebaseUser, profile, isAuthReady, isCloudSession } = useAuth();
+  const hasCloudAuth = Boolean(
+    isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
 
   const [usersDirectory, setUsersDirectory] = useState<UserPublic[]>([]);
   const [memberships, setMemberships] = useState<Record<string, UserMembership>>({});
@@ -336,6 +370,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
   const [groupCallParticipants, setGroupCallParticipants] = useState<GroupCallParticipant[]>([]);
 
+  // Offline & Automatic Firebase Outbox Sync State
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true
+  );
+  const [isCheckingNetwork, setIsCheckingNetwork] = useState<boolean>(false);
+  const [serverReachable, setServerReachable] = useState<boolean>(false);
+  const [remoteOrigin, setRemoteOrigin] = useState<string>(REMOTE_MENDER_ORIGIN);
+  const [pendingOutbox, setPendingOutbox] = useState<OfflineOutboxMessage[]>([]);
+  const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
   const cameraStreamRef = useRef<MediaStream | null>(null);
@@ -349,6 +394,224 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const candidatesUnsubRef = useRef<(() => void) | null>(null);
   const groupCallUnsubsRef = useRef<(() => void)[]>([]);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
+  const isFlushingOutboxRef = useRef<boolean>(false);
+  const notifiedMsgKeysRef = useRef<Set<string>>(new Set());
+  const isCheckingNetworkRef = useRef<boolean>(false);
+  const wasOfflineRef = useRef<boolean>(
+    typeof navigator !== 'undefined' ? !navigator.onLine : false
+  );
+  const viewedUserFoldersUnsubRef = useRef<(() => void) | null>(null);
+
+  const checkNetworkNow = useCallback(async (): Promise<boolean> => {
+    if (isCheckingNetworkRef.current) {
+      return typeof navigator !== 'undefined' ? navigator.onLine : true;
+    }
+    isCheckingNetworkRef.current = true;
+    setIsCheckingNetwork(true);
+    try {
+      const bridge = getMenderDesktop();
+      if (bridge?.checkNetworkConnection) {
+        const res = await bridge.checkNetworkConnection();
+        const originUrl = res.remoteOrigin || REMOTE_MENDER_ORIGIN;
+        setRemoteOrigin(originUrl);
+        setServerReachable(Boolean(res.serverReachable));
+        const onlineNow = Boolean(res.online || res.serverReachable);
+        setIsOnline(onlineNow);
+        if (onlineNow && wasOfflineRef.current) {
+          void enableNetwork(db).catch(() => {});
+        }
+        wasOfflineRef.current = !onlineNow;
+        return onlineNow;
+      }
+
+      const tryHealthFetch = async (url: string): Promise<boolean> => {
+        try {
+          const r = await fetch(url, {
+            method: 'GET',
+            cache: 'no-store',
+            signal: AbortSignal.timeout(4500),
+          });
+          if (!r.ok) return false;
+          const ct = (r.headers.get('content-type') || '').toLowerCase();
+          if (ct.includes('application/json')) {
+            const j = (await r.json().catch(() => null)) as Record<string, any> | null;
+            if (j && j.offline === true) return false;
+          }
+          return true;
+        } catch {
+          return false;
+        }
+      };
+
+      const desktopLocalOk = await tryHealthFetch('/api/desktop-network');
+      if (desktopLocalOk) {
+        setServerReachable(true);
+        setIsOnline(true);
+        if (wasOfflineRef.current) {
+          void enableNetwork(db).catch(() => {});
+        }
+        wasOfflineRef.current = false;
+        return true;
+      }
+
+      const localApiOk = await tryHealthFetch('/api/health');
+      const remoteOk =
+        localApiOk || (await tryHealthFetch(`${REMOTE_MENDER_ORIGIN}/api/health`));
+      setServerReachable(remoteOk);
+      const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
+      const onlineNow = Boolean(remoteOk || navOnline);
+      setIsOnline(onlineNow);
+      if (onlineNow && wasOfflineRef.current) {
+        void enableNetwork(db).catch(() => {});
+      }
+      wasOfflineRef.current = !onlineNow;
+      return onlineNow;
+    } finally {
+      isCheckingNetworkRef.current = false;
+      setIsCheckingNetwork(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void checkNetworkNow();
+
+    const onOnline = () => {
+      setIsOnline(true);
+      void checkNetworkNow();
+    };
+    const onOffline = () => {
+      wasOfflineRef.current = true;
+      setIsOnline(false);
+      setServerReachable(false);
+      void checkNetworkNow();
+    };
+    const onFocus = () => {
+      void checkNetworkNow();
+    };
+
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    window.addEventListener('focus', onFocus);
+
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+      window.removeEventListener('focus', onFocus);
+      if (viewedUserFoldersUnsubRef.current) {
+        viewedUserFoldersUnsubRef.current();
+        viewedUserFoldersUnsubRef.current = null;
+      }
+    };
+  }, [checkNetworkNow]);
+
+  useEffect(() => {
+    const intervalMs = !isOnline || !serverReachable ? 12000 : 45000;
+    const timer = setInterval(() => {
+      void checkNetworkNow();
+    }, intervalMs);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [checkNetworkNow, isOnline, serverReachable]);
+
+  // Load pending offline outbox messages when user logs in
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      setPendingOutbox([]);
+      return;
+    }
+    let active = true;
+    listOutboxMessages(uid).then(items => {
+      if (active) setPendingOutbox(items);
+    });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser?.uid]);
+
+  // Hydrate saved chats, users, memberships, and feed posts immediately from local IndexedDB snapshots for offline startup
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    let active = true;
+    Promise.all([
+      loadOfflineSnapshot<UserPublic[]>(`users_${uid}`),
+      loadOfflineSnapshot<Record<string, UserMembership>>(`memberships_${uid}`),
+      loadOfflineSnapshot<Record<string, Chat>>(`owned_chats_${uid}`),
+      loadOfflineSnapshot<Record<string, Chat>>(`peer_chats_${uid}`),
+      loadOfflineSnapshot<Record<string, Chat>>(`member_chats_${uid}`),
+      loadOfflineSnapshot<Record<string, Chat>>(`public_chats_${uid}`),
+      loadOfflineSnapshot<Post[]>(`posts_${uid}`),
+    ]).then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap]) => {
+      if (!active) return;
+      if (uSnap?.length) setUsersDirectory(prev => (prev.length === 0 ? uSnap : prev));
+      if (mSnap && Object.keys(mSnap).length > 0) {
+        setMemberships(prev => (Object.keys(prev).length === 0 ? mSnap : prev));
+      }
+      if (ownSnap && Object.keys(ownSnap).length > 0) {
+        setOwnedChatsMap(prev => (Object.keys(prev).length === 0 ? ownSnap : prev));
+      }
+      if (peerSnap && Object.keys(peerSnap).length > 0) {
+        setPeerChatsMap(prev => (Object.keys(prev).length === 0 ? peerSnap : prev));
+      }
+      if (memChatSnap && Object.keys(memChatSnap).length > 0) {
+        setMemberFetchedChatsMap(prev => (Object.keys(prev).length === 0 ? memChatSnap : prev));
+      }
+      if (pubChatSnap && Object.keys(pubChatSnap).length > 0) {
+        setPublicChatsMap(prev => (Object.keys(prev).length === 0 ? pubChatSnap : prev));
+      }
+      if (postSnap?.length) {
+        setPosts(prev => (prev.length === 0 ? postSnap : prev));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [firebaseUser?.uid]);
+
+  // Persist local snapshots whenever live Firestore data updates
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (usersDirectory.length > 0) {
+      void saveOfflineSnapshot(`users_${uid}`, sanitizeForSnapshot(usersDirectory));
+    }
+  }, [firebaseUser?.uid, usersDirectory]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (Object.keys(memberships).length > 0) {
+      void saveOfflineSnapshot(`memberships_${uid}`, sanitizeForSnapshot(memberships));
+    }
+  }, [firebaseUser?.uid, memberships]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (Object.keys(ownedChatsMap).length > 0) {
+      void saveOfflineSnapshot(`owned_chats_${uid}`, sanitizeForSnapshot(ownedChatsMap));
+    }
+    if (Object.keys(peerChatsMap).length > 0) {
+      void saveOfflineSnapshot(`peer_chats_${uid}`, sanitizeForSnapshot(peerChatsMap));
+    }
+    if (Object.keys(memberFetchedChatsMap).length > 0) {
+      void saveOfflineSnapshot(`member_chats_${uid}`, sanitizeForSnapshot(memberFetchedChatsMap));
+    }
+    if (Object.keys(publicChatsMap).length > 0) {
+      void saveOfflineSnapshot(`public_chats_${uid}`, sanitizeForSnapshot(publicChatsMap));
+    }
+  }, [firebaseUser?.uid, ownedChatsMap, peerChatsMap, memberFetchedChatsMap, publicChatsMap]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    if (posts.length > 0) {
+      void saveOfflineSnapshot(`posts_${uid}`, sanitizeForSnapshot(posts.slice(0, 60)));
+    }
+  }, [firebaseUser?.uid, posts]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -396,6 +659,34 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const uid = firebaseUser.uid;
 
+    if (!hasCloudAuth) {
+      setUsersDirectory(prev => (prev.some(u => u.uid === uid) ? prev : [profile, ...prev]));
+      loadOfflineSnapshot<Record<string, Chat>>(`owned_chats_${uid}`).then(savedOwned => {
+        if (!savedOwned || Object.keys(savedOwned).length === 0) {
+          const notesId = sanitizeId(`local_notes_${uid.slice(0, 20)}`);
+          const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+          const notesChat: Chat = {
+            chatId: notesId,
+            type: 'direct',
+            visibility: 'private',
+            name: 'Избранное',
+            description: 'Локальные заметки, фото, музыка и файлы на этом компьютере',
+            avatarUrl: profile.avatarUrl,
+            ownerId: uid,
+            peerUserId: uid,
+            membersCount: 1,
+            lastMessageText: 'Локальный чат готов к работе онлайн и офлайн',
+            lastMessageType: 'text',
+            lastMessageSenderId: uid,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          };
+          setOwnedChatsMap(prev => (Object.keys(prev).length === 0 ? { [notesId]: notesChat } : prev));
+        }
+      });
+      return;
+    }
+
     // Users Directory (deduplicated so only one real entry per user is shown)
     const usersQuery = query(
       collection(db, 'users'),
@@ -429,7 +720,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setUsersDirectory([profile, ...uniqueOthers]);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'users')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'users');
+      }
     );
 
     // User's own memberships
@@ -447,7 +741,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         setMemberships(map);
       },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/memberships`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/memberships`);
+      }
     );
 
     // User's wallpaper configs
@@ -465,7 +762,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         setWallpaperConfigs(map);
       },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/wallpaper_configs`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/wallpaper_configs`);
+      }
     );
 
     // User's custom wallpapers
@@ -481,7 +781,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
         setCustomWallpapers(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_wallpapers`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_wallpapers`);
+      }
     );
 
     // Owned chats
@@ -496,7 +799,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         setOwnedChatsMap(map);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'chats (ownerId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'chats (ownerId)');
+      }
     );
 
     // Direct peer chats
@@ -511,7 +817,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         setPeerChatsMap(map);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'chats (peerUserId)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'chats (peerUserId)');
+      }
     );
 
     // Public channels & groups
@@ -526,7 +835,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
         setPublicChatsMap(map);
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'chats (public)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'chats (public)');
+      }
     );
 
     // Real-time automatic posts feed (public posts + user's own posts)
@@ -568,7 +880,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pubPostsList = snap.docs.map(d => d.data() as Post);
         syncMergedPosts();
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'posts')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'posts');
+      }
     );
 
     const unsubMyPosts = onSnapshot(
@@ -610,7 +925,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         callerCalls = snap.docs.map(d => d.data() as CallSession);
         syncCalls();
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'calls (caller)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'calls (caller)');
+      }
     );
 
     const unsubCalleeCalls = onSnapshot(
@@ -619,7 +937,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         calleeCalls = snap.docs.map(d => d.data() as CallSession);
         syncCalls();
       },
-      err => handleFirestoreError(err, OperationType.LIST, 'calls (callee)')
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, 'calls (callee)');
+      }
     );
 
     // User's own profile folders
@@ -635,7 +956,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
         setMyProfileFolders(list);
       },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/profile_folders`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `users/${uid}/profile_folders`);
+      }
     );
 
     return () => {
@@ -652,11 +976,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubCalleeCalls();
       unsubFolders();
     };
-  }, [isAuthReady, firebaseUser, profile]);
+  }, [isAuthReady, firebaseUser, profile, hasCloudAuth]);
 
   // Fetch private group chats from memberships
   useEffect(() => {
-    if (!firebaseUser || !profile) return;
+    if (!firebaseUser || !profile || !hasCloudAuth) return;
     const unsubs: (() => void)[] = [];
 
     Object.keys(memberships).forEach(chatId => {
@@ -687,7 +1011,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [memberships, ownedChatsMap, peerChatsMap, publicChatsMap, firebaseUser, profile]);
+  }, [memberships, ownedChatsMap, peerChatsMap, publicChatsMap, firebaseUser, profile, hasCloudAuth]);
 
   const chats: Chat[] = React.useMemo(() => {
     const merged = new Map<string, Chat>();
@@ -767,11 +1091,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    // Overlay latest pending offline outbox messages on chat list previews
+    pendingOutbox.forEach(outItem => {
+      const existingChat = merged.get(outItem.chatId);
+      if (existingChat) {
+        const existingMs = existingChat.updatedAt
+          ? extractTimestampMs(existingChat.updatedAt, existingChat.chatId)
+          : 0;
+        if (outItem.createdAtMs >= existingMs) {
+          merged.set(outItem.chatId, {
+            ...existingChat,
+            lastMessageText: `⏳ ${outItem.content.slice(0, 480)}`,
+            lastMessageType: outItem.type,
+            lastMessageSenderId: outItem.senderId,
+            updatedAt: { seconds: Math.floor(outItem.createdAtMs / 1000) },
+          });
+        }
+      }
+    });
+
     return Array.from(merged.values()).sort((a, b) => {
       if (a.isPinned && !b.isPinned) return -1;
       if (!a.isPinned && b.isPinned) return 1;
-      const ta = a.updatedAt?.seconds || 0;
-      const tb = b.updatedAt?.seconds || 0;
+      const ta = extractTimestampMs(a.updatedAt, a.chatId);
+      const tb = extractTimestampMs(b.updatedAt, b.chatId);
       return tb - ta;
     });
   }, [
@@ -784,6 +1127,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     firebaseUser,
     profile?.displayName,
     usersDirectory,
+    pendingOutbox,
   ]);
 
   const messages: Message[] = React.useMemo(() => {
@@ -791,9 +1135,44 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const mem = memberships[activeChatId];
     const pref = chatPrefs[activeChatId];
     const clearedAtMs = Number(pref?.clearedAtMs ?? mem?.clearedAtMs ?? 0);
-    if (!clearedAtMs) return rawMessages;
-    return rawMessages.filter(m => extractTimestampMs(m.createdAt, m.messageId) > clearedAtMs);
-  }, [rawMessages, activeChatId, memberships, chatPrefs]);
+
+    const existingIds = new Set(rawMessages.map(m => m.messageId));
+    const queuedForActive: Message[] = pendingOutbox
+      .filter(item => item.chatId === activeChatId && !existingIds.has(item.messageId))
+      .map(item => ({
+        messageId: item.messageId,
+        chatId: item.chatId,
+        senderId: item.senderId,
+        senderName: item.senderName,
+        senderAvatar: item.senderAvatar,
+        recipientId: item.recipientId,
+        chatVisibility: item.chatVisibility,
+        type: item.type,
+        content: item.content,
+        mediaUrl:
+          getSyncCachedMediaUrl(item.localPreviewUrl, item.messageId) ||
+          item.localPreviewUrl ||
+          '',
+        duration: item.duration,
+        status: 'pending',
+        likesCount: 0,
+        replyToId: item.replyTo?.messageId,
+        replyToSender: item.replyTo?.senderName,
+        replyToText: item.replyTo?.content,
+        forwardedFromName: item.forwardedFromName,
+        createdAt: { seconds: Math.floor(item.createdAtMs / 1000) },
+        updatedAt: { seconds: Math.floor(item.createdAtMs / 1000) },
+      }));
+
+    const combined = [...rawMessages, ...queuedForActive].sort(
+      (a, b) =>
+        extractTimestampMs(a.createdAt, a.messageId) -
+        extractTimestampMs(b.createdAt, b.messageId)
+    );
+
+    if (!clearedAtMs) return combined;
+    return combined.filter(m => extractTimestampMs(m.createdAt, m.messageId) > clearedAtMs);
+  }, [rawMessages, pendingOutbox, activeChatId, memberships, chatPrefs]);
 
   const publicChannelsAndGroups: Chat[] = React.useMemo(() => {
     return Object.values(publicChatsMap).sort((a, b) => (b.membersCount || 0) - (a.membersCount || 0));
@@ -850,6 +1229,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       [cleanScope]: payload,
     }));
 
+    if (!hasCloudAuth) return;
+
     try {
       const existing = wallpaperConfigs[cleanScope];
       if (existing) {
@@ -884,6 +1265,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       delete next[cleanScope];
       return next;
     });
+    if (!hasCloudAuth) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'wallpaper_configs', cleanScope));
     } catch (err) {
@@ -943,7 +1325,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  // Listen to activeChat members and messages in real-time
+  // Listen to activeChat members and messages in real-time + load/save offline snapshots & media cache
   useEffect(() => {
     if (!activeChat || !firebaseUser || !profile) {
       setActiveChatMembers([]);
@@ -953,6 +1335,49 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const chatId = activeChat.chatId;
     const uid = firebaseUser.uid;
+    let isCurrentEffect = true;
+
+    loadOfflineSnapshot<Message[]>(`chat_messages_${uid}_${chatId}`).then(cachedMsgs => {
+      if (isCurrentEffect) {
+        setRawMessages(cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : []);
+      }
+    });
+
+    if (!hasCloudAuth || chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) {
+      setActiveChatMembers([
+        {
+          chatId,
+          userId: uid,
+          role: 'owner',
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+        },
+      ]);
+      return () => {
+        isCurrentEffect = false;
+      };
+    }
+
+    const persistAndCacheMessages = (list: Message[]) => {
+      if (!isCurrentEffect) return;
+      setRawMessages(list);
+      if (list.length > 0) {
+        void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(list.slice(-150)));
+        if (typeof navigator === 'undefined' || navigator.onLine) {
+          list.slice(-30).forEach(m => {
+            if (m.mediaUrl && /^https?:\/\//i.test(m.mediaUrl)) {
+              const fallbackMime =
+                m.type === 'image'
+                  ? 'image/jpeg'
+                  : m.type === 'voice'
+                  ? 'audio/webm'
+                  : 'video/mp4';
+              void cacheMediaUrlForOffline(m.mediaUrl, m.messageId, fallbackMime);
+            }
+          });
+        }
+      }
+    };
 
     const membersQuery = query(
       collection(db, 'chats', chatId, 'members'),
@@ -964,7 +1389,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       snap => {
         setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
       },
-      err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`)
+      err => {
+        if (isRecoverableFirestoreWatchError(err)) return;
+        handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`);
+      }
     );
 
     let unsubMessages1: (() => void) | null = null;
@@ -981,10 +1409,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         snap => {
           const list = snap.docs
             .map(d => d.data() as Message)
-            .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
-          setRawMessages(list);
+            .sort((a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId));
+          persistAndCacheMessages(list);
         },
-        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages`)
+        err => {
+          if (isRecoverableFirestoreWatchError(err)) return;
+          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages`);
+        }
       );
     } else {
       let sentMsgs: Message[] = [];
@@ -994,9 +1425,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const map = new Map<string, Message>();
         [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
         const sorted = Array.from(map.values()).sort(
-          (a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0)
+          (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
         );
-        setRawMessages(sorted);
+        persistAndCacheMessages(sorted);
       };
 
       const sentQuery = query(
@@ -1016,7 +1447,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           sentMsgs = snap.docs.map(d => d.data() as Message);
           mergePrivateMsgs();
         },
-        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`)
+        err => {
+          if (isRecoverableFirestoreWatchError(err)) return;
+          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`);
+        }
       );
 
       unsubMessages2 = onSnapshot(
@@ -1025,19 +1459,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           receivedMsgs = snap.docs.map(d => d.data() as Message);
           mergePrivateMsgs();
         },
-        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`)
+        err => {
+          if (isRecoverableFirestoreWatchError(err)) return;
+          handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`);
+        }
       );
     }
 
     return () => {
+      isCurrentEffect = false;
       unsubMembers();
       if (unsubMessages1) unsubMessages1();
       if (unsubMessages2) unsubMessages2();
     };
-  }, [activeChat?.chatId, activeChat?.visibility, firebaseUser, profile]);
+  }, [activeChat?.chatId, activeChat?.visibility, firebaseUser, profile, hasCloudAuth]);
 
   const watchTypingIdsKey = React.useMemo(() => {
-    if (!firebaseUser || !profile) return '';
+    if (!firebaseUser || !profile || !hasCloudAuth) return '';
     const ids = new Set<string>();
     if (activeChatId && !activeChatId.startsWith('chat_system_security_')) {
       ids.add(activeChatId);
@@ -1049,10 +1487,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
     return Array.from(ids).sort().join('|');
-  }, [activeChatId, chats, firebaseUser, profile]);
+  }, [activeChatId, chats, firebaseUser, profile, hasCloudAuth]);
 
   useEffect(() => {
-    if (!watchTypingIdsKey || !firebaseUser?.uid) {
+    if (!watchTypingIdsKey || !firebaseUser?.uid || !hasCloudAuth) {
       setRawTypingMap({});
       return;
     }
@@ -1091,7 +1529,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => {
       unsubs.forEach(u => u());
     };
-  }, [watchTypingIdsKey, firebaseUser?.uid]);
+  }, [watchTypingIdsKey, firebaseUser?.uid, hasCloudAuth]);
 
   const hasAnyRawTyping = React.useMemo(
     () => Object.values(rawTypingMap).some(list => list.length > 0),
@@ -1125,8 +1563,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const setChatTyping = useCallback(
     async (chatId: string, isTyping: boolean) => {
-      if (!firebaseUser || !profile || !chatId) return;
-      if (chatId.startsWith('chat_system_security_')) return;
+      if (!firebaseUser || !profile || !chatId || !hasCloudAuth) return;
+      if (chatId.startsWith('chat_system_security_') || chatId.startsWith('local_')) return;
       const uid = firebaseUser.uid;
       const cleanChatId = sanitizeId(chatId);
       const displayName = (profile.displayName || profile.username || 'Пользователь')
@@ -1144,7 +1582,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         // Ignore transient typing sync failures (offline / permissions on virtual/readonly chats)
       }
     },
-    [firebaseUser, profile]
+    [firebaseUser, profile, hasCloudAuth]
   );
 
   const startDirectChatWithUser = async (peerUser: UserPublic): Promise<string> => {
@@ -1165,6 +1603,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Unhide if this direct chat was previously deleted only for current user
     if (chatPrefs[chatId]?.isHidden || memberships[chatId]?.isHidden) {
       await upsertChatPreference(chatId, { isHidden: false });
+    }
+
+    if (!hasCloudAuth) {
+      const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+      const localChat: Chat = {
+        chatId,
+        type: 'direct',
+        visibility: 'private',
+        name: peerUser.displayName.slice(0, 100),
+        description: `Личный диалог с @${peerUser.username}`.slice(0, 500),
+        avatarUrl: peerUser.avatarUrl.slice(0, 2000),
+        ownerId: myUid,
+        peerUserId: peerUid,
+        membersCount: 2,
+        lastMessageText: 'Диалог создан',
+        lastMessageType: 'text',
+        lastMessageSenderId: myUid,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+      setOwnedChatsMap(prev => ({ ...prev, [chatId]: localChat }));
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      return chatId;
     }
 
     try {
@@ -1283,12 +1745,37 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Нельзя создать личный чат со своим собственным адресом');
     }
 
-    const peerRef = doc(db, 'users', peerUid);
-    const peerSnap = await getDoc(peerRef);
-
     let peerUser: UserPublic;
-    if (peerSnap.exists()) {
-      peerUser = peerSnap.data() as UserPublic;
+    if (hasCloudAuth) {
+      const peerRef = doc(db, 'users', peerUid);
+      const peerSnap = await getDoc(peerRef);
+      if (peerSnap.exists()) {
+        peerUser = peerSnap.data() as UserPublic;
+      } else {
+        const prefix = normalizedEmail.split('@')[0] || 'contact';
+        const cleanUname = prefix.replace(/[^a-z0-9_]/g, '_');
+        const validUsername = (cleanUname.length >= 3 ? cleanUname : `user_${cleanUname}`).slice(0, 40);
+        const resolvedDisplayName = (customName?.trim() || prefix).slice(0, 80);
+        const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+          resolvedDisplayName
+        )}&background=6366f1&color=fff&bold=true`;
+
+        peerUser = {
+          uid: peerUid,
+          displayName: resolvedDisplayName,
+          username: validUsername,
+          avatarUrl,
+          bio: `Контакт ${normalizedEmail}`,
+          status: 'online',
+          privacyLastSeen: 'everyone',
+          privacyPhoto: 'everyone',
+          privacyCalls: 'everyone',
+          followersCount: 0,
+          followingCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+      }
     } else {
       const prefix = normalizedEmail.split('@')[0] || 'contact';
       const cleanUname = prefix.replace(/[^a-z0-9_]/g, '_');
@@ -1340,6 +1827,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const uniqueMembers = params.memberUsers.filter(u => u.uid !== myUid);
     const totalMembers = 1 + uniqueMembers.length;
+
+    if (!hasCloudAuth) {
+      const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+      const localChatDoc: Chat = {
+        chatId,
+        type: params.type,
+        visibility: params.visibility,
+        name: params.name.trim().slice(0, 100),
+        description: (params.description || '').trim().slice(0, 500),
+        avatarUrl: avatarUrl.slice(0, 2000),
+        ownerId: myUid,
+        peerUserId: uniqueMembers[0]?.uid || myUid,
+        membersCount: totalMembers,
+        lastMessageText: params.type === 'channel' ? 'Канал создан' : 'Группа создана',
+        lastMessageType: 'text',
+        lastMessageSenderId: myUid,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+      setOwnedChatsMap(prev => ({ ...prev, [chatId]: localChatDoc }));
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      return chatId;
+    }
 
     try {
       const batch = writeBatch(db);
@@ -1422,6 +1933,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const myUid = firebaseUser.uid;
     const chatId = chat.chatId;
 
+    if (!hasCloudAuth) {
+      setMemberFetchedChatsMap(prev => ({ ...prev, [chatId]: chat }));
+      setMemberships(prev => ({
+        ...prev,
+        [chatId]: {
+          userId: myUid,
+          chatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+        },
+      }));
+      setActiveChatId(chatId);
+      return;
+    }
+
     try {
       const batch = writeBatch(db);
       batch.set(doc(db, 'chats', chatId, 'members', myUid), {
@@ -1458,6 +1985,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const leaveChat = async (chatId: string) => {
     if (!firebaseUser) return;
     const myUid = firebaseUser.uid;
+
+    if (!hasCloudAuth) {
+      setMemberships(prev => {
+        const next = { ...prev };
+        delete next[chatId];
+        return next;
+      });
+      setMemberFetchedChatsMap(prev => {
+        const next = { ...prev };
+        delete next[chatId];
+        return next;
+      });
+      if (activeChatId === chatId) {
+        setActiveChatId(null);
+      }
+      return;
+    }
+
     try {
       const batch = writeBatch(db);
       batch.delete(doc(db, 'chats', chatId, 'members', myUid));
@@ -1638,7 +2183,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       chatId.startsWith('chat_system_security_') &&
       !ownedChatsMap[chatId] &&
       !mem;
-    if (isVirtualSystemChat) {
+    if (isVirtualSystemChat || !hasCloudAuth) {
       return;
     }
 
@@ -1737,8 +2282,33 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       memberFetchedChatsMap[chatId] ||
       publicChatsMap[chatId];
 
-    // Virtual system security chat has no shared peer: delete locally for user
-    if (chatId.startsWith('chat_system_security_') && !ownedChatsMap[chatId]) {
+    // Virtual system security chat or local-only mode: delete cleanly in local storage/state
+    if ((chatId.startsWith('chat_system_security_') && !ownedChatsMap[chatId]) || !hasCloudAuth) {
+      void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, []);
+      if (!hasCloudAuth) {
+        setOwnedChatsMap(prev => {
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        setPeerChatsMap(prev => {
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        setMemberFetchedChatsMap(prev => {
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        setPublicChatsMap(prev => {
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        if (activeChatId === chatId) setActiveChatId(null);
+        return;
+      }
       await deleteChatForMe(chatId);
       return;
     }
@@ -1863,6 +2433,135 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const syncOfflineOutboxNow = useCallback(async () => {
+    if (!firebaseUser || !profile || !hasCloudAuth) return;
+    if (!isOnline && typeof navigator !== 'undefined' && !navigator.onLine) return;
+    if (isFlushingOutboxRef.current) return;
+
+    const uid = firebaseUser.uid;
+    const queued = await listOutboxMessages(uid);
+    if (queued.length === 0) {
+      setPendingOutbox([]);
+      return;
+    }
+
+    isFlushingOutboxRef.current = true;
+    setIsSyncingOutbox(true);
+    try {
+      for (const item of queued) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        try {
+          let uploadedUrl = '';
+          if (item.mediaBlob) {
+            const folder =
+              item.type === 'voice'
+                ? 'voice'
+                : item.type === 'video_circle'
+                ? 'video_circles'
+                : 'messages';
+            const fname = item.mediaFilename || `${item.type}_${item.createdAtMs}.webm`;
+            uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname);
+          } else if (item.localPreviewUrl && item.localPreviewUrl.startsWith('data:')) {
+            uploadedUrl = item.localPreviewUrl;
+          }
+
+          const batch = writeBatch(db);
+          const msgRef = doc(db, 'chats', item.chatId, 'messages', item.messageId);
+          const newMsg: Record<string, any> = {
+            messageId: item.messageId,
+            chatId: item.chatId,
+            senderId: uid,
+            senderName: item.senderName.slice(0, 80),
+            senderAvatar: item.senderAvatar.slice(0, 2000),
+            recipientId: sanitizeId(item.recipientId),
+            chatVisibility: item.chatVisibility,
+            type: item.type,
+            content: item.content.slice(0, 4000),
+            mediaUrl: uploadedUrl.slice(0, 800000),
+            duration: Math.max(0, Math.min(3600, Math.round(item.duration || 0))),
+            status: 'sent',
+            likesCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          };
+          if (item.replyTo?.messageId) {
+            newMsg.replyToId = sanitizeId(item.replyTo.messageId);
+            newMsg.replyToSender = (item.replyTo.senderName || 'Собеседник').slice(0, 80);
+            newMsg.replyToText = (item.replyTo.content || 'Сообщение').slice(0, 500);
+          }
+          if (item.forwardedFromName) {
+            newMsg.forwardedFromName = item.forwardedFromName.slice(0, 80);
+          }
+
+          batch.set(msgRef, newMsg);
+          batch.update(doc(db, 'chats', item.chatId), {
+            lastMessageText: item.content.slice(0, 500),
+            lastMessageType: item.type,
+            lastMessageSenderId: uid,
+            updatedAt: serverTimestamp(),
+          });
+
+          await Promise.race([
+            batch.commit(),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Sync timeout')), 8000)),
+          ]);
+
+          await removeOutboxMessage(item.messageId);
+          setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
+          setLastSyncedAt(Date.now());
+        } catch (err: any) {
+          const updatedItem: OfflineOutboxMessage = {
+            ...item,
+            attempts: (item.attempts || 0) + 1,
+            lastError: String(err?.message || err || 'Network error').slice(0, 200),
+          };
+          await enqueueOutboxMessage(updatedItem);
+          setPendingOutbox(prev =>
+            prev.map(x => (x.messageId === item.messageId ? updatedItem : x))
+          );
+          if (typeof navigator !== 'undefined' && !navigator.onLine) break;
+        }
+      }
+    } finally {
+      isFlushingOutboxRef.current = false;
+      setIsSyncingOutbox(false);
+    }
+  }, [firebaseUser, profile, hasCloudAuth]);
+
+  // Automatically flush offline outbox whenever network returns or pending items exist
+  useEffect(() => {
+    if (!isOnline || !firebaseUser?.uid || !profile || !hasCloudAuth) return;
+    void syncOfflineOutboxNow();
+    if (pendingOutbox.length === 0) return;
+    const timer = window.setInterval(() => {
+      void syncOfflineOutboxNow();
+    }, 10000);
+    return () => window.clearInterval(timer);
+  }, [isOnline, firebaseUser?.uid, profile, hasCloudAuth, pendingOutbox.length, syncOfflineOutboxNow]);
+
+  // Trigger native Windows desktop notifications for new incoming messages when window is in background
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || !isOnline) return;
+    const desktop = getMenderDesktop();
+    if (!desktop?.showNativeNotification) return;
+    for (const c of chats) {
+      if (!c.lastMessageSenderId || c.lastMessageSenderId === uid || c.isMuted) continue;
+      if (c.chatId.startsWith('chat_system_security_')) continue;
+      const msgMs = extractTimestampMs(c.updatedAt, c.chatId);
+      if (Date.now() - msgMs > 25000) continue;
+      const notifyKey = `${c.chatId}_${c.lastMessageSenderId}_${msgMs}`;
+      if (notifiedMsgKeysRef.current.has(notifyKey)) continue;
+      notifiedMsgKeysRef.current.add(notifyKey);
+      if (document.hidden || c.chatId !== activeChatId) {
+        void desktop.showNativeNotification({
+          title: c.name,
+          body: c.lastMessageText || 'Новое сообщение',
+        });
+      }
+    }
+  }, [chats, firebaseUser?.uid, isOnline, activeChatId]);
+
   const sendMessage = async (params: {
     content: string;
     type?: MessageType;
@@ -1875,32 +2574,144 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const myUid = firebaseUser.uid;
     const chatId = activeChat.chatId;
     const msgType: MessageType = params.type || 'text';
-
-    const isAlreadyMember = activeChatMembers.some(m => m.userId === myUid) || Boolean(memberships[chatId]);
-    if (!isAlreadyMember && activeChat.visibility === 'public') {
-      await joinPublicChat(activeChat);
-    }
-
-    let mediaUrl = '';
-    if (params.mediaBlobOrFile) {
-      const folder =
-        msgType === 'voice'
-          ? 'voice'
-          : msgType === 'video_circle'
-          ? 'video_circles'
-          : 'messages';
-      const filename =
-        params.mediaBlobOrFile instanceof File ? params.mediaBlobOrFile.name : `${msgType}_${Date.now()}.webm`;
-      mediaUrl = await uploadMediaFile(params.mediaBlobOrFile, myUid, folder, filename);
-    }
-
     const messageId = sanitizeId(`msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     const recipientId =
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
-
     const cleanContent = (params.content || 'Медиасообщение').trim().slice(0, 4000);
+    const createdAtMs = Date.now();
+
+    let localPreviewUrl = '';
+    if (params.mediaBlobOrFile) {
+      const fallbackMime =
+        msgType === 'image'
+          ? 'image/jpeg'
+          : msgType === 'voice'
+          ? 'audio/webm'
+          : 'video/mp4';
+      localPreviewUrl = await saveLocalMediaBlobForOffline(
+        messageId,
+        params.mediaBlobOrFile,
+        fallbackMime
+      );
+      if (msgType === 'image' && params.mediaBlobOrFile.size > 0) {
+        const previewDataUrl = await compressImageToDataUrl(
+          params.mediaBlobOrFile,
+          960,
+          0.74,
+          180000
+        );
+        if (previewDataUrl) {
+          localPreviewUrl = previewDataUrl;
+        }
+      }
+    }
+
+    const outboxItem: OfflineOutboxMessage = {
+      messageId,
+      chatId,
+      chatVisibility: activeChat.visibility,
+      senderId: myUid,
+      senderName: profile.displayName.slice(0, 80),
+      senderAvatar: profile.avatarUrl.slice(0, 2000),
+      recipientId: sanitizeId(recipientId),
+      type: msgType,
+      content: cleanContent,
+      mediaBlob: params.mediaBlobOrFile || null,
+      mediaFilename:
+        params.mediaBlobOrFile instanceof File
+          ? params.mediaBlobOrFile.name
+          : `${msgType}_${createdAtMs}.webm`,
+      mediaMimeType: params.mediaBlobOrFile?.type || '',
+      localPreviewUrl,
+      duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
+      replyTo: params.replyTo || null,
+      forwardedFromName: params.forwardedFromName,
+      createdAtMs,
+      attempts: 0,
+    };
+
+    const saveToOfflineQueue = async () => {
+      await enqueueOutboxMessage(outboxItem);
+      setPendingOutbox(prev => [...prev.filter(x => x.messageId !== messageId), outboxItem]);
+    };
+
+    if (!hasCloudAuth) {
+      const localMsg: Message = {
+        messageId,
+        chatId,
+        senderId: myUid,
+        senderName: profile.displayName.slice(0, 80),
+        senderAvatar: profile.avatarUrl.slice(0, 2000),
+        recipientId: sanitizeId(recipientId),
+        chatVisibility: activeChat.visibility,
+        type: msgType,
+        content: cleanContent,
+        mediaUrl: localPreviewUrl,
+        duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
+        status: 'sent',
+        likesCount: 0,
+        replyToId: params.replyTo?.messageId,
+        replyToSender: params.replyTo?.senderName,
+        replyToText: params.replyTo?.content,
+        forwardedFromName: params.forwardedFromName,
+        createdAt: { seconds: Math.floor(createdAtMs / 1000) },
+        updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+      };
+      const updatedMsgs = [...rawMessages, localMsg];
+      setRawMessages(updatedMsgs);
+      void saveOfflineSnapshot(
+        `chat_messages_${myUid}_${chatId}`,
+        sanitizeForSnapshot(updatedMsgs.slice(-150))
+      );
+      setOwnedChatsMap(prev =>
+        prev[chatId]
+          ? {
+              ...prev,
+              [chatId]: {
+                ...prev[chatId],
+                lastMessageText: cleanContent.slice(0, 500),
+                lastMessageType: msgType,
+                lastMessageSenderId: myUid,
+                updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+              },
+            }
+          : prev
+      );
+      return;
+    }
+
+    const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
+    if (!onlineNow) {
+      await saveToOfflineQueue();
+      return;
+    }
+
+    const isAlreadyMember =
+      activeChatMembers.some(m => m.userId === myUid) || Boolean(memberships[chatId]);
+    if (!isAlreadyMember && activeChat.visibility === 'public') {
+      try {
+        await joinPublicChat(activeChat);
+      } catch {
+        // continue gracefully if offline dropped mid-join
+      }
+    }
 
     try {
+      let mediaUrl = '';
+      if (params.mediaBlobOrFile) {
+        const folder =
+          msgType === 'voice'
+            ? 'voice'
+            : msgType === 'video_circle'
+            ? 'video_circles'
+            : 'messages';
+        const filename =
+          params.mediaBlobOrFile instanceof File
+            ? params.mediaBlobOrFile.name
+            : `${msgType}_${createdAtMs}.webm`;
+        mediaUrl = await uploadMediaFile(params.mediaBlobOrFile, myUid, folder, filename);
+      }
+
       const batch = writeBatch(db);
       const msgRef = doc(db, 'chats', chatId, 'messages', messageId);
       const newMsg: Record<string, any> = {
@@ -1939,8 +2750,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: serverTimestamp(),
       });
 
-      await batch.commit();
-    } catch (err) {
+      await Promise.race([
+        batch.commit(),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
+      setLastSyncedAt(Date.now());
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      const msg = String(err?.message || '').toLowerCase();
+      const isNetworkIssue =
+        (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        code.includes('unavailable') ||
+        msg.includes('network') ||
+        msg.includes('offline') ||
+        msg.includes('timeout');
+      if (isNetworkIssue) {
+        await saveToOfflineQueue();
+        return;
+      }
       handleFirestoreError(err, OperationType.CREATE, `chats/${chatId}/messages/${messageId}`);
     }
   };
@@ -1953,9 +2780,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanContent = newContent.trim().slice(0, 4000);
     if (!cleanContent) return;
 
-    setRawMessages(prev =>
-      prev.map(m => (m.messageId === messageId ? { ...m, content: cleanContent } : m))
+    const updatedList = rawMessages.map(m =>
+      m.messageId === messageId ? { ...m, content: cleanContent } : m
     );
+    setRawMessages(updatedList);
+    if (!hasCloudAuth) {
+      void saveOfflineSnapshot(
+        `chat_messages_${firebaseUser.uid}_${activeChat.chatId}`,
+        sanitizeForSnapshot(updatedList.slice(-150))
+      );
+      return;
+    }
 
     try {
       await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', messageId), {
@@ -1977,7 +2812,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore storage errors
     }
-    if (activeChat) {
+    if (activeChat && hasCloudAuth) {
       try {
         const nextList = Array.from(new Set([...(msg.deletedForUserIds || []), myUid]));
         await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', msg.messageId), {
@@ -1994,7 +2829,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!activeChat || !firebaseUser) return;
     const msg = messages.find(m => m.messageId === messageId);
     if (!msg) return;
-    setRawMessages(prev => prev.filter(m => m.messageId !== messageId));
+    const filteredList = rawMessages.filter(m => m.messageId !== messageId);
+    setRawMessages(filteredList);
+    if (!hasCloudAuth) {
+      void saveOfflineSnapshot(
+        `chat_messages_${firebaseUser.uid}_${activeChat.chatId}`,
+        sanitizeForSnapshot(filteredList.slice(-150))
+      );
+      return;
+    }
     try {
       await deleteDoc(doc(db, 'chats', activeChat.chatId, 'messages', messageId));
     } catch (err) {
@@ -2032,6 +2875,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore storage errors
     }
+
+    if (!hasCloudAuth || !firebaseUser) return;
 
     try {
       await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', msg.messageId), {
@@ -2083,6 +2928,57 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? targetChatObj.peerUserId || myUid
         : targetChatObj.ownerId;
     const cleanContent = (msg.content || 'Пересланное сообщение').trim().slice(0, 4000);
+    const forwardedPreview = `↪ ${cleanContent}`.slice(0, 500);
+
+    if (!hasCloudAuth) {
+      const nowSec = Math.floor(Date.now() / 1000);
+      const localForwardedMsg: Message = {
+        messageId,
+        chatId: targetChatId,
+        senderId: myUid,
+        senderName: profile.displayName.slice(0, 80),
+        senderAvatar: profile.avatarUrl.slice(0, 2000),
+        recipientId: sanitizeId(recipientId),
+        chatVisibility: targetChatObj.visibility || 'private',
+        type: msg.type,
+        content: cleanContent,
+        mediaUrl: (msg.mediaUrl || '').slice(0, 800000),
+        duration: Math.max(0, Math.min(3600, Math.round(msg.duration || 0))),
+        status: 'sent',
+        likesCount: 0,
+        forwardedFromName: (msg.forwardedFromName || msg.senderName || 'Пользователь').slice(0, 80),
+        createdAt: { seconds: nowSec },
+        updatedAt: { seconds: nowSec },
+      };
+
+      const existingSnap = await loadOfflineSnapshot<Message[]>(
+        `chat_messages_${myUid}_${targetChatId}`
+      );
+      const mergedMsgs = [...(existingSnap || []), localForwardedMsg].slice(-150);
+      await saveOfflineSnapshot(
+        `chat_messages_${myUid}_${targetChatId}`,
+        sanitizeForSnapshot(mergedMsgs)
+      );
+      if (activeChatId === targetChatId) {
+        setRawMessages(mergedMsgs);
+      }
+      setOwnedChatsMap(prev =>
+        prev[targetChatId]
+          ? {
+              ...prev,
+              [targetChatId]: {
+                ...prev[targetChatId],
+                lastMessageText: forwardedPreview,
+                lastMessageType: msg.type,
+                lastMessageSenderId: myUid,
+                updatedAt: { seconds: nowSec },
+              },
+            }
+          : prev
+      );
+      setActiveChatId(targetChatId);
+      return;
+    }
 
     try {
       const batch = writeBatch(db);
@@ -2108,7 +3004,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       batch.set(msgRef, forwardedMsg);
       batch.update(doc(db, 'chats', targetChatId), {
-        lastMessageText: `↪ ${cleanContent}`.slice(0, 500),
+        lastMessageText: forwardedPreview,
         lastMessageType: msg.type,
         lastMessageSenderId: myUid,
         membersCount: targetChatObj.membersCount || 1,
@@ -2129,7 +3025,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const inDir = usersDirectory.find(u => u.uid === uid);
       if (inDir) {
         targetUser = inDir;
-      } else {
+      } else if (profile && profile.uid === uid) {
+        targetUser = profile;
+      } else if (hasCloudAuth) {
         try {
           const snap = await getDoc(doc(db, 'users', uid));
           if (snap.exists()) {
@@ -2147,12 +3045,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setViewedUserProfile(targetUser);
     setViewedUserFolders([]);
 
+    if (!hasCloudAuth) {
+      if (firebaseUser && targetUser.uid === firebaseUser.uid) {
+        setViewedUserFolders(myProfileFolders);
+      }
+      return;
+    }
+
+    if (viewedUserFoldersUnsubRef.current) {
+      viewedUserFoldersUnsubRef.current();
+      viewedUserFoldersUnsubRef.current = null;
+    }
+
     try {
       const qFolders = query(
         collection(db, 'users', targetUser.uid, 'profile_folders'),
         where('userId', '==', targetUser.uid)
       );
-      onSnapshot(
+      viewedUserFoldersUnsubRef.current = onSnapshot(
         qFolders,
         snap => {
           const list = snap.docs
@@ -2168,6 +3078,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const closeUserProfile = () => {
+    if (viewedUserFoldersUnsubRef.current) {
+      viewedUserFoldersUnsubRef.current();
+      viewedUserFoldersUnsubRef.current = null;
+    }
     setViewedUserProfile(null);
     setViewedUserFolders([]);
   };
@@ -2178,6 +3092,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleanName) throw new Error('Введите название папки');
     const uid = firebaseUser.uid;
     const folderId = sanitizeId(`fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+
+    if (!hasCloudAuth) {
+      setMyProfileFolders(prev => [
+        ...prev,
+        {
+          folderId,
+          userId: uid,
+          name: cleanName,
+          postIds: [],
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+          updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+        },
+      ]);
+      return folderId;
+    }
 
     try {
       await setDoc(doc(db, 'users', uid, 'profile_folders', folderId), {
@@ -2198,6 +3127,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteProfileFolder = async (folderId: string) => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    setMyProfileFolders(prev => prev.filter(f => f.folderId !== folderId));
+    if (!hasCloudAuth) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'profile_folders', folderId));
     } catch (err) {
@@ -2214,6 +3145,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const currentIds = Array.isArray(folder.postIds) ? folder.postIds : [];
     const exists = currentIds.includes(postId);
     const nextIds = exists ? currentIds.filter(id => id !== postId) : [...currentIds, postId];
+
+    setMyProfileFolders(prev =>
+      prev.map(f => (f.folderId === folderId ? { ...f, postIds: nextIds } : f))
+    );
+    if (!hasCloudAuth) return;
 
     try {
       await updateDoc(doc(db, 'users', uid, 'profile_folders', folderId), {
@@ -2295,6 +3231,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Immediately prepend to feed state so feed updates with zero delay
     setPosts(prev => [newPostObj, ...prev.filter(p => p.postId !== postId)]);
 
+    if (!hasCloudAuth) return;
+
     try {
       await setDoc(doc(db, 'posts', postId), {
         ...newPostObj,
@@ -2331,6 +3269,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPosts(prev =>
       prev.map(p => (p.postId === postId ? { ...p, content: cleanContent } : p))
     );
+    if (!hasCloudAuth) return;
 
     try {
       await updateDoc(doc(db, 'posts', postId), {
@@ -2349,6 +3288,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Удалять можно только свои посты
     if (post && post.authorId !== firebaseUser.uid) return;
     setPosts(prev => prev.filter(p => p.postId !== postId));
+    if (!hasCloudAuth) return;
     try {
       await deleteDoc(doc(db, 'posts', postId));
     } catch (err) {
@@ -2370,6 +3310,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPosts(prev =>
       prev.map(p => (p.postId === post.postId ? { ...p, likesCount: nextLikesCount } : p))
     );
+
+    if (!hasCloudAuth) return;
 
     try {
       const batch = writeBatch(db);
@@ -2398,7 +3340,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loadCommentsForPost = useCallback(
     (postId: string, postVisibility: VisibilityType) => {
-      if (!firebaseUser) return;
+      if (!firebaseUser || !hasCloudAuth) return;
       if (commentUnsubsRef.current[postId]) return;
       const q = query(
         collection(db, 'posts', postId, 'comments'),
@@ -2418,11 +3360,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           setPostComments(prev => ({ ...prev, [postId]: list }));
         },
-        err => handleFirestoreError(err, OperationType.LIST, `posts/${postId}/comments`)
+        err => {
+          if (isRecoverableFirestoreWatchError(err)) return;
+          handleFirestoreError(err, OperationType.LIST, `posts/${postId}/comments`);
+        }
       );
       commentUnsubsRef.current[postId] = unsub;
     },
-    [firebaseUser]
+    [firebaseUser, hasCloudAuth]
   );
 
   const addCommentToPost = async (post: Post, content: string) => {
@@ -2449,6 +3394,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         p.postId === post.postId ? { ...p, commentsCount: (p.commentsCount || 0) + 1 } : p
       )
     );
+    if (!hasCloudAuth) return;
 
     try {
       const batch = writeBatch(db);
@@ -2479,6 +3425,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         c.commentId === comment.commentId ? { ...c, content: cleanContent } : c
       ),
     }));
+    if (!hasCloudAuth) return;
 
     try {
       await updateDoc(doc(db, 'posts', post.postId, 'comments', comment.commentId), {
@@ -2509,6 +3456,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           : p
       )
     );
+    if (!hasCloudAuth) return;
 
     try {
       const batch = writeBatch(db);
@@ -2989,7 +3937,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       // Always keep receiver tracks synced when signaling state changes
       syncRemoteStreamFromPc(pc, inboundStream);
-    });
+    }, () => {});
 
     const candQuery = query(
       collection(db, 'calls', callId, 'candidates'),
@@ -3014,11 +3962,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         }
       });
-    });
+    }, () => {});
   };
 
   const startCall = async (type: 'audio' | 'video', targetChat?: Chat | null) => {
     if (!firebaseUser || !profile) return;
+    if (!hasCloudAuth) {
+      throw new Error('Для онлайн-звонков войдите через Google в Настройках или подключите облачную синхронизацию.');
+    }
     const chat = targetChat || activeChat;
     if (!chat) {
       throw new Error('Выберите чат или собеседника для начала звонка');
@@ -3799,6 +4750,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         availableCameras,
         selectedCameraId,
         groupCallParticipants,
+        isOnline,
+        isCheckingNetwork,
+        serverReachable,
+        remoteOrigin,
+        pendingOutboxCount: pendingOutbox.length,
+        isSyncingOutbox,
+        lastSyncedAt,
+        checkNetworkNow,
+        syncOfflineOutboxNow,
         setActiveTab,
         setActiveChatId,
         setSearchQuery,

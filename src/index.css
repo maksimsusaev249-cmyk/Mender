@@ -331,3 +331,18 @@ body.theme-custom.custom-cards-dark .bg-white {
   background-color: rgba(28, 30, 38, 0.9) !important;
   backdrop-filter: blur(12px);
 }
+
+/* ============================================================================
+   MENDER DESKTOP (ELECTRON) — НАТИВНАЯ ПАНЕЛЬ ОКНА WINDOWS 10/11
+   ============================================================================ */
+.desktop-drag-region {
+  -webkit-app-region: drag;
+}
+
+.desktop-no-drag,
+.desktop-drag-region button,
+.desktop-drag-region a,
+.desktop-drag-region input {
+  -webkit-app-region: no-drag;
+}
+

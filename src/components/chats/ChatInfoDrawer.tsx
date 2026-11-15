@@ -25,7 +25,8 @@ import {
   Trash2,
 } from 'lucide-react';
 import { Chat, ChatMember, Message, UserPublic } from '../../types';
-import { getSyncCachedMediaUrl } from '../../utils/media';
+import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
+import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Владелец',
@@ -328,17 +329,23 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                       </div>
                       <div className="grid grid-cols-3 gap-1.5">
                         {mediaMessages.map(m => {
-                          const url = getSyncCachedMediaUrl(m.mediaUrl);
+                          const syncUrl = getSyncCachedMediaUrl(m.mediaUrl, m.messageId);
                           if (m.type === 'image') {
                             return (
                               <button
                                 key={m.messageId}
                                 type="button"
-                                onClick={() => url && onOpenLightbox(url)}
+                                onClick={async () => {
+                                  const resolved =
+                                    (await resolvePlayableMediaUrl(m.mediaUrl, m.messageId)) ||
+                                    syncUrl;
+                                  if (resolved) onOpenLightbox(resolved);
+                                }}
                                 className="aspect-square rounded-xl overflow-hidden bg-[#EDEFEF] border border-[#E1E3E6] cursor-pointer group"
                               >
-                                <img
-                                  src={url}
+                                <OfflineMediaImage
+                                  src={m.mediaUrl}
+                                  mediaId={m.messageId}
                                   alt={m.content || 'Фото'}
                                   className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                 />
@@ -350,7 +357,12 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                               key={m.messageId}
                               className="aspect-square rounded-xl overflow-hidden bg-black border border-[#E1E3E6] relative"
                             >
-                              <video src={url} controls className="w-full h-full object-cover" />
+                              <OfflineMediaVideo
+                                src={m.mediaUrl}
+                                mediaId={m.messageId}
+                                controls
+                                className="w-full h-full object-cover"
+                              />
                             </div>
                           );
                         })}

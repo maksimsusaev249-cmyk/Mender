@@ -1,7 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import { ChevronLeft, ChevronRight, LayoutGrid, GalleryHorizontal } from 'lucide-react';
 import { Post, PostMediaItem } from '../../types';
-import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
+import {
+  getSyncCachedMediaUrl,
+  resolvePlayableMediaUrl,
+  cacheMediaUrlForOffline,
+} from '../../utils/media';
 
 interface PostMediaViewerProps {
   post: Post;
@@ -19,12 +23,23 @@ const ResolvedMediaElement: React.FC<{
   useEffect(() => {
     let mounted = true;
     resolvePlayableMediaUrl(item.url).then(url => {
-      if (mounted) setResolvedUrl(url);
+      if (mounted && url) setResolvedUrl(url);
     });
+    if (
+      item.url &&
+      /^https?:\/\//i.test(item.url) &&
+      (typeof navigator === 'undefined' || navigator.onLine)
+    ) {
+      cacheMediaUrlForOffline(
+        item.url,
+        undefined,
+        item.type === 'video' ? 'video/mp4' : 'image/jpeg'
+      ).catch(() => {});
+    }
     return () => {
       mounted = false;
     };
-  }, [item.url]);
+  }, [item.url, item.type]);
 
   if (!resolvedUrl) return null;
 

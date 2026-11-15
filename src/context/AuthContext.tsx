@@ -24,7 +24,15 @@ import {
   serverTimestamp,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from '../firebase';
+import {
+  auth,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  isRecoverableFirestoreWatchError,
+  isTargetIdCollisionError,
+  OperationType,
+} from '../firebase';
 import { UserPublic, UserPrivate, UserBlock, Subscription, PrivacyLevel, UserStatus, UserSessionDoc } from '../types';
 import {
   generateSalt,
@@ -39,8 +47,37 @@ import { uploadMediaFile } from '../utils/media';
 import { sendSystemLoginSecurityNotification, getDeviceDetailsString } from '../utils/securityNotifications';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
+const LOCAL_ACCOUNTS_STORAGE_KEY = 'mender_local_accounts_v1';
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_DURATION_MS = 30000; // 30 seconds lockout after 5 wrong attempts
+
+interface LocalAccountRecord {
+  uid: string;
+  normalizedEmail: string;
+  publicDoc: Omit<UserPublic, 'createdAt' | 'updatedAt'> & { createdAtMs: number; updatedAtMs: number };
+  privateDoc: Omit<UserPrivate, 'createdAt' | 'updatedAt'> & { createdAtMs: number; updatedAtMs: number };
+}
+
+function readLocalAccountsMap(): Record<string, LocalAccountRecord> {
+  try {
+    const raw = localStorage.getItem(LOCAL_ACCOUNTS_STORAGE_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, LocalAccountRecord>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalAccountsMap(map: Record<string, LocalAccountRecord>): void {
+  try {
+    localStorage.setItem(LOCAL_ACCOUNTS_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function isCloudAuthUser(uid?: string | null): boolean {
+  return Boolean(auth.currentUser && uid && auth.currentUser.uid === uid);
+}
 
 function getPinVerifiedStorageKey(uid?: string | null): string {
   return uid ? `mender_pin_verified_${uid}` : 'mender_pin_verified';
@@ -79,6 +116,7 @@ interface AuthContextType {
   blocks: UserBlock[];
   subscriptions: Subscription[];
   isAuthReady: boolean;
+  isCloudSession: boolean;
   isPinVerified: boolean;
   needsOnboarding: boolean;
   needsPinSetup: boolean;
@@ -219,7 +257,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     (mode: AppThemeMode) => {
       setThemeModeState(mode);
       localStorage.setItem('mender_theme_mode', mode);
-      if (firebaseUser) {
+      if (firebaseUser && isCloudAuthUser(firebaseUser.uid)) {
         updateDoc(doc(db, 'users_private', firebaseUser.uid), {
           darkMode: mode === 'dark',
           updatedAt: serverTimestamp(),
@@ -326,31 +364,67 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => clearInterval(timer);
   }, [firebaseUser?.uid]);
 
-  // Listen strictly to verified Firebase Auth state (Google, Phone OTP, or Firebase Custom Token)
+  // Listen to Firebase Auth state AND restore persisted local/offline desktop session cleanly
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async fbUser => {
       if (fbUser) {
         setFirebaseUser(fbUser);
         return;
       }
-      // Remove any legacy unsigned localStorage session artifact
+
+      // Restore local/offline Mender Desktop account session if previously signed in
       try {
-        localStorage.removeItem(EMAIL_SESSION_STORAGE_KEY);
+        const savedRaw = localStorage.getItem(EMAIL_SESSION_STORAGE_KEY);
+        if (savedRaw) {
+          const savedSession = JSON.parse(savedRaw) as SessionUser;
+          if (savedSession?.uid) {
+            const localAccounts = readLocalAccountsMap();
+            const record = localAccounts[savedSession.uid];
+            const offlinePubRaw = localStorage.getItem(`mender_offline_profile_${savedSession.uid}`);
+            const offlinePrivRaw = localStorage.getItem(`mender_offline_private_${savedSession.uid}`);
+
+            const restoredPub = offlinePubRaw
+              ? (JSON.parse(offlinePubRaw) as UserPublic)
+              : (record?.publicDoc as unknown as UserPublic | undefined) || null;
+            const restoredPriv = offlinePrivRaw
+              ? (JSON.parse(offlinePrivRaw) as UserPrivate)
+              : (record?.privateDoc as unknown as UserPrivate | undefined) || null;
+
+            if (restoredPub) setProfile(restoredPub);
+            if (restoredPriv) {
+              setPrivateData(restoredPriv);
+              if (!restoredPriv.pinHash) {
+                setIsPinVerified(true);
+              } else {
+                const verifiedInSession =
+                  sessionStorage.getItem(getPinVerifiedStorageKey(savedSession.uid)) === 'true';
+                setIsPinVerified(verifiedInSession);
+              }
+            } else {
+              setIsPinVerified(true);
+            }
+            setFirebaseUser(savedSession);
+            setIsAuthReady(true);
+            return;
+          }
+        }
       } catch {
-        // ignore
+        // ignore corrupted local session JSON
       }
+
       setFirebaseUser(null);
       setProfile(null);
       setPrivateData(null);
       setBlocks([]);
       setSubscriptions([]);
+      setUserSessions([]);
       setIsPinVerified(false);
       setIsAuthReady(true);
     });
     return () => unsubscribe();
   }, []);
 
-  // Attach real-time Firestore listeners for user profile, private settings, blocks, and subscriptions
+  // Attach real-time Firestore listeners only when authenticated with Firebase Auth; always hydrate offline cache
   useEffect(() => {
     if (!firebaseUser) return;
 
@@ -359,18 +433,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const privateRef = doc(db, 'users_private', uid);
     const offlineProfileKey = `mender_offline_profile_${uid}`;
     const offlinePrivateKey = `mender_offline_private_${uid}`;
+    const hasCloudAuth = isCloudAuthUser(uid);
 
     let publicLoaded = false;
     let privateLoaded = false;
 
-    // Мгновенное восстановление профиля из локального кэша для работы без интернета (Офлайн-режим)
+    // Мгновенное восстановление профиля из локального кэша или локального реестра ПК (Офлайн/Desktop режим)
     try {
+      const localAccounts = readLocalAccountsMap();
+      const localRec = localAccounts[uid];
       const cachedPub = localStorage.getItem(offlineProfileKey);
       const cachedPriv = localStorage.getItem(offlinePrivateKey);
       if (cachedPub) {
         setProfile(JSON.parse(cachedPub) as UserPublic);
         publicLoaded = true;
+      } else if (localRec?.publicDoc) {
+        setProfile(localRec.publicDoc as unknown as UserPublic);
+        publicLoaded = true;
       }
+
       if (cachedPriv) {
         const parsedPriv = JSON.parse(cachedPriv) as UserPrivate;
         setPrivateData(parsedPriv);
@@ -382,12 +463,39 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setIsPinVerified(verifiedInSession);
         }
         privateLoaded = true;
+      } else if (localRec?.privateDoc) {
+        const parsedPriv = localRec.privateDoc as unknown as UserPrivate;
+        setPrivateData(parsedPriv);
+        if (!parsedPriv.pinHash) {
+          setIsPinVerified(true);
+        } else {
+          const verifiedInSession =
+            sessionStorage.getItem(getPinVerifiedStorageKey(uid)) === 'true';
+          setIsPinVerified(verifiedInSession);
+        }
+        privateLoaded = true;
       }
-      if (publicLoaded && privateLoaded) {
+      if ((publicLoaded && privateLoaded) || !hasCloudAuth) {
         setIsAuthReady(true);
       }
     } catch {
       // ignore localStorage parse errors
+    }
+
+    if (!hasCloudAuth) {
+      // В локальном Desktop/Офлайн-режиме без Firebase Auth токена не открываем защищённые Firestore слушатели
+      const localSess: UserSessionDoc = {
+        sessionId: currentSessionId,
+        userId: uid,
+        device: getDeviceDetailsString(),
+        ip: '127.0.0.1 (Локально)',
+        status: 'active',
+        isCurrent: true,
+        lastActiveAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+      setUserSessions([localSess]);
+      setIsAuthReady(true);
+      return;
     }
 
     const checkReady = () => {
@@ -396,95 +504,151 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const unsubPublic = onSnapshot(
-      publicRef,
-      snap => {
-        if (snap.exists()) {
-          const pubData = snap.data() as UserPublic;
-          setProfile(pubData);
+    let disposed = false;
+    const retryTimers: number[] = [];
+    const activeUnsubs = new Set<() => void>();
+
+    const subscribeWithRecovery = (
+      attach: (onError: (err: unknown) => void) => () => void,
+      operationType: OperationType,
+      path: string
+    ) => {
+      let currentUnsub: (() => void) | null = null;
+      let attempts = 0;
+
+      const start = () => {
+        if (disposed) return;
+        if (currentUnsub) {
+          activeUnsubs.delete(currentUnsub);
           try {
-            localStorage.setItem(offlineProfileKey, JSON.stringify(pubData));
+            currentUnsub();
           } catch {
             // ignore
           }
-        } else if (!publicLoaded) {
-          setProfile(null);
+          currentUnsub = null;
         }
-        publicLoaded = true;
-        checkReady();
-      },
-      err => {
-        publicLoaded = true;
-        checkReady();
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
-          handleFirestoreError(err, OperationType.GET, `users/${uid}`);
-        }
-      }
+
+        currentUnsub = attach(err => {
+          if (disposed) return;
+          if (isTargetIdCollisionError(err) && attempts < 4) {
+            attempts += 1;
+            console.warn(`[Mender] Переподключение Firestore (${path}), попытка ${attempts}:`, err);
+            const timerId = window.setTimeout(() => {
+              start();
+            }, 250 * attempts);
+            retryTimers.push(timerId);
+            return;
+          }
+          if (isRecoverableFirestoreWatchError(err)) {
+            return;
+          }
+          if (typeof navigator !== 'undefined' && navigator.onLine && isCloudAuthUser(uid)) {
+            handleFirestoreError(err, operationType, path);
+          }
+        });
+        activeUnsubs.add(currentUnsub);
+      };
+
+      start();
+    };
+
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          publicRef,
+          snap => {
+            if (snap.exists()) {
+              const pubData = snap.data() as UserPublic;
+              setProfile(pubData);
+              try {
+                localStorage.setItem(offlineProfileKey, JSON.stringify(pubData));
+              } catch {
+                // ignore
+              }
+            } else if (!publicLoaded) {
+              setProfile(null);
+            }
+            publicLoaded = true;
+            checkReady();
+          },
+          err => {
+            publicLoaded = true;
+            checkReady();
+            onErr(err);
+          }
+        ),
+      OperationType.GET,
+      `users/${uid}`
     );
 
-    const unsubPrivate = onSnapshot(
-      privateRef,
-      snap => {
-        if (snap.exists()) {
-          const data = snap.data() as UserPrivate;
-          setPrivateData(data);
-          try {
-            localStorage.setItem(offlinePrivateKey, JSON.stringify(data));
-          } catch {
-            // ignore
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          privateRef,
+          snap => {
+            if (snap.exists()) {
+              const data = snap.data() as UserPrivate;
+              setPrivateData(data);
+              try {
+                localStorage.setItem(offlinePrivateKey, JSON.stringify(data));
+              } catch {
+                // ignore
+              }
+              if (!data.pinHash) {
+                setIsPinVerified(true);
+              } else {
+                const verifiedInSession =
+                  sessionStorage.getItem(getPinVerifiedStorageKey(uid)) === 'true';
+                setIsPinVerified(verifiedInSession);
+              }
+            } else if (!privateLoaded) {
+              setPrivateData(null);
+            }
+            privateLoaded = true;
+            checkReady();
+          },
+          err => {
+            privateLoaded = true;
+            checkReady();
+            onErr(err);
           }
-          if (!data.pinHash) {
-            setIsPinVerified(true);
-          } else {
-            const verifiedInSession =
-              sessionStorage.getItem(getPinVerifiedStorageKey(uid)) === 'true';
-            setIsPinVerified(verifiedInSession);
-          }
-        } else if (!privateLoaded) {
-          setPrivateData(null);
-        }
-        privateLoaded = true;
-        checkReady();
-      },
-      err => {
-        privateLoaded = true;
-        checkReady();
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
-          handleFirestoreError(err, OperationType.GET, `users_private/${uid}`);
-        }
-      }
+        ),
+      OperationType.GET,
+      `users_private/${uid}`
     );
 
     const blocksQuery = query(
       collection(db, 'users_private', uid, 'blocks'),
       where('blockerId', '==', uid)
     );
-    const unsubBlocks = onSnapshot(
-      blocksQuery,
-      snap => {
-        setBlocks(snap.docs.map(d => d.data() as UserBlock));
-      },
-      err => {
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
-          handleFirestoreError(err, OperationType.LIST, `users_private/${uid}/blocks`);
-        }
-      }
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          blocksQuery,
+          snap => {
+            setBlocks(snap.docs.map(d => d.data() as UserBlock));
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      `users_private/${uid}/blocks`
     );
 
     const subsQuery = query(
       collection(db, 'users', uid, 'subscriptions'),
       where('subscriberId', '==', uid)
     );
-    const unsubSubs = onSnapshot(
-      subsQuery,
-      snap => {
-        setSubscriptions(snap.docs.map(d => d.data() as Subscription));
-      },
-      err => {
-        if (typeof navigator !== 'undefined' && navigator.onLine) {
-          handleFirestoreError(err, OperationType.LIST, `users/${uid}/subscriptions`);
-        }
-      }
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          subsQuery,
+          snap => {
+            setSubscriptions(snap.docs.map(d => d.data() as Subscription));
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      `users/${uid}/subscriptions`
     );
 
     // Register / update current session in Firestore
@@ -493,6 +657,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const sessRef = doc(db, 'users', uid, 'activeSessions', currentSessionId);
 
     const saveCurrentSessionDoc = () => {
+      if (disposed) return;
       setDoc(
         sessRef,
         {
@@ -525,27 +690,37 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       collection(db, 'users', uid, 'activeSessions'),
       where('userId', '==', uid)
     );
-    const unsubSessions = onSnapshot(
-      sessionsQuery,
-      snap => {
-        const allSessions = snap.docs.map(d => d.data() as UserSessionDoc);
-        const activeSessions = allSessions.filter(s => s.status !== 'terminated');
-        setUserSessions(activeSessions);
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          sessionsQuery,
+          snap => {
+            const allSessions = snap.docs.map(d => d.data() as UserSessionDoc);
+            const activeSessions = allSessions.filter(s => s.status !== 'terminated');
+            setUserSessions(activeSessions);
 
-        const currentSessDoc = allSessions.find(s => s.sessionId === currentSessionId);
-        if (currentSessDoc && currentSessDoc.status === 'terminated') {
-          logout();
-        }
-      },
-      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/activeSessions`)
+            const currentSessDoc = allSessions.find(s => s.sessionId === currentSessionId);
+            if (currentSessDoc && currentSessDoc.status === 'terminated') {
+              logout();
+            }
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      `users/${uid}/activeSessions`
     );
 
     return () => {
-      unsubPublic();
-      unsubPrivate();
-      unsubBlocks();
-      unsubSubs();
-      unsubSessions();
+      disposed = true;
+      retryTimers.forEach(t => window.clearTimeout(t));
+      activeUnsubs.forEach(u => {
+        try {
+          u();
+        } catch {
+          // ignore
+        }
+      });
+      activeUnsubs.clear();
     };
   }, [firebaseUser?.uid, currentSessionId]);
 
@@ -609,11 +784,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }> => {
     const lowered = rawIdentifier.trim().toLowerCase();
     const isEmailFormat = lowered.includes('@') && !lowered.startsWith('@');
+    const cleanUname = lowered.replace(/^@/, '').trim();
+    const slugUname = toLatinUsernameSlug(cleanUname);
     const normalizedEmail = isEmailFormat
       ? lowered
-      : `${lowered.replace(/^@/, '')}@mender.app`;
+      : `${(slugUname || cleanUname)}@mender.app`;
 
     let uid = await deriveUidFromEmail(normalizedEmail);
+    const localAccounts = readLocalAccountsMap();
+    const localMatch =
+      localAccounts[uid] ||
+      Object.values(localAccounts).find(acc => {
+        const uname = (acc.publicDoc.username || '').toLowerCase();
+        const dname = (acc.publicDoc.displayName || '').trim().toLowerCase();
+        const mail = (acc.privateDoc.email || '').toLowerCase();
+        return (
+          mail === lowered ||
+          mail === normalizedEmail ||
+          uname === cleanUname ||
+          (slugUname && uname === slugUname) ||
+          dname === lowered
+        );
+      }) ||
+      null;
+
+    if (localMatch) {
+      return {
+        uid: localMatch.uid,
+        normalizedEmail: localMatch.normalizedEmail,
+        pubDoc: localMatch.publicDoc as unknown as UserPublic,
+        privDoc: localMatch.privateDoc as unknown as UserPrivate,
+      };
+    }
+
+    if (!auth.currentUser) {
+      return { uid, normalizedEmail, pubDoc: null, privDoc: null };
+    }
+
     let [pubSnap, privSnap] = await Promise.all([
       getDoc(doc(db, 'users', uid)),
       getDoc(doc(db, 'users_private', uid)),
@@ -623,8 +830,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let privDoc = privSnap.exists() ? (privSnap.data() as UserPrivate) : null;
 
     if (!pubDoc) {
-      const cleanUname = lowered.replace(/^@/, '').trim();
-      const slugUname = toLatinUsernameSlug(cleanUname);
       const usersSnap = await getDocs(
         query(
           collection(db, 'users'),
@@ -663,9 +868,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { uid, normalizedEmail, pubDoc, privDoc };
   };
 
-  const persistDirectSessionUser = (sessionUser: SessionUser, requires2FaPin: boolean) => {
+  const persistDirectSessionUser = (
+    sessionUser: SessionUser,
+    requires2FaPin: boolean,
+    publicProfileDoc?: UserPublic | null,
+    privateProfileDoc?: UserPrivate | null
+  ) => {
     try {
       localStorage.setItem(EMAIL_SESSION_STORAGE_KEY, JSON.stringify(sessionUser));
+      if (publicProfileDoc) {
+        localStorage.setItem(
+          `mender_offline_profile_${sessionUser.uid}`,
+          JSON.stringify(publicProfileDoc)
+        );
+        setProfile(publicProfileDoc);
+      }
+      if (privateProfileDoc) {
+        localStorage.setItem(
+          `mender_offline_private_${sessionUser.uid}`,
+          JSON.stringify(privateProfileDoc)
+        );
+        setPrivateData(privateProfileDoc);
+      }
     } catch {
       // ignore storage errors
     }
@@ -677,6 +901,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem(getPinVerifiedStorageKey(sessionUser.uid), 'true');
     }
     setFirebaseUser(sessionUser);
+    setIsAuthReady(true);
   };
 
   /**
@@ -794,7 +1019,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // Direct Firestore PBKDF2 fallback when Server Service Account key is not provisioned
+    // Direct Local / Firestore PBKDF2 fallback when Server Service Account key is not provisioned
     const { uid, normalizedEmail, pubDoc, privDoc } = await findAccountByIdentifierClient(trimmed);
     if (!pubDoc) {
       const msg =
@@ -802,6 +1027,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setAuthError(msg);
       throw new Error(msg);
     }
+
+    const canWriteCloud = isCloudAuthUser(uid);
+    let updatedPrivDoc: UserPrivate | null = privDoc;
 
     if (privDoc?.passwordHash && privDoc?.passwordSalt) {
       const valid = await verifyPasswordHash(
@@ -822,19 +1050,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const pwdSalt = generateSalt(16);
       const pwdHash = await hashPassword(rawPassword, pwdSalt);
-      await updateDoc(doc(db, 'users_private', uid), {
-        passwordHash: pwdHash,
-        passwordSalt: pwdSalt,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      updatedPrivDoc = { ...privDoc, passwordHash: pwdHash, passwordSalt: pwdSalt };
+      if (canWriteCloud) {
+        await updateDoc(doc(db, 'users_private', uid), {
+          passwordHash: pwdHash,
+          passwordSalt: pwdSalt,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
     } else if (privDoc && rawPassword.length >= 6) {
       const pwdSalt = generateSalt(16);
       const pwdHash = await hashPassword(rawPassword, pwdSalt);
-      await updateDoc(doc(db, 'users_private', uid), {
-        passwordHash: pwdHash,
-        passwordSalt: pwdSalt,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
+      updatedPrivDoc = { ...privDoc, passwordHash: pwdHash, passwordSalt: pwdSalt };
+      if (canWriteCloud) {
+        await updateDoc(doc(db, 'users_private', uid), {
+          passwordHash: pwdHash,
+          passwordSalt: pwdSalt,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
     }
 
     localStorage.setItem(getPinAttemptsStorageKey(attemptScope), '0');
@@ -843,27 +1077,57 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem(getPinLockoutStorageKey(uid));
     setFailedPinAttempts(0);
 
-    await updateDoc(doc(db, 'users', uid), {
-      status: 'online',
-      updatedAt: serverTimestamp(),
-    }).catch(() => {});
+    const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+    const nextPubDoc: UserPublic = { ...pubDoc, status: 'online', updatedAt: nowTs };
+    const nextPrivDoc: UserPrivate | null = updatedPrivDoc
+      ? { ...updatedPrivDoc, updatedAt: nowTs }
+      : null;
 
-    const requires2FaPin = Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled);
+    const localAccounts = readLocalAccountsMap();
+    if (localAccounts[uid] && nextPrivDoc) {
+      localAccounts[uid] = {
+        ...localAccounts[uid],
+        publicDoc: {
+          ...nextPubDoc,
+          createdAtMs: localAccounts[uid].publicDoc.createdAtMs || Date.now(),
+          updatedAtMs: Date.now(),
+        },
+        privateDoc: {
+          ...nextPrivDoc,
+          createdAtMs: localAccounts[uid].privateDoc.createdAtMs || Date.now(),
+          updatedAtMs: Date.now(),
+        },
+      };
+      writeLocalAccountsMap(localAccounts);
+    }
+
+    if (canWriteCloud) {
+      await updateDoc(doc(db, 'users', uid), {
+        status: 'online',
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    const requires2FaPin = Boolean(nextPrivDoc?.pinHash && nextPrivDoc?.twoFactorEnabled);
     persistDirectSessionUser(
       {
         uid,
-        email: privDoc?.email || normalizedEmail,
-        displayName: pubDoc.displayName,
-        photoURL: pubDoc.avatarUrl,
-        phoneNumber: privDoc?.phone || null,
+        email: nextPrivDoc?.email || normalizedEmail,
+        displayName: nextPubDoc.displayName,
+        photoURL: nextPubDoc.avatarUrl,
+        phoneNumber: nextPrivDoc?.phone || null,
       },
-      requires2FaPin
+      requires2FaPin,
+      nextPubDoc,
+      nextPrivDoc
     );
-    sendSystemLoginSecurityNotification(uid).catch(() => {});
+    if (canWriteCloud) {
+      sendSystemLoginSecurityNotification(uid).catch(() => {});
+    }
   };
 
   /**
-   * Регистрация нового аккаунта (Server Firebase Custom Token + автоматический прямой режим Firestore PBKDF2)
+   * Регистрация нового аккаунта (Server Firebase Custom Token + автоматический локальный/офлайн режим PBKDF2)
    */
   const registerWithEmailAccount = async (params: {
     email: string;
@@ -918,7 +1182,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    // Direct Firestore PBKDF2 registration when Server Service Account key is not configured
+    // Direct Local PBKDF2 registration (and Firestore when Cloud Auth exists)
     const cleanName = String(params.displayName || '').trim();
     const trimmedEmail = String(params.email || '').trim().toLowerCase();
     const rawUsernameInput = toLatinUsernameSlug(String(params.username || ''));
@@ -970,27 +1234,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = await deriveUidFromEmail(normalizedEmail);
 
     try {
-      const existingPub = await getDoc(doc(db, 'users', uid));
-      if (existingPub.exists()) {
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
         const msg = 'Такой аккаунт уже зарегистрирован! Нажмите «Войти» и введите свой пароль.';
         setAuthError(msg);
         throw new Error(msg);
       }
-
-      const activeUsersSnap = await getDocs(
-        query(
-          collection(db, 'users'),
-          where('status', 'in', ['online', 'offline', 'busy']),
-          limit(300)
-        )
+      const dupLocalUsername = Object.values(localAccounts).some(
+        acc => String(acc.publicDoc.username || '').toLowerCase() === cleanUsername
       );
-      const dupUsername = activeUsersSnap.docs.some(
-        d => String((d.data() as UserPublic).username || '').toLowerCase() === cleanUsername
-      );
-      if (dupUsername) {
+      if (dupLocalUsername) {
         const msg = `Юзернейм @${cleanUsername} уже занят. Выберите другой @username или войдите в существующий аккаунт.`;
         setAuthError(msg);
         throw new Error(msg);
+      }
+
+      const canWriteCloud = isCloudAuthUser(uid);
+      if (canWriteCloud) {
+        const existingPub = await getDoc(doc(db, 'users', uid));
+        if (existingPub.exists()) {
+          const msg = 'Такой аккаунт уже зарегистрирован! Нажмите «Войти» и введите свой пароль.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+
+        const activeUsersSnap = await getDocs(
+          query(
+            collection(db, 'users'),
+            where('status', 'in', ['online', 'offline', 'busy']),
+            limit(300)
+          )
+        );
+        const dupUsername = activeUsersSnap.docs.some(
+          d => String((d.data() as UserPublic).username || '').toLowerCase() === cleanUsername
+        );
+        if (dupUsername) {
+          const msg = `Юзернейм @${cleanUsername} уже занят. Выберите другой @username или войдите в существующий аккаунт.`;
+          setAuthError(msg);
+          throw new Error(msg);
+        }
       }
 
       const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
@@ -1001,6 +1283,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const passwordHash = await hashPassword(password, passwordSalt);
       const pinSalt = cleanPin ? generateSalt(16) : '';
       const pinHash = cleanPin ? await hashPin(cleanPin, pinSalt) : '';
+      const nowMs = Date.now();
+      const nowTs = { seconds: Math.floor(nowMs / 1000) };
 
       const publicDoc: UserPublic = {
         uid,
@@ -1014,8 +1298,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyCalls: 'everyone',
         followersCount: 0,
         followingCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: nowTs,
+        updatedAt: nowTs,
       };
 
       const privateDoc: UserPrivate = {
@@ -1030,14 +1314,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         notificationsEnabled: true,
         soundEnabled: true,
         twoFactorEnabled: Boolean(pinHash),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+        createdAt: nowTs,
+        updatedAt: nowTs,
       };
 
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'users', uid), publicDoc);
-      batch.set(doc(db, 'users_private', uid), privateDoc);
-      await batch.commit();
+      localAccounts[uid] = {
+        uid,
+        normalizedEmail,
+        publicDoc: { ...publicDoc, createdAtMs: nowMs, updatedAtMs: nowMs },
+        privateDoc: { ...privateDoc, createdAtMs: nowMs, updatedAtMs: nowMs },
+      };
+      writeLocalAccountsMap(localAccounts);
+
+      if (canWriteCloud) {
+        const batch = writeBatch(db);
+        batch.set(doc(db, 'users', uid), {
+          ...publicDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        batch.set(doc(db, 'users_private', uid), {
+          ...privateDoc,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        await batch.commit();
+      }
 
       persistDirectSessionUser(
         {
@@ -1047,7 +1349,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           photoURL: publicDoc.avatarUrl,
           phoneNumber: null,
         },
-        false
+        false,
+        publicDoc,
+        privateDoc
       );
     } catch (err: any) {
       const msg = err?.message || 'Ошибка регистрации аккаунта';
@@ -1126,12 +1430,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const normalizedEmail = trimmed.includes('@') ? trimmed : `${trimmed}@mender.app`;
       const uid = await deriveUidFromEmail(normalizedEmail);
-      const [pubSnap, privSnap] = await Promise.all([
-        getDoc(doc(db, 'users', uid)),
-        getDoc(doc(db, 'users_private', uid)),
-      ]);
-      const existingPub = pubSnap.exists() ? (pubSnap.data() as UserPublic) : null;
-      const existingPriv = privSnap.exists() ? (privSnap.data() as UserPrivate) : null;
+      const canWriteCloud = isCloudAuthUser(uid);
+      const localAccounts = readLocalAccountsMap();
+
+      let existingPub = (localAccounts[uid]?.publicDoc as unknown as UserPublic | undefined) || null;
+      let existingPriv = (localAccounts[uid]?.privateDoc as unknown as UserPrivate | undefined) || null;
+
+      if (canWriteCloud && (!existingPub || !existingPriv)) {
+        const [pubSnap, privSnap] = await Promise.all([
+          getDoc(doc(db, 'users', uid)),
+          getDoc(doc(db, 'users_private', uid)),
+        ]);
+        existingPub = pubSnap.exists() ? (pubSnap.data() as UserPublic) : existingPub;
+        existingPriv = privSnap.exists() ? (privSnap.data() as UserPrivate) : existingPriv;
+      }
 
       if (existingPriv?.passwordHash) {
         throw new Error('Этот аккаунт защищён паролем. Используйте стандартный вход с паролем.');
@@ -1157,56 +1469,92 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resolvedName
       )}&background=4f46e5&color=fff&bold=true`;
 
-      if (!existingPub) {
-        await setDoc(doc(db, 'users', uid), {
-          uid,
-          displayName: resolvedName,
-          username: cleanUsername,
-          avatarUrl: defaultAvatar,
-          bio: 'Привет! Я на связи в Mender.',
-          status: 'online',
-          privacyLastSeen: 'everyone',
-          privacyPhoto: 'everyone',
-          privacyCalls: 'everyone',
-          followersCount: 0,
-          followingCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        await updateDoc(doc(db, 'users', uid), {
-          status: 'online',
-          updatedAt: serverTimestamp(),
-        });
-      }
+      const nowMs = Date.now();
+      const nowTs = { seconds: Math.floor(nowMs / 1000) };
 
-      if (!existingPriv) {
-        const newSalt = cleanPin ? generateSalt(16) : '';
-        const newHash = cleanPin ? await hashPin(cleanPin, newSalt) : '';
-        await setDoc(doc(db, 'users_private', uid), {
-          uid,
-          email: normalizedEmail.slice(0, 254),
-          phone: '',
-          pinHash: newHash,
-          pinSalt: newSalt,
-          darkMode: true,
-          notificationsEnabled: true,
-          soundEnabled: true,
-          twoFactorEnabled: Boolean(newHash),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
+      const nextPub: UserPublic = existingPub
+        ? { ...existingPub, status: 'online', updatedAt: nowTs }
+        : {
+            uid,
+            displayName: resolvedName,
+            username: cleanUsername,
+            avatarUrl: defaultAvatar,
+            bio: 'Привет! Я на связи в Mender.',
+            status: 'online',
+            privacyLastSeen: 'everyone',
+            privacyPhoto: 'everyone',
+            privacyCalls: 'everyone',
+            followersCount: 0,
+            followingCount: 0,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          };
+
+      const newSalt = !existingPriv && cleanPin ? generateSalt(16) : '';
+      const newHash = !existingPriv && cleanPin ? await hashPin(cleanPin, newSalt) : '';
+      const nextPriv: UserPrivate = existingPriv || {
+        uid,
+        email: normalizedEmail.slice(0, 254),
+        phone: '',
+        pinHash: newHash,
+        pinSalt: newSalt,
+        darkMode: false,
+        notificationsEnabled: true,
+        soundEnabled: true,
+        twoFactorEnabled: Boolean(newHash),
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+
+      localAccounts[uid] = {
+        uid,
+        normalizedEmail,
+        publicDoc: {
+          ...nextPub,
+          createdAtMs: localAccounts[uid]?.publicDoc.createdAtMs || nowMs,
+          updatedAtMs: nowMs,
+        },
+        privateDoc: {
+          ...nextPriv,
+          createdAtMs: localAccounts[uid]?.privateDoc.createdAtMs || nowMs,
+          updatedAtMs: nowMs,
+        },
+      };
+      writeLocalAccountsMap(localAccounts);
+
+      if (canWriteCloud) {
+        if (!existingPub) {
+          await setDoc(doc(db, 'users', uid), {
+            ...nextPub,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          await updateDoc(doc(db, 'users', uid), {
+            status: 'online',
+            updatedAt: serverTimestamp(),
+          });
+        }
+        if (!existingPriv) {
+          await setDoc(doc(db, 'users_private', uid), {
+            ...nextPriv,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
       }
 
       persistDirectSessionUser(
         {
           uid,
           email: normalizedEmail,
-          displayName: existingPub?.displayName || resolvedName,
-          photoURL: existingPub?.avatarUrl || defaultAvatar,
-          phoneNumber: existingPriv?.phone || null,
+          displayName: nextPub.displayName,
+          photoURL: nextPub.avatarUrl,
+          phoneNumber: nextPriv.phone || null,
         },
-        false
+        false,
+        nextPub,
+        nextPriv
       );
     } catch (err: any) {
       setAuthError(err?.message || 'Не удалось выполнить вход по почте');
@@ -1217,9 +1565,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async () => {
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred?.user) {
+        setFirebaseUser(cred.user);
+      }
     } catch (err: any) {
-      setAuthError(err?.message || 'Ошибка входа через Google');
+      const code = String(err?.code || '');
+      if (code === 'auth/popup-blocked') {
+        setAuthError('Окно входа Google заблокировано. Разрешите всплывающие окна и попробуйте снова.');
+      } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Окно входа Google было закрыто до завершения входа.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError('Этот адрес ещё не добавлен в Authorized Domains Firebase. Используйте регистрацию по @username.');
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Нет подключения к сети для входа через Google. Войдите по логину и паролю офлайн.');
+      } else {
+        setAuthError(err?.message || 'Ошибка входа через Google');
+      }
       throw err;
     }
   };
@@ -1305,6 +1667,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const salt = generateSalt(16);
     const pinHash = params.pin ? await hashPin(params.pin, salt) : '';
 
+    const nowMs = Date.now();
+    const nowTs = { seconds: Math.floor(nowMs / 1000) };
+
     const publicDoc: UserPublic = {
       uid,
       displayName: params.displayName.trim().slice(0, 80),
@@ -1317,8 +1682,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyCalls: 'everyone',
       followersCount: 0,
       followingCount: 0,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: nowTs,
+      updatedAt: nowTs,
     };
 
     const privateDoc: UserPrivate = {
@@ -1327,21 +1692,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone: (params.phone || firebaseUser.phoneNumber || '').trim().slice(0, 32),
       pinHash,
       pinSalt: salt,
-      darkMode: true,
+      darkMode: themeMode === 'dark',
       notificationsEnabled: true,
       soundEnabled: true,
       twoFactorEnabled: Boolean(pinHash),
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
+      createdAt: nowTs,
+      updatedAt: nowTs,
     };
+
+    setProfile(publicDoc);
+    setPrivateData(privateDoc);
+    setIsPinVerified(true);
+    sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
+    try {
+      localStorage.setItem(`mender_offline_profile_${uid}`, JSON.stringify(publicDoc));
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(privateDoc));
+      const localAccounts = readLocalAccountsMap();
+      localAccounts[uid] = {
+        uid,
+        normalizedEmail: privateDoc.email || `${cleanUsername}@mender.app`,
+        publicDoc: { ...publicDoc, createdAtMs: nowMs, updatedAtMs: nowMs },
+        privateDoc: { ...privateDoc, createdAtMs: nowMs, updatedAtMs: nowMs },
+      };
+      writeLocalAccountsMap(localAccounts);
+    } catch {
+      // ignore storage quota errors
+    }
+
+    if (!isCloudAuthUser(uid)) return;
 
     try {
       const batch = writeBatch(db);
-      batch.set(doc(db, 'users', uid), publicDoc);
-      batch.set(doc(db, 'users_private', uid), privateDoc);
+      batch.set(doc(db, 'users', uid), {
+        ...publicDoc,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      batch.set(doc(db, 'users_private', uid), {
+        ...privateDoc,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
       await batch.commit();
-      setIsPinVerified(true);
-      sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `users/${uid}`);
     }
@@ -1475,15 +1867,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const passwordSalt = generateSalt(16);
     const passwordHash = await hashPassword(newPassword, passwordSalt);
+    const uid = firebaseUser.uid;
+    const nextPriv: UserPrivate = {
+      ...privateData,
+      passwordHash,
+      passwordSalt,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    setPrivateData(nextPriv);
+    try {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: { ...localAccounts[uid].privateDoc, passwordHash, passwordSalt, updatedAtMs: Date.now() },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!isCloudAuthUser(uid)) return;
 
     try {
-      await updateDoc(doc(db, 'users_private', firebaseUser.uid), {
+      await updateDoc(doc(db, 'users_private', uid), {
         passwordHash,
         passwordSalt,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users_private/${firebaseUser.uid}`);
+      handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
     }
   };
 
@@ -1747,14 +2162,38 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const passwordSalt = generateSalt(16);
     const passwordHash = await hashPassword(params.newPassword, passwordSalt);
+    const nowMs = Date.now();
+    const nowTs = { seconds: Math.floor(nowMs / 1000) };
 
-    await updateDoc(doc(db, 'users_private', uid), {
+    const updatedPrivDoc: UserPrivate = {
+      ...privateDoc,
       passwordHash,
       passwordSalt,
-      updatedAt: serverTimestamp(),
-    });
+      updatedAt: nowTs,
+    };
 
-    await sendSystemLoginSecurityNotification(uid);
+    const localAccounts = readLocalAccountsMap();
+    if (localAccounts[uid]) {
+      localAccounts[uid] = {
+        ...localAccounts[uid],
+        privateDoc: {
+          ...localAccounts[uid].privateDoc,
+          passwordHash,
+          passwordSalt,
+          updatedAtMs: nowMs,
+        },
+      };
+      writeLocalAccountsMap(localAccounts);
+    }
+
+    if (isCloudAuthUser(uid)) {
+      await updateDoc(doc(db, 'users_private', uid), {
+        passwordHash,
+        passwordSalt,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+      await sendSystemLoginSecurityNotification(uid).catch(() => {});
+    }
 
     recoveryChallengeTokensRef.current.delete(trimmed.toLowerCase());
     localStorage.setItem(recoveryAttemptsKey, '0');
@@ -1771,7 +2210,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         photoURL: publicDoc.avatarUrl || null,
         phoneNumber: privateDoc.phone || null,
       },
-      true
+      true,
+      publicDoc,
+      updatedPrivDoc
     );
   };
 
@@ -1809,18 +2250,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const salt = generateSalt(16);
     const pinHash = await hashPin(cleanNewPin, salt);
+    const uid = firebaseUser.uid;
+    const nextPriv: UserPrivate = {
+      ...privateData,
+      pinHash,
+      pinSalt: salt,
+      twoFactorEnabled: true,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    setPrivateData(nextPriv);
+    setIsPinVerified(true);
+    sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
+    try {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: { ...localAccounts[uid].privateDoc, pinHash, pinSalt: salt, twoFactorEnabled: true, updatedAtMs: Date.now() },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!isCloudAuthUser(uid)) return;
 
     try {
-      await updateDoc(doc(db, 'users_private', firebaseUser.uid), {
+      await updateDoc(doc(db, 'users_private', uid), {
         pinHash,
         pinSalt: salt,
         twoFactorEnabled: true,
         updatedAt: serverTimestamp(),
       });
-      setIsPinVerified(true);
-      sessionStorage.setItem(getPinVerifiedStorageKey(firebaseUser.uid), 'true');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users_private/${firebaseUser.uid}`);
+      handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
     }
   };
 
@@ -1846,7 +2311,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
 
       // Transparently upgrade legacy SHA-256 hash to PBKDF2-HMAC-SHA256 (100,000 iterations)
-      if (!privateData.pinHash.startsWith('pbkdf2_v3$')) {
+      if (!privateData.pinHash.startsWith('pbkdf2_v3$') && isCloudAuthUser(uid)) {
         try {
           const newSalt = generateSalt(16);
           const upgradedHash = await hashPin(pin, newSalt);
@@ -1895,17 +2360,42 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    const uid = firebaseUser.uid;
+    const nextPriv: UserPrivate = {
+      ...privateData,
+      pinHash: '',
+      pinSalt: '',
+      twoFactorEnabled: false,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    setPrivateData(nextPriv);
+    setIsPinVerified(true);
+    sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
     try {
-      await updateDoc(doc(db, 'users_private', firebaseUser.uid), {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: { ...localAccounts[uid].privateDoc, pinHash: '', pinSalt: '', twoFactorEnabled: false, updatedAtMs: Date.now() },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!isCloudAuthUser(uid)) return;
+
+    try {
+      await updateDoc(doc(db, 'users_private', uid), {
         pinHash: '',
         pinSalt: '',
         twoFactorEnabled: false,
         updatedAt: serverTimestamp(),
       });
-      setIsPinVerified(true);
-      sessionStorage.setItem(getPinVerifiedStorageKey(firebaseUser.uid), 'true');
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `users_private/${firebaseUser.uid}`);
+      handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
     }
   };
 
@@ -1943,16 +2433,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? updates.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 40)
       : profile.username;
 
+    const nextProfile: UserPublic = {
+      ...profile,
+      displayName: (updates.displayName ?? profile.displayName).trim().slice(0, 80),
+      username: cleanUsername.length >= 3 ? cleanUsername : profile.username,
+      avatarUrl: avatarUrl.slice(0, 2000),
+      bio: (updates.bio ?? profile.bio).trim().slice(0, 500),
+      status: updates.status ?? profile.status,
+      privacyLastSeen: updates.privacyLastSeen ?? profile.privacyLastSeen,
+      privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
+      privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+
+    setProfile(nextProfile);
+    try {
+      localStorage.setItem(`mender_offline_profile_${uid}`, JSON.stringify(nextProfile));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          publicDoc: {
+            ...nextProfile,
+            createdAtMs: localAccounts[uid].publicDoc.createdAtMs || Date.now(),
+            updatedAtMs: Date.now(),
+          },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!isCloudAuthUser(uid)) return;
+
     try {
       await updateDoc(doc(db, 'users', uid), {
-        displayName: (updates.displayName ?? profile.displayName).trim().slice(0, 80),
-        username: cleanUsername.length >= 3 ? cleanUsername : profile.username,
-        avatarUrl: avatarUrl.slice(0, 2000),
-        bio: (updates.bio ?? profile.bio).trim().slice(0, 500),
-        status: updates.status ?? profile.status,
-        privacyLastSeen: updates.privacyLastSeen ?? profile.privacyLastSeen,
-        privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
-        privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
+        displayName: nextProfile.displayName,
+        username: nextProfile.username,
+        avatarUrl: nextProfile.avatarUrl,
+        bio: nextProfile.bio,
+        status: nextProfile.status,
+        privacyLastSeen: nextProfile.privacyLastSeen,
+        privacyPhoto: nextProfile.privacyPhoto,
+        privacyCalls: nextProfile.privacyCalls,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1969,24 +2493,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !privateData) return;
     const uid = firebaseUser.uid;
 
-    setPrivateData(prev =>
-      prev
-        ? {
-            ...prev,
-            phone: (updates.phone ?? prev.phone).trim().slice(0, 32),
-            darkMode: updates.darkMode ?? prev.darkMode,
-            notificationsEnabled: updates.notificationsEnabled ?? prev.notificationsEnabled,
-            soundEnabled: updates.soundEnabled ?? prev.soundEnabled,
-          }
-        : prev
-    );
+    const nextPriv: UserPrivate = {
+      ...privateData,
+      phone: (updates.phone ?? privateData.phone).trim().slice(0, 32),
+      darkMode: updates.darkMode ?? privateData.darkMode,
+      notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
+      soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    setPrivateData(nextPriv);
+    try {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: {
+            ...nextPriv,
+            createdAtMs: localAccounts[uid].privateDoc.createdAtMs || Date.now(),
+            updatedAtMs: Date.now(),
+          },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (!isCloudAuthUser(uid)) return;
 
     try {
       await updateDoc(doc(db, 'users_private', uid), {
-        phone: (updates.phone ?? privateData.phone).trim().slice(0, 32),
-        darkMode: updates.darkMode ?? privateData.darkMode,
-        notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
-        soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
+        phone: nextPriv.phone,
+        darkMode: nextPriv.darkMode,
+        notificationsEnabled: nextPriv.notificationsEnabled,
+        soundEnabled: nextPriv.soundEnabled,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -1998,6 +2539,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || targetUid === firebaseUser.uid) return;
     const uid = firebaseUser.uid;
     const cleanTarget = sanitizeId(targetUid);
+    setBlocks(prev => [
+      ...prev.filter(b => b.blockedUserId !== cleanTarget),
+      { blockerId: uid, blockedUserId: cleanTarget, reason: reason.slice(0, 200) },
+    ]);
+    if (!isCloudAuthUser(uid)) return;
     try {
       await setDoc(doc(db, 'users_private', uid, 'blocks', cleanTarget), {
         blockerId: uid,
@@ -2014,6 +2560,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
     const cleanTarget = sanitizeId(targetUid);
+    setBlocks(prev => prev.filter(b => b.blockedUserId !== cleanTarget));
+    if (!isCloudAuthUser(uid)) return;
     try {
       await deleteDoc(doc(db, 'users_private', uid, 'blocks', cleanTarget));
     } catch (err) {
@@ -2037,11 +2585,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanTarget = sanitizeId(targetId);
     if (targetType === 'user' && cleanTarget === uid) return;
 
+    const existingSub = subscriptions.find(s => s.targetId === cleanTarget);
+    if (!isCloudAuthUser(uid)) {
+      if (existingSub) {
+        setSubscriptions(prev => prev.filter(s => s.targetId !== cleanTarget));
+      } else {
+        setSubscriptions(prev => [
+          ...prev,
+          { subscriberId: uid, targetId: cleanTarget, targetType },
+        ]);
+      }
+      return;
+    }
+
     const subRef = doc(db, 'users', uid, 'subscriptions', cleanTarget);
     const userRef = doc(db, 'users', uid);
 
     try {
-      const existingSub = subscriptions.find(s => s.targetId === cleanTarget);
       const batch = writeBatch(db);
       if (existingSub) {
         batch.delete(subRef);
@@ -2111,7 +2671,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment',
     reason: string
   ) => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !isCloudAuthUser(firebaseUser.uid)) return;
     const reportId = sanitizeId(`rep_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     try {
       await setDoc(doc(db, 'reports', reportId), {
@@ -2131,6 +2691,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const terminateSession = async (targetSessionId: string) => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    if (!isCloudAuthUser(uid)) {
+      setUserSessions(prev => prev.filter(s => s.sessionId !== targetSessionId));
+      return;
+    }
     try {
       await updateDoc(doc(db, 'users', uid, 'activeSessions', targetSessionId), {
         status: 'terminated',
@@ -2144,6 +2708,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const terminateAllOtherSessions = async () => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
+    if (!isCloudAuthUser(uid)) {
+      setUserSessions(prev => prev.filter(s => s.sessionId === currentSessionId));
+      return;
+    }
     const batch = writeBatch(db);
     userSessions.forEach(s => {
       if (s.sessionId !== currentSessionId) {
@@ -2158,7 +2726,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = async () => {
     const uid = firebaseUser?.uid;
-    if (firebaseUser && profile) {
+    if (firebaseUser && profile && isCloudAuthUser(firebaseUser.uid)) {
       try {
         await updateDoc(doc(db, 'users', firebaseUser.uid), {
           status: 'offline',
@@ -2186,6 +2754,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const needsOnboarding = Boolean(firebaseUser && isAuthReady && (!profile || !privateData));
   const needsPinSetup = false;
+  const isCloudSession = Boolean(firebaseUser && isCloudAuthUser(firebaseUser.uid));
 
   return (
     <AuthContext.Provider
@@ -2204,6 +2773,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         blocks,
         subscriptions,
         isAuthReady,
+        isCloudSession,
         isPinVerified,
         needsOnboarding,
         needsPinSetup,

@@ -1,0 +1,785 @@
+const {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  ipcMain,
+  shell,
+  session,
+  dialog,
+  Notification,
+  desktopCapturer,
+  nativeImage,
+  screen,
+} = require('electron');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const https = require('node:https');
+
+const APP_ID = 'app.mender.desktop';
+const PREFERRED_PORTS = [47831, 47832, 47833, 47834, 47835, 0];
+const DEFAULT_REMOTE_ORIGIN = 'https://mender-sigma.vercel.app';
+const REMOTE_API_ORIGIN = (process.env.MENDER_API_ORIGIN || DEFAULT_REMOTE_ORIGIN)
+  .trim()
+  .replace(/\/+$/, '');
+
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.ico': 'image/x-icon',
+  '.woff': 'font/woff',
+  '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
+  '.apk': 'application/vnd.android.package-archive',
+  '.mp3': 'audio/mpeg',
+  '.wav': 'audio/wav',
+  '.ogg': 'audio/ogg',
+  '.mp4': 'video/mp4',
+  '.webm': 'video/webm',
+};
+
+let mainWindow = null;
+let tray = null;
+let localServer = null;
+let isQuitting = false;
+
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID);
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+  process.exit(0);
+}
+
+function getAssetPath(...segments) {
+  const appRoot = path.resolve(__dirname, '..');
+  return path.join(appRoot, ...segments);
+}
+
+function getWindowStateFile() {
+  return path.join(app.getPath('userData'), 'window-state.json');
+}
+
+let ipv6LocalServer = null;
+
+function getDefaultBoundsForLaptop() {
+  try {
+    const primary = screen.getPrimaryDisplay();
+    const wa = primary?.workArea || { x: 0, y: 0, width: 1280, height: 760 };
+    const width = Math.min(1200, Math.max(740, wa.width - 40));
+    const height = Math.min(740, Math.max(520, wa.height - 32));
+    return {
+      width,
+      height,
+      x: Math.round(wa.x + Math.max(0, (wa.width - width) / 2)),
+      y: Math.round(wa.y + Math.max(0, (wa.height - height) / 2)),
+      isMaximized: false,
+    };
+  } catch {
+    return { width: 1100, height: 680, isMaximized: false };
+  }
+}
+
+function loadWindowState() {
+  const defaults = getDefaultBoundsForLaptop();
+  try {
+    const raw = fs.readFileSync(getWindowStateFile(), 'utf8');
+    const parsed = JSON.parse(raw);
+    const primaryWa = screen.getPrimaryDisplay()?.workArea || {
+      x: 0,
+      y: 0,
+      width: 1280,
+      height: 760,
+    };
+    const requestedW = Number.isFinite(parsed.width) ? parsed.width : defaults.width;
+    const requestedH = Number.isFinite(parsed.height) ? parsed.height : defaults.height;
+    const width = Math.min(primaryWa.width, Math.max(720, requestedW));
+    const height = Math.min(primaryWa.height, Math.max(500, requestedH));
+
+    let x = Number.isFinite(parsed.x) ? parsed.x : defaults.x;
+    let y = Number.isFinite(parsed.y) ? parsed.y : defaults.y;
+
+    const displays = screen.getAllDisplays();
+    const isVisibleOnAnyDisplay = displays.some(d => {
+      const b = d.workArea;
+      return x >= b.x - 100 && x <= b.x + b.width - 120 && y >= b.y - 20 && y <= b.y + b.height - 80;
+    });
+    if (!isVisibleOnAnyDisplay) {
+      x = Math.round(primaryWa.x + Math.max(0, (primaryWa.width - width) / 2));
+      y = Math.round(primaryWa.y + Math.max(0, (primaryWa.height - height) / 2));
+    }
+
+    return {
+      width,
+      height,
+      x,
+      y,
+      isMaximized: Boolean(parsed.isMaximized),
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveWindowState(win) {
+  if (!win || win.isDestroyed()) return;
+  try {
+    const isMaximized = win.isMaximized();
+    const bounds = isMaximized ? win.getNormalBounds() : win.getBounds();
+    const state = {
+      width: bounds.width,
+      height: bounds.height,
+      x: bounds.x,
+      y: bounds.y,
+      isMaximized,
+    };
+    fs.writeFileSync(getWindowStateFile(), JSON.stringify(state), 'utf8');
+  } catch {
+    // ignore state save failure
+  }
+}
+
+function httpGetProbe(targetUrlStr, timeoutMs = 5000) {
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    try {
+      const targetUrl = new URL(targetUrlStr);
+      const client = targetUrl.protocol === 'https:' ? https : http;
+      const req = client.request(
+        targetUrl,
+        {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json, text/plain, */*',
+            'Cache-Control': 'no-cache',
+            'User-Agent': 'MenderDesktop/7.6.0',
+          },
+          timeout: timeoutMs,
+        },
+        res => {
+          const chunks = [];
+          res.on('data', c => chunks.push(c));
+          res.on('end', () => {
+            const raw = Buffer.concat(chunks).toString('utf8');
+            let json = null;
+            try {
+              json = raw ? JSON.parse(raw) : null;
+            } catch {
+              json = null;
+            }
+            resolve({
+              ok: (res.statusCode || 500) < 500,
+              statusCode: res.statusCode || 0,
+              latencyMs: Date.now() - startedAt,
+              json,
+            });
+          });
+        }
+      );
+      req.on('error', err => {
+        resolve({
+          ok: false,
+          statusCode: 0,
+          latencyMs: Date.now() - startedAt,
+          error: err?.code || err?.message || 'NETWORK_ERROR',
+        });
+      });
+      req.on('timeout', () => {
+        req.destroy(new Error('TIMEOUT'));
+      });
+      req.end();
+    } catch (err) {
+      resolve({
+        ok: false,
+        statusCode: 0,
+        latencyMs: Date.now() - startedAt,
+        error: err?.message || 'INVALID_URL',
+      });
+    }
+  });
+}
+
+async function probeRemoteNetwork(remoteOrigin = REMOTE_API_ORIGIN) {
+  const healthUrl = `${remoteOrigin}/api/health`;
+  const primary = await httpGetProbe(healthUrl, 5000);
+  if (primary.ok) {
+    return {
+      online: true,
+      serverReachable: true,
+      remoteOrigin,
+      latencyMs: primary.latencyMs,
+      statusCode: primary.statusCode,
+      customAuthConfigured: Boolean(primary.json?.customAuthConfigured),
+    };
+  }
+
+  // Fallback check against Firebase endpoint in case internet works even if Vercel is temporarily slow
+  const fbProbe = await httpGetProbe('https://firestore.googleapis.com/', 4000);
+  return {
+    online: Boolean(fbProbe.statusCode > 0),
+    serverReachable: false,
+    remoteOrigin,
+    latencyMs: primary.latencyMs,
+    statusCode: primary.statusCode,
+    error: primary.error || 'SERVER_UNREACHABLE',
+  };
+}
+
+function proxyRemoteApi(req, res, remoteOrigin) {
+  const cleanPath = (req.url || '/api/health').split('?')[0];
+  const sendOfflineFallback = reason => {
+    if (res.headersSent) return;
+    res.writeHead(503, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+    });
+    if (cleanPath === '/api/health') {
+      res.end(
+        JSON.stringify({
+          ok: false,
+          offline: true,
+          remoteOrigin,
+          runtime: 'electron-desktop',
+          error: reason || 'NETWORK_UNREACHABLE',
+        })
+      );
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        error: 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED',
+        offlineFallback: true,
+        networkError: true,
+        remoteOrigin,
+      })
+    );
+  };
+
+  try {
+    const targetUrl = new URL(req.url || '/api/health', remoteOrigin);
+    const client = targetUrl.protocol === 'https:' ? https : http;
+    const chunks = [];
+    req.on('data', c => chunks.push(c));
+    req.on('end', () => {
+      const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
+      const forwardHeaders = { ...req.headers };
+      delete forwardHeaders['content-length'];
+      delete forwardHeaders['Content-Length'];
+      delete forwardHeaders.origin;
+      delete forwardHeaders.referer;
+      forwardHeaders.host = targetUrl.host;
+      forwardHeaders.origin = targetUrl.origin;
+
+      const proxyReq = client.request(
+        targetUrl,
+        {
+          method: req.method || 'GET',
+          headers: forwardHeaders,
+          timeout: 8000,
+        },
+        proxyRes => {
+          const outHeaders = { ...proxyRes.headers };
+          delete outHeaders['transfer-encoding'];
+          res.writeHead(proxyRes.statusCode || 502, outHeaders);
+          proxyRes.pipe(res);
+        }
+      );
+      proxyReq.on('error', err => {
+        sendOfflineFallback(err?.code || err?.message);
+      });
+      proxyReq.on('timeout', () => {
+        proxyReq.destroy(new Error('TIMEOUT'));
+      });
+      if (body && !['GET', 'HEAD'].includes((req.method || 'GET').toUpperCase())) {
+        proxyReq.write(body);
+      }
+      proxyReq.end();
+    });
+  } catch (err) {
+    sendOfflineFallback(err?.message);
+  }
+}
+
+function startLocalDistServer(distDir) {
+  const remoteApiOrigin = REMOTE_API_ORIGIN;
+
+  const handleRequest = async (req, res) => {
+    const rawUrl = req.url || '/';
+    const cleanUrlPath = decodeURIComponent(rawUrl.split('?')[0] || '/');
+
+    if (cleanUrlPath === '/api/desktop-network') {
+      const status = await probeRemoteNetwork(remoteApiOrigin);
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
+      res.end(JSON.stringify(status));
+      return;
+    }
+
+    if (cleanUrlPath.startsWith('/api/')) {
+      if (remoteApiOrigin) {
+        proxyRemoteApi(req, res, remoteApiOrigin);
+        return;
+      }
+      if (cleanUrlPath === '/api/health') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(
+          JSON.stringify({
+            ok: true,
+            runtime: 'electron-desktop',
+            version: app.getVersion(),
+          })
+        );
+        return;
+      }
+      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(
+        JSON.stringify({
+          error: 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED',
+          offlineFallback: true,
+        })
+      );
+      return;
+    }
+
+    const safeRelPath = path.normalize(cleanUrlPath).replace(/^(\.\.[/\\])+/, '');
+    let filePath = path.join(distDir, safeRelPath === path.sep ? 'index.html' : safeRelPath);
+
+    if (!filePath.startsWith(distDir)) {
+      filePath = path.join(distDir, 'index.html');
+    }
+
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(distDir, 'index.html');
+    }
+
+    const ext = path.extname(filePath).toLowerCase();
+    const contentType = MIME_TYPES[ext] || 'application/octet-stream';
+
+    fs.readFile(filePath, (err, content) => {
+      if (err) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not found');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': contentType,
+        'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=31536000',
+      });
+      res.end(content);
+    });
+  };
+
+  const server = http.createServer(handleRequest);
+
+  return new Promise((resolve, reject) => {
+    let idx = 0;
+    const tryListen = () => {
+      const port = PREFERRED_PORTS[idx];
+      const onError = err => {
+        if (err && err.code === 'EADDRINUSE' && idx + 1 < PREFERRED_PORTS.length) {
+          idx += 1;
+          server.removeListener('error', onError);
+          tryListen();
+        } else {
+          reject(err);
+        }
+      };
+      server.once('error', onError);
+      server.listen(port, '127.0.0.1', () => {
+        server.removeListener('error', onError);
+        const addr = server.address();
+        const boundPort = typeof addr === 'object' && addr ? addr.port : 47831;
+        localServer = server;
+
+        // Also mirror on IPv6 loopback (::1) on Windows so http://localhost:<port> connects instantaneously on both stacks
+        try {
+          const v6 = http.createServer(handleRequest);
+          v6.on('error', () => {});
+          v6.listen(boundPort, '::1', () => {
+            ipv6LocalServer = v6;
+          });
+        } catch {
+          // ignore if IPv6 loopback is unavailable
+        }
+
+        resolve(`http://localhost:${boundPort}`);
+      });
+    };
+    tryListen();
+  });
+}
+
+function resolveAppIcon() {
+  const candidates = [
+    getAssetPath('build', 'icon.png'),
+    getAssetPath('public', 'pwa-512.png'),
+    getAssetPath('dist', 'pwa-512.png'),
+    getAssetPath('build', 'tray-icon.png'),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      const img = nativeImage.createFromPath(p);
+      if (!img.isEmpty()) return img;
+    }
+  }
+  return undefined;
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = resolveAppIcon();
+  if (!icon) return;
+
+  const trayImg = process.platform === 'win32' ? icon.resize({ width: 16, height: 16 }) : icon;
+  tray = new Tray(trayImg);
+  tray.setToolTip('Mender Desktop');
+
+  const restoreApp = () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  };
+
+  const contextMenu = Menu.buildFromTemplate([
+    {
+      label: 'Открыть Mender',
+      click: restoreApp,
+    },
+    {
+      label: 'Перезагрузить окно',
+      click: () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.reload();
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Выйти из Mender',
+      click: () => {
+        isQuitting = true;
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(contextMenu);
+  tray.on('click', restoreApp);
+  tray.on('double-click', restoreApp);
+}
+
+function configurePermissionsAndScreenCapture() {
+  const defaultSession = session.defaultSession;
+  if (!defaultSession) return;
+
+  // Strip Electron/app tokens from Chromium UA so Google OAuth & WebRTC treat Electron as standard Chrome
+  const cleanUa = defaultSession
+    .getUserAgent()
+    .replace(/\sElectron\/[^\s]+/gi, '')
+    .replace(/\smender-messenger\/[^\s]+/gi, '')
+    .replace(/\sMender\/[^\s]+/gi, '');
+  if (cleanUa) {
+    app.userAgentFallback = cleanUa;
+    defaultSession.setUserAgent(cleanUa);
+  }
+
+  defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+    const allowed = new Set([
+      'media',
+      'mediaKeySystem',
+      'notifications',
+      'fullscreen',
+      'clipboard-read',
+      'clipboard-sanitized-write',
+      'display-capture',
+      'pointerLock',
+    ]);
+    callback(allowed.has(permission));
+  });
+
+  if (typeof defaultSession.setDisplayMediaRequestHandler === 'function') {
+    defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+      try {
+        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+        if (sources.length > 0) {
+          callback({ video: sources[0], audio: 'loopback' });
+        } else {
+          callback({});
+        }
+      } catch {
+        callback({});
+      }
+    });
+  }
+}
+
+async function createMainWindow() {
+  const state = loadWindowState();
+  const appIcon = resolveAppIcon();
+
+  mainWindow = new BrowserWindow({
+    width: state.width,
+    height: state.height,
+    x: state.x,
+    y: state.y,
+    minWidth: 720,
+    minHeight: 500,
+    minimizable: true,
+    maximizable: true,
+    closable: true,
+    resizable: true,
+    title: 'Mender Desktop',
+    icon: appIcon,
+    frame: false,
+    autoHideMenuBar: true,
+    backgroundColor: '#F6F7F9',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: false,
+      webSecurity: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  if (state.isMaximized) {
+    mainWindow.maximize();
+  }
+
+  mainWindow.once('ready-to-show', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
+  });
+
+  mainWindow.on('maximize', () => {
+    mainWindow?.webContents.send('mender:window-maximized', true);
+    saveWindowState(mainWindow);
+  });
+
+  mainWindow.on('unmaximize', () => {
+    mainWindow?.webContents.send('mender:window-maximized', false);
+    saveWindowState(mainWindow);
+  });
+
+  mainWindow.on('resize', () => saveWindowState(mainWindow));
+  mainWindow.on('move', () => saveWindowState(mainWindow));
+
+  mainWindow.on('close', () => {
+    saveWindowState(mainWindow);
+    isQuitting = true;
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (
+      url.startsWith('https://accounts.google.com') ||
+      url.includes('firebaseapp.com/__/auth') ||
+      url.includes('web.app/__/auth') ||
+      url.startsWith('http://localhost:') ||
+      url.startsWith(REMOTE_API_ORIGIN)
+    ) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          parent: mainWindow || undefined,
+          width: 520,
+          height: 660,
+          center: true,
+          autoHideMenuBar: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+          },
+        },
+      };
+    }
+    if (/^https?:\/\//i.test(url)) {
+      shell.openExternal(url).catch(() => {});
+    }
+    return { action: 'deny' };
+  });
+
+  const devServerUrl = (process.env.VITE_DEV_SERVER_URL || '').trim();
+  if (devServerUrl) {
+    await mainWindow.loadURL(devServerUrl);
+  } else {
+    const distDir = getAssetPath('dist');
+    const serverUrl = await startLocalDistServer(distDir);
+    await mainWindow.loadURL(serverUrl);
+  }
+}
+
+app.on('second-instance', () => {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+});
+
+app.on('before-quit', () => {
+  isQuitting = true;
+  if (localServer) {
+    try {
+      localServer.close();
+    } catch {
+      // ignore
+    }
+    localServer = null;
+  }
+  if (ipv6LocalServer) {
+    try {
+      ipv6LocalServer.close();
+    } catch {
+      // ignore
+    }
+    ipv6LocalServer = null;
+  }
+});
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit();
+  }
+});
+
+app.on('activate', () => {
+  if (BrowserWindow.getAllWindows().length === 0) {
+    void createMainWindow();
+  } else if (mainWindow) {
+    mainWindow.show();
+    mainWindow.focus();
+  }
+});
+
+// IPC handlers for Mender Desktop UI
+ipcMain.handle('mender:get-app-info', () => ({
+  version: app.getVersion(),
+  name: app.getName(),
+  platform: process.platform,
+  arch: process.arch,
+  userDataPath: app.getPath('userData'),
+  isPackaged: app.isPackaged,
+  remoteOrigin: REMOTE_API_ORIGIN,
+}));
+
+ipcMain.handle('mender:check-network', async () => {
+  return probeRemoteNetwork(REMOTE_API_ORIGIN);
+});
+
+ipcMain.handle('mender:window-minimize', () => {
+  mainWindow?.minimize();
+});
+
+ipcMain.handle('mender:window-hide-to-tray', () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    saveWindowState(mainWindow);
+    mainWindow.hide();
+  }
+});
+
+ipcMain.handle('mender:window-toggle-maximize', () => {
+  if (!mainWindow) return false;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+    return false;
+  }
+  mainWindow.maximize();
+  return true;
+});
+
+ipcMain.handle('mender:window-close', () => {
+  isQuitting = true;
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.close();
+  }
+  app.quit();
+});
+
+ipcMain.handle('mender:app-quit', () => {
+  isQuitting = true;
+  app.quit();
+});
+
+ipcMain.handle('mender:window-is-maximized', () => {
+  return Boolean(mainWindow?.isMaximized());
+});
+
+ipcMain.handle('mender:show-notification', (_event, payload) => {
+  if (!Notification.isSupported()) return false;
+  try {
+    const note = new Notification({
+      title: String(payload?.title || 'Mender').slice(0, 100),
+      body: String(payload?.body || '').slice(0, 300),
+      icon: resolveAppIcon(),
+      silent: Boolean(payload?.silent),
+    });
+    note.on('click', () => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+      }
+    });
+    note.show();
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('mender:save-media-to-disk', async (_event, payload) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { saved: false };
+  const suggestedName = String(payload?.filename || 'mender-media').replace(/[<>:"/\\|?*]+/g, '_');
+  const bytes = payload?.bytes;
+  const dataUrl = payload?.dataUrl;
+
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: 'Сохранить файл на компьютер',
+    defaultPath: path.join(app.getPath('downloads'), suggestedName),
+  });
+  if (canceled || !filePath) return { saved: false };
+
+  try {
+    if (Array.isArray(bytes) || bytes instanceof Uint8Array) {
+      fs.writeFileSync(filePath, Buffer.from(bytes));
+      return { saved: true, filePath };
+    }
+    if (typeof dataUrl === 'string' && dataUrl.includes(',')) {
+      const base64Part = dataUrl.split(',')[1] || '';
+      fs.writeFileSync(filePath, Buffer.from(base64Part, 'base64'));
+      return { saved: true, filePath };
+    }
+    return { saved: false };
+  } catch (err) {
+    return { saved: false, error: err?.message || 'Write failed' };
+  }
+});
+
+ipcMain.handle('mender:open-external', (_event, url) => {
+  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+    return shell.openExternal(url).then(() => true).catch(() => false);
+  }
+  return false;
+});
+
+app.whenReady().then(async () => {
+  configurePermissionsAndScreenCapture();
+  createTray();
+  await createMainWindow();
+});
