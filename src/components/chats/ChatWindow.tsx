@@ -61,6 +61,12 @@ import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { resolvePlayableMediaUrl } from '../../utils/media';
 import { isElectronApp, saveBlobOnDesktopOrBrowser } from '../../utils/electron';
+import {
+  ensureSecurityWelcomeMessage,
+  sendSecurityEventNotification,
+  sendSystemLoginSecurityNotification,
+  clearSecurityMessagesLocal,
+} from '../../utils/securityNotifications';
 import { Message, Chat } from '../../types';
 
 const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '🎉'];
@@ -146,8 +152,21 @@ export const ChatWindow: React.FC = () => {
     discardOutboxMessage,
     customStickers,
     deleteCustomSticker,
+    setActiveTab,
   } = useChat();
-  const { profile, blockUser, unblockUser, isUserBlocked, submitReport } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    privateData,
+    isCloudSession,
+    isEmailVerificationPending,
+    userSessions,
+    lockSessionWithPin,
+    blockUser,
+    unblockUser,
+    isUserBlocked,
+    submitReport,
+  } = useAuth();
 
   const [inputText, setInputText] = useState('');
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
@@ -177,6 +196,8 @@ export const ChatWindow: React.FC = () => {
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [uploadingMedia, setUploadingMedia] = useState(false);
   const [securityResponses, setSecurityResponses] = useState<Record<string, 'confirmed' | 'reported'>>({});
+  const [copiedSecurityCodeId, setCopiedSecurityCodeId] = useState<string | null>(null);
+  const [securityBusyAction, setSecurityBusyAction] = useState<string | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
 
@@ -227,6 +248,67 @@ export const ChatWindow: React.FC = () => {
         !(profile?.uid && m.deletedForUserIds?.includes(profile.uid))
     );
   }, [messages, deletedForMeMessageIds, profile?.uid]);
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    if (!uid) {
+      setSecurityResponses({});
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`mender_sec_responses_${uid}`);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Record<string, 'confirmed' | 'reported'>;
+        if (parsed && typeof parsed === 'object') {
+          setSecurityResponses(parsed);
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [profile?.uid]);
+
+  const recordSecurityResponse = (messageId: string, decision: 'confirmed' | 'reported', deviceLabel?: string) => {
+    const uid = profile?.uid;
+    setSecurityResponses(prev => {
+      const next = { ...prev, [messageId]: decision };
+      if (uid) {
+        try {
+          localStorage.setItem(`mender_sec_responses_${uid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+      }
+      return next;
+    });
+    if (decision === 'reported' && uid) {
+      void sendSecurityEventNotification(uid, {
+        type: 'suspicious_reported',
+        reportedDevice: deviceLabel,
+      });
+    }
+  };
+
+  useEffect(() => {
+    const uid = profile?.uid;
+    const chatId = activeChat?.chatId || '';
+    if (!uid || !chatId.startsWith('chat_system_security_')) return;
+    void ensureSecurityWelcomeMessage(uid, {
+      hasPin: Boolean(privateData?.pinHash && privateData?.twoFactorEnabled !== false),
+      qr6CodeEnabled: Boolean(privateData?.qr6CodeEnabled),
+      isCloudSession,
+      emailVerified: Boolean(isCloudSession && !isEmailVerificationPending),
+      activeSessionsCount: userSessions.length,
+    });
+  }, [
+    activeChat?.chatId,
+    profile?.uid,
+    privateData?.pinHash,
+    privateData?.qr6CodeEnabled,
+    isCloudSession,
+    isEmailVerificationPending,
+    userSessions.length,
+  ]);
 
   const searchMatches = useMemo(() => {
     const q = chatSearchQuery.trim().toLowerCase();
@@ -1631,108 +1713,210 @@ export const ChatWindow: React.FC = () => {
                         msg.content.includes('🔐 Вход в аккаунт') ||
                         msg.content.includes('Данные авторизации') ? (
                           (() => {
-                            const deviceMatch = msg.content.match(/• Устройство: (.*)/);
+                            const deviceMatch = msg.content.match(/• Устройство(?: входа)?: (.*)/);
                             const ipMatch = msg.content.match(/• IP-адрес: (.*)/);
-                            const timeMatch = msg.content.match(/• Время входа: (.*)/);
-                            const codeMatch = msg.content.match(/• Код подтверждения.*: (.*)/);
+                            const timeMatch = msg.content.match(/• Время(?: входа| отметки| проверки)?: (.*)/);
+                            const codeMatch = msg.content.match(/• (?:Код подтверждения[^:]*|Одноразовый 6-код): (.*)/);
 
-                            const device = deviceMatch
-                              ? deviceMatch[1]
-                              : 'Устройство авторизации';
-                            const ip = ipMatch ? ipMatch[1] : '—';
-                            const time = timeMatch ? timeMatch[1] : formatTime(msg.createdAt);
+                            const device = deviceMatch ? deviceMatch[1].trim() : '';
+                            const ip = ipMatch ? ipMatch[1].trim() : '';
+                            const time = timeMatch ? timeMatch[1].trim() : formatTime(msg.createdAt);
                             const code = codeMatch ? codeMatch[1].trim() : '';
 
+                            const isInteractiveLoginVerification =
+                              msg.content.includes('Подтвердите, вы ли совершили этот вход') ||
+                              msg.content.includes('Подтвердите, вы ли подключили это устройство') ||
+                              msg.content.includes('🔐 Вход в аккаунт с нового устройства');
+                            const isSuspiciousAlert = msg.content.includes('подозрительный');
+                            const isQr6CodeCard =
+                              msg.content.includes('Одноразовый 6-код') ||
+                              msg.content.includes('восстановления пароля');
+
                             const responseStatus = securityResponses[msg.messageId];
+                            const cardSubtitle = isSuspiciousAlert
+                              ? 'Требуется проверка защиты'
+                              : isQr6CodeCard
+                              ? 'Одноразовый код безопасности'
+                              : isInteractiveLoginVerification
+                              ? 'Оповещение о входе'
+                              : 'Центр безопасности Mender';
 
                             return (
-                              <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5 text-[#19191A] select-none my-0.5 min-w-[240px]">
+                              <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5 text-[#19191A] select-none my-0.5 min-w-[245px]">
                                 <div className="flex items-center gap-2 border-b border-[#E1E3E6] pb-2">
-                                  <div className="w-7 h-7 rounded-lg bg-[#0077FF] flex items-center justify-center text-white shrink-0">
-                                    <ShieldCheck className="w-4 h-4" />
+                                  <div
+                                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-white shrink-0 ${
+                                      isSuspiciousAlert ? 'bg-[#E64646]' : 'bg-[#0077FF]'
+                                    }`}
+                                  >
+                                    {isSuspiciousAlert ? (
+                                      <ShieldAlert className="w-4 h-4" />
+                                    ) : (
+                                      <ShieldCheck className="w-4 h-4" />
+                                    )}
                                   </div>
                                   <div className="min-w-0">
                                     <div className="text-xs font-bold text-[#19191A] flex items-center gap-1">
                                       <span>Mender Безопасность</span>
                                       <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
                                     </div>
-                                    <div className="text-[11px] text-[#818C99]">
-                                      Оповещение о входе
-                                    </div>
+                                    <div className="text-[11px] text-[#818C99]">{cardSubtitle}</div>
                                   </div>
                                 </div>
 
-                                <div className="space-y-1.5 text-xs text-[#2C3138]">
-                                  <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
-                                    <span className="text-[#818C99] shrink-0">Устройство</span>
-                                    <span className="font-semibold text-[#19191A] truncate text-right">
-                                      {device}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
-                                    <span className="text-[#818C99] shrink-0">IP-адрес</span>
-                                    <span className="font-mono font-semibold text-[#0077FF] tabular-nums">
-                                      {ip}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
-                                    <span className="text-[#818C99] shrink-0">Время</span>
-                                    <span className="font-medium text-[#19191A] truncate text-right tabular-nums">
-                                      {time}
-                                    </span>
-                                  </div>
+                                {(device || ip || code) ? (
+                                  <div className="space-y-1.5 text-xs text-[#2C3138]">
+                                    {device && (
+                                      <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
+                                        <span className="text-[#818C99] shrink-0">Устройство</span>
+                                        <span className="font-semibold text-[#19191A] truncate text-right">
+                                          {device}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {ip && (
+                                      <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
+                                        <span className="text-[#818C99] shrink-0">IP-адрес</span>
+                                        <span className="font-mono font-semibold text-[#0077FF] tabular-nums">
+                                          {ip}
+                                        </span>
+                                      </div>
+                                    )}
+                                    {time && (
+                                      <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
+                                        <span className="text-[#818C99] shrink-0">Время</span>
+                                        <span className="font-medium text-[#19191A] truncate text-right tabular-nums">
+                                          {time}
+                                        </span>
+                                      </div>
+                                    )}
 
-                                  {code && (
-                                    <div className="p-2.5 rounded-xl bg-[#E5F1FF] border border-[#B8D9FF] flex items-center justify-between mt-1">
-                                      <span className="text-xs font-semibold text-[#0077FF]">
-                                        Код подтверждения
-                                      </span>
-                                      <span className="font-mono font-black text-base text-[#0077FF] tracking-widest bg-white px-2.5 py-0.5 rounded-lg border border-[#0077FF]/20 tabular-nums">
-                                        {code}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-
-                                {responseStatus === 'confirmed' ? (
-                                  <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-700 flex items-center justify-center gap-1.5">
-                                    <CheckCircle2 className="w-4 h-4" />
-                                    <span>Вход подтверждён</span>
-                                  </div>
-                                ) : responseStatus === 'reported' ? (
-                                  <div className="p-2 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 flex items-center justify-center gap-1.5">
-                                    <ShieldAlert className="w-4 h-4 shrink-0" />
-                                    <span>Вход отмечен как подозрительный. Рекомендуем сменить пароль.</span>
+                                    {code && (
+                                      <div className="p-2.5 rounded-xl bg-[#E5F1FF] border border-[#B8D9FF] flex items-center justify-between gap-2 mt-1">
+                                        <span className="text-xs font-semibold text-[#0077FF]">
+                                          Код подтверждения
+                                        </span>
+                                        <div className="flex items-center gap-1.5">
+                                          <span className="font-mono font-black text-base text-[#0077FF] tracking-widest bg-white px-2.5 py-0.5 rounded-lg border border-[#0077FF]/20 tabular-nums select-all">
+                                            {code}
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              navigator.clipboard?.writeText(code).catch(() => {});
+                                              setCopiedSecurityCodeId(msg.messageId);
+                                              setTimeout(() => setCopiedSecurityCodeId(null), 1800);
+                                            }}
+                                            className="px-2 py-1 rounded-lg bg-white border border-[#B8D9FF] text-[11px] font-semibold text-[#0077FF] hover:bg-[#F0F6FF] cursor-pointer"
+                                            title="Скопировать код"
+                                          >
+                                            {copiedSecurityCodeId === msg.messageId ? 'Скопировано' : 'Копия'}
+                                          </button>
+                                        </div>
+                                      </div>
+                                    )}
                                   </div>
                                 ) : (
-                                  <div className="grid grid-cols-2 gap-2 pt-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSecurityResponses(prev => ({
-                                          ...prev,
-                                          [msg.messageId]: 'confirmed',
-                                        }))
-                                      }
-                                      className="py-2 px-2.5 rounded-xl bg-[#4BB34B] hover:bg-[#3FA03F] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                                    >
-                                      <CheckCircle2 className="w-3.5 h-3.5" />
-                                      <span>Да, это я</span>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setSecurityResponses(prev => ({
-                                          ...prev,
-                                          [msg.messageId]: 'reported',
-                                        }))
-                                      }
-                                      className="py-2 px-2.5 rounded-xl bg-[#E64646] hover:bg-[#D33535] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
-                                    >
-                                      <ShieldAlert className="w-3.5 h-3.5" />
-                                      <span>Это не я</span>
-                                    </button>
+                                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[#19191A]">
+                                    {renderHighlightedText(msg.content)}
+                                  </p>
+                                )}
+
+                                {isSuspiciousAlert && (
+                                  <div className="space-y-2">
+                                    <p className="text-xs leading-relaxed whitespace-pre-wrap text-[#2C3138]">
+                                      {msg.content}
+                                    </p>
+                                    <div className="flex flex-wrap gap-1.5">
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setActiveTab('settings');
+                                          window.dispatchEvent(
+                                            new CustomEvent('mender:profile-section', {
+                                              detail: 'password_2fa',
+                                            })
+                                          );
+                                        }}
+                                        className="px-2.5 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer"
+                                      >
+                                        Сменить пароль / PIN
+                                      </button>
+                                      {privateData?.pinHash && (
+                                        <button
+                                          type="button"
+                                          onClick={lockSessionWithPin}
+                                          className="px-2.5 py-1.5 rounded-xl bg-[#E64646] hover:bg-[#D33535] text-white text-[11px] font-semibold cursor-pointer"
+                                        >
+                                          Заблокировать экран
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
+                                )}
+
+                                {isInteractiveLoginVerification && (
+                                  responseStatus === 'confirmed' ? (
+                                    <div className="p-2 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-700 flex items-center justify-center gap-1.5">
+                                      <CheckCircle2 className="w-4 h-4" />
+                                      <span>Вход подтверждён</span>
+                                    </div>
+                                  ) : responseStatus === 'reported' ? (
+                                    <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700 space-y-2">
+                                      <div className="flex items-center gap-1.5">
+                                        <ShieldAlert className="w-4 h-4 shrink-0" />
+                                        <span>Вход отмечен как подозрительный. Рекомендуем сменить пароль и PIN.</span>
+                                      </div>
+                                      <div className="flex flex-wrap gap-1.5">
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setActiveTab('settings');
+                                            window.dispatchEvent(
+                                              new CustomEvent('mender:profile-section', {
+                                                detail: 'password_2fa',
+                                              })
+                                            );
+                                          }}
+                                          className="px-2.5 py-1 rounded-lg bg-[#E64646] text-white text-[11px] font-semibold cursor-pointer"
+                                        >
+                                          Открыть настройки защиты
+                                        </button>
+                                        {privateData?.pinHash && (
+                                          <button
+                                            type="button"
+                                            onClick={lockSessionWithPin}
+                                            className="px-2.5 py-1 rounded-lg bg-white border border-red-200 text-red-700 text-[11px] font-semibold cursor-pointer"
+                                          >
+                                            Заблокировать PIN-ом
+                                          </button>
+                                        )}
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <div className="grid grid-cols-2 gap-2 pt-0.5">
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          recordSecurityResponse(msg.messageId, 'confirmed', device)
+                                        }
+                                        className="py-2 px-2.5 rounded-xl bg-[#4BB34B] hover:bg-[#3FA03F] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                                      >
+                                        <CheckCircle2 className="w-3.5 h-3.5" />
+                                        <span>Да, это я</span>
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          recordSecurityResponse(msg.messageId, 'reported', device)
+                                        }
+                                        className="py-2 px-2.5 rounded-xl bg-[#E64646] hover:bg-[#D33535] text-white text-xs font-semibold flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                                      >
+                                        <ShieldAlert className="w-3.5 h-3.5" />
+                                        <span>Это не я</span>
+                                      </button>
+                                    </div>
+                                  )
                                 )}
                               </div>
                             );
@@ -2159,6 +2343,107 @@ export const ChatWindow: React.FC = () => {
                 <span>Отправить</span>
               </button>
             </div>
+          </div>
+        ) : isSystemChat ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={securityBusyAction === 'audit'}
+                onClick={async () => {
+                  if (!profile?.uid) return;
+                  setSecurityBusyAction('audit');
+                  try {
+                    await sendSecurityEventNotification(profile.uid, {
+                      type: 'audit',
+                      summary: {
+                        hasPin: Boolean(
+                          privateData?.pinHash && privateData?.twoFactorEnabled !== false
+                        ),
+                        qr6CodeEnabled: Boolean(privateData?.qr6CodeEnabled),
+                        isCloudSession,
+                        emailVerified: Boolean(isCloudSession && !isEmailVerificationPending),
+                        activeSessionsCount: userSessions.length,
+                      },
+                    });
+                  } finally {
+                    setSecurityBusyAction(null);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>Проверить защиту</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('settings');
+                  window.dispatchEvent(
+                    new CustomEvent('mender:profile-section', { detail: 'password_2fa' })
+                  );
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#18191C] text-xs font-semibold cursor-pointer"
+              >
+                Тумблеры защиты и 6-код
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('settings');
+                  window.dispatchEvent(
+                    new CustomEvent('mender:profile-section', { detail: 'sessions' })
+                  );
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#18191C] text-xs font-semibold cursor-pointer"
+              >
+                Устройства ({Math.max(1, userSessions.length)})
+              </button>
+              <button
+                type="button"
+                disabled={securityBusyAction === 'test'}
+                onClick={async () => {
+                  if (!profile?.uid) return;
+                  setSecurityBusyAction('test');
+                  try {
+                    await sendSystemLoginSecurityNotification(profile.uid);
+                  } finally {
+                    setSecurityBusyAction(null);
+                  }
+                }}
+                className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#18191C] text-xs font-semibold cursor-pointer disabled:opacity-60"
+              >
+                Тест уведомления
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!profile?.uid) return;
+                  void clearSecurityMessagesLocal(profile.uid);
+                }}
+                className="px-2.5 py-1.5 rounded-xl text-[#717B8C] hover:text-[#E64646] hover:bg-[#FEF2F2] text-xs font-medium cursor-pointer"
+              >
+                Очистить
+              </button>
+            </div>
+            <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1.5">
+              <input
+                ref={textInputRef}
+                type="text"
+                value={inputText}
+                onChange={e => setInputText(e.target.value)}
+                placeholder="Команда («статус», «код <ваш 6-код>») — просто слово «код» защищено от взлома…"
+                className="flex-1 min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 px-4 text-[#18191C] placeholder-[#828C9D] text-[14px] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
+              />
+              <button
+                type="submit"
+                disabled={!inputText.trim()}
+                className="w-10 h-10 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-35 text-white transition-all active:scale-95 cursor-pointer shrink-0 flex items-center justify-center"
+                title="Отправить команду"
+              >
+                <Send className="w-4 h-4" />
+              </button>
+            </form>
           </div>
         ) : (
           <>

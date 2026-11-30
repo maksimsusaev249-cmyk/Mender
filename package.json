@@ -34,9 +34,23 @@
       "dist/**/*",
       "electron/**/*",
       "build/**/*.png",
+      "build/**/*.ico",
       "firebase-applet-config.json",
       "package.json",
       "!node_modules/**"
+    ],
+    "asarUnpack": [
+      "build/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "build",
+        "to": "build",
+        "filter": [
+          "*.ico",
+          "*.png"
+        ]
+      }
     ],
     "win": {
       "target": [
@@ -54,9 +68,12 @@
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "createDesktopShortcut": "always",
       "createStartMenuShortcut": true,
+      "menuCategory": false,
       "shortcutName": "Mender",
+      "uninstallDisplayName": "Mender Desktop",
       "installerIcon": "build/icon.ico",
       "uninstallerIcon": "build/icon.ico",
       "installerHeaderIcon": "build/icon.ico",

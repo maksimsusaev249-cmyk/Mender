@@ -342,8 +342,14 @@ export const AuthScreen: React.FC = () => {
     };
   }, [cancelQrLoginSession]);
 
-  // Case 1: User is signed in and has a profile, but session is locked by Cloud PIN (PBKDF2 + Brute-Force Lockout)
-  if (firebaseUser && !needsOnboarding && privateData?.pinHash && !isPinVerified) {
+  // Case 1: User is signed in and has a profile, but session is locked by Cloud 6-code / PIN (PBKDF2 + Brute-Force Lockout)
+  if (
+    firebaseUser &&
+    !needsOnboarding &&
+    privateData?.pinHash &&
+    privateData?.twoFactorEnabled !== false &&
+    !isPinVerified
+  ) {
     const isLockedOut = pinLockoutSecondsLeft > 0;
     const attemptsLeft = Math.max(0, maxPinAttempts - failedPinAttempts);
 
@@ -356,7 +362,7 @@ export const AuthScreen: React.FC = () => {
         const ok = await verifySessionPin(pinAttempt);
         if (!ok) {
           setPinAttempt('');
-          setLocalError('Неверный PIN-код! Попробуйте ещё раз.');
+          setLocalError('Неверный защитный код! Попробуйте ещё раз.');
         }
       } finally {
         setIsLoading(false);
@@ -380,7 +386,7 @@ export const AuthScreen: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
               <ShieldCheck className="w-4 h-4 text-[#4BB34B]" />
-              <span>Двухфакторная защита (PIN-код)</span>
+              <span>Защита входа (6-код / 2FA PIN)</span>
             </div>
             <span className="text-[11px] font-medium px-2.5 py-0.5 rounded-full bg-[#E5F1FF] text-[#0077FF]">
               2FA
@@ -399,7 +405,7 @@ export const AuthScreen: React.FC = () => {
               </h2>
               <p className="text-xs text-[#0077FF] font-medium truncate">@{profile?.username}</p>
               <p className="text-[11px] text-[#626D7A] mt-0.5">
-                Введите ваш защитный PIN-код для входа в аккаунт
+                Введите ваш защитный 6-код (PIN-код) для входа в аккаунт
               </p>
             </div>
           </div>

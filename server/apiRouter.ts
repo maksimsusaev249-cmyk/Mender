@@ -317,6 +317,93 @@ function generate6DigitQrCode(): string {
   return String(100000 + (buf[0] % 900000));
 }
 
+async function ensureAndSendSecurityBotMessage(
+  db: FirestoreRestClient,
+  uid: string,
+  content: string,
+  lastPreviewText: string,
+  msgPrefix = 'msg_sec'
+): Promise<void> {
+  if (!uid) return;
+  try {
+    const secChatId = `chat_system_security_${uid}`;
+    const preview = lastPreviewText.slice(0, 500);
+    const chatDoc = await db.getDoc(`chats/${secChatId}`);
+    if (!chatDoc) {
+      await db.setDoc(`chats/${secChatId}`, {
+        chatId: secChatId,
+        type: 'direct',
+        visibility: 'private',
+        name: 'Mender Безопасность',
+        description: 'Системные уведомления о безопасности, новых входах и защите аккаунта',
+        avatarUrl: '/icon.svg',
+        ownerId: uid,
+        peerUserId: 'mender_security_bot',
+        membersCount: 2,
+        lastMessageText: preview,
+        lastMessageType: 'text',
+        lastMessageSenderId: 'mender_security_bot',
+        createdAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      });
+      await db.setDoc(`chats/${secChatId}/members/${uid}`, {
+        chatId: secChatId,
+        userId: uid,
+        role: 'owner',
+        displayName: 'Вы',
+        avatarUrl: '',
+        joinedAt: SERVER_TIMESTAMP_SENTINEL,
+      });
+    } else {
+      await db.setDoc(
+        `chats/${secChatId}`,
+        {
+          lastMessageText: preview,
+          lastMessageType: 'text',
+          lastMessageSenderId: 'mender_security_bot',
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'updatedAt']
+      );
+    }
+
+    await db.setDoc(
+      `users/${uid}/memberships/${secChatId}`,
+      {
+        userId: uid,
+        chatId: secChatId,
+        role: 'owner',
+        isPinned: true,
+        isMuted: false,
+        joinedAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      },
+      ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
+    );
+
+    const msgId = `${msgPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    await db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
+      messageId: msgId,
+      chatId: secChatId,
+      senderId: 'mender_security_bot',
+      senderName: 'Mender Безопасность',
+      senderAvatar: '/icon.svg',
+      recipientId: uid,
+      chatVisibility: 'private',
+      type: 'text',
+      content,
+      mediaUrl: '',
+      duration: 0,
+      status: 'delivered',
+      likesCount: 0,
+      createdAt: SERVER_TIMESTAMP_SENTINEL,
+      updatedAt: SERVER_TIMESTAMP_SENTINEL,
+    });
+  } catch {
+    // non-fatal
+  }
+}
+
 async function issueApprovedQrSessionResponse(params: {
   ctx: QrBackendContext;
   sessionId: string;
@@ -1013,33 +1100,14 @@ export async function handleApiRequest(
           ? `@${uname[0]}${'*'.repeat(Math.max(2, uname.length - 2))}${uname[uname.length - 1]}`
           : `@${uname}`;
 
-      // Best-effort notification to the user's Mender Security chat
-      try {
-        const secChatId = `chat_system_security_${uid}`;
-        const chatDoc = await db.getDoc(`chats/${secChatId}`);
-        if (chatDoc) {
-          const msgId = `msg_sec_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          await db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
-            messageId: msgId,
-            chatId: secChatId,
-            senderId: 'mender_security_bot',
-            senderName: 'Mender Безопасность',
-            senderAvatar: '/icon.svg',
-            recipientId: uid,
-            chatVisibility: 'private',
-            type: 'text',
-            content: `🔐 Запрос восстановления пароля\n• Код подтверждения (3 мин): ${otpCode}`,
-            mediaUrl: '',
-            duration: 0,
-            status: 'delivered',
-            likesCount: 0,
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          });
-        }
-      } catch {
-        // non-fatal
-      }
+      // Best-effort notification to the user's Mender Security chat (auto-creates chat if missing)
+      await ensureAndSendSecurityBotMessage(
+        db,
+        uid,
+        `🔐 Запрос восстановления пароля\n• Код подтверждения (3 мин): ${otpCode}`,
+        `🔐 Код восстановления пароля: ${otpCode}`,
+        'msg_sec'
+      );
 
       return jsonResponse({
         uid,
@@ -1724,32 +1792,13 @@ export async function handleApiRequest(
             meta.updateTime ? { updateTime: meta.updateTime } : undefined
           );
 
-          try {
-            const secChatId = `chat_system_security_${verifiedMobile.uid}`;
-            const chatDoc = await ctx.db.getDoc(`chats/${secChatId}`);
-            if (chatDoc) {
-              const msgId = `msg_qr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-              await ctx.db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
-                messageId: msgId,
-                chatId: secChatId,
-                senderId: 'mender_security_bot',
-                senderName: 'Mender Безопасность',
-                senderAvatar: '/icon.svg',
-                recipientId: verifiedMobile.uid,
-                chatVisibility: 'private',
-                type: 'text',
-                content: `🔐 Запрошен вход по QR-коду с подтверждением 6-кодом\n• Устройство: ${deviceName}\n• Одноразовый 6-код: ${verificationCode}`,
-                mediaUrl: '',
-                duration: 0,
-                status: 'delivered',
-                likesCount: 0,
-                createdAt: SERVER_TIMESTAMP_SENTINEL,
-                updatedAt: SERVER_TIMESTAMP_SENTINEL,
-              });
-            }
-          } catch {
-            // non-fatal
-          }
+          await ensureAndSendSecurityBotMessage(
+            ctx.db,
+            verifiedMobile.uid,
+            `🔐 Запрошен вход по QR-коду с подтверждением 6-кодом\n• Устройство: ${deviceName}\n• Одноразовый 6-код: ${verificationCode}`,
+            `🔑 Одноразовый 6-код для ${deviceName}: ${verificationCode}`,
+            'msg_qr'
+          );
 
           return jsonResponse({
             ok: true,
@@ -1776,33 +1825,14 @@ export async function handleApiRequest(
           meta.updateTime ? { updateTime: meta.updateTime } : undefined
         );
 
-        // Best-effort notification to user's Mender Security chat
-        try {
-          const secChatId = `chat_system_security_${verifiedMobile.uid}`;
-          const chatDoc = await ctx.db.getDoc(`chats/${secChatId}`);
-          if (chatDoc) {
-            const msgId = `msg_qr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-            await ctx.db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
-              messageId: msgId,
-              chatId: secChatId,
-              senderId: 'mender_security_bot',
-              senderName: 'Mender Безопасность',
-              senderAvatar: '/icon.svg',
-              recipientId: verifiedMobile.uid,
-              chatVisibility: 'private',
-              type: 'text',
-              content: `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${deviceName}`,
-              mediaUrl: '',
-              duration: 0,
-              status: 'delivered',
-              likesCount: 0,
-              createdAt: SERVER_TIMESTAMP_SENTINEL,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            });
-          }
-        } catch {
-          // non-fatal
-        }
+        // Best-effort notification to user's Mender Security chat (auto-creates chat if missing)
+        await ensureAndSendSecurityBotMessage(
+          ctx.db,
+          verifiedMobile.uid,
+          `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${deviceName}`,
+          `📱 Привязано устройство: ${deviceName}`,
+          'msg_qr'
+        );
 
         return jsonResponse({
           ok: true,

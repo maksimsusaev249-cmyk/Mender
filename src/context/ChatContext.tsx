@@ -43,7 +43,7 @@ import {
   CustomSticker,
   ProfileFolder,
 } from '../types';
-import { sanitizeId, deriveUidFromEmail } from '../utils/crypto';
+import { sanitizeId, deriveUidFromEmail, verifyPinHash } from '../utils/crypto';
 import {
   uploadMediaFile,
   uploadWallpaperWithProgress,
@@ -64,6 +64,13 @@ import {
   sanitizeForSnapshot,
 } from '../utils/offlineSync';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
+import {
+  getSecurityPreview,
+  appendLocalSecurityMessage,
+  sendSecurityBotMessage,
+  sendSecurityEventNotification,
+  generateSecurity6Code,
+} from '../utils/securityNotifications';
 
 const FALLBACK_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -344,7 +351,7 @@ interface ChatContextType {
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isAuthReady, isCloudSession } = useAuth();
+  const { firebaseUser, profile, privateData, isAuthReady, isCloudSession, isEmailVerificationPending } = useAuth();
   const hasCloudAuth = Boolean(
     isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
   );
@@ -450,6 +457,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pendingOutbox, setPendingOutbox] = useState<OfflineOutboxMessage[]>([]);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [secChatPreview, setSecChatPreview] = useState<{
+    text: string;
+    updatedAtSec: number;
+  } | null>(null);
 
   const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
   const localStreamRef = useRef<MediaStream | null>(null);
@@ -1171,6 +1182,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const secChatId = `chat_system_security_${firebaseUser.uid}`;
       const secPref = chatPrefs[secChatId];
       const secHidden = Boolean(secPref?.isHidden);
+      const localSecPreview = secChatPreview || (() => {
+        const stored = getSecurityPreview(firebaseUser.uid);
+        return stored ? { text: stored.lastMessageText, updatedAtSec: stored.updatedAtSec } : null;
+      })();
+
       if (!merged.has(secChatId) && !secHidden) {
         merged.set(secChatId, {
           chatId: secChatId,
@@ -1182,14 +1198,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ownerId: firebaseUser.uid,
           peerUserId: 'mender_security_bot',
           membersCount: 2,
-          lastMessageText: 'Системные уведомления о входе и защите аккаунта',
+          lastMessageText:
+            localSecPreview?.text || 'Системные уведомления о входе и защите аккаунта',
           lastMessageType: 'text',
           lastMessageSenderId: 'mender_security_bot',
+          updatedAt: localSecPreview?.updatedAtSec
+            ? { seconds: localSecPreview.updatedAtSec }
+            : undefined,
           myRole: 'owner',
           isPinned: secPref?.isPinned ?? true,
           isMuted: secPref?.isMuted ?? false,
           isArchived: secPref?.isArchived ?? false,
         });
+      } else if (merged.has(secChatId) && localSecPreview) {
+        const existingSec = merged.get(secChatId)!;
+        const existingSecMs = existingSec.updatedAt
+          ? extractTimestampMs(existingSec.updatedAt, secChatId)
+          : 0;
+        if (localSecPreview.updatedAtSec * 1000 >= existingSecMs) {
+          merged.set(secChatId, {
+            ...existingSec,
+            lastMessageText: localSecPreview.text,
+            updatedAt: { seconds: localSecPreview.updatedAtSec },
+          });
+        }
       }
     }
 
@@ -1230,7 +1262,63 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     profile?.displayName,
     usersDirectory,
     pendingOutbox,
+    secChatPreview,
   ]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      setSecChatPreview(null);
+      return;
+    }
+    const stored = getSecurityPreview(uid);
+    if (stored) {
+      setSecChatPreview({ text: stored.lastMessageText, updatedAtSec: stored.updatedAtSec });
+    }
+
+    const onSecMessage = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || detail.uid !== uid) return;
+      if (detail.previewText) {
+        setSecChatPreview({
+          text: String(detail.previewText),
+          updatedAtSec: Number(detail.updatedAtSec || Math.floor(Date.now() / 1000)),
+        });
+      }
+      if (detail.message && activeChatId === detail.chatId) {
+        const incomingMsg = detail.message as Message;
+        setRawMessages(prev => {
+          if (prev.some(m => m.messageId === incomingMsg.messageId)) return prev;
+          return [...prev, incomingMsg].sort(
+            (a, b) =>
+              extractTimestampMs(a.createdAt, a.messageId) -
+              extractTimestampMs(b.createdAt, b.messageId)
+          );
+        });
+      }
+    };
+
+    const onSecCleared = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || detail.uid !== uid) return;
+      if (detail.previewText) {
+        setSecChatPreview({
+          text: String(detail.previewText),
+          updatedAtSec: Number(detail.updatedAtSec || Math.floor(Date.now() / 1000)),
+        });
+      }
+      if (activeChatId === detail.chatId) {
+        setRawMessages([]);
+      }
+    };
+
+    window.addEventListener('mender:security-message', onSecMessage);
+    window.addEventListener('mender:security-cleared', onSecCleared);
+    return () => {
+      window.removeEventListener('mender:security-message', onSecMessage);
+      window.removeEventListener('mender:security-cleared', onSecCleared);
+    };
+  }, [firebaseUser?.uid, activeChatId]);
 
   const messages: Message[] = React.useMemo(() => {
     if (!activeChatId) return rawMessages;
@@ -1517,15 +1605,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const chatId = activeChat.chatId;
     const uid = firebaseUser.uid;
+    const isSystemSecChat = chatId.startsWith('chat_system_security_');
     let isCurrentEffect = true;
+    let localCachedSecMsgs: Message[] = [];
 
     loadOfflineSnapshot<Message[]>(`chat_messages_${uid}_${chatId}`).then(cachedMsgs => {
       if (isCurrentEffect) {
-        setRawMessages(cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : []);
+        localCachedSecMsgs = cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : [];
+        setRawMessages(localCachedSecMsgs);
       }
     });
 
-    if (!hasCloudAuth || chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) {
+    if (!hasCloudAuth || chatId.startsWith('local_')) {
       setActiveChatMembers([
         {
           chatId,
@@ -1563,22 +1654,35 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const membersQuery = query(
-      collection(db, 'chats', chatId, 'members'),
-      where('chatId', '==', chatId),
-      where('role', 'in', ['owner', 'admin', 'moderator', 'member'])
-    );
-    const unsubMembers = subscribeWithRecovery(
-      onErr =>
-        onSnapshot(
-          membersQuery,
-          snap => {
-            setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
-          },
-          onErr
-        ),
-      err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`)
-    );
+    let unsubMembers: (() => void) | null = null;
+    if (isSystemSecChat) {
+      setActiveChatMembers([
+        {
+          chatId,
+          userId: uid,
+          role: 'owner',
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+        },
+      ]);
+    } else {
+      const membersQuery = query(
+        collection(db, 'chats', chatId, 'members'),
+        where('chatId', '==', chatId),
+        where('role', 'in', ['owner', 'admin', 'moderator', 'member'])
+      );
+      unsubMembers = subscribeWithRecovery(
+        onErr =>
+          onSnapshot(
+            membersQuery,
+            snap => {
+              setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
+            },
+            onErr
+          ),
+        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`)
+      );
+    }
 
     let unsubMessages1: (() => void) | null = null;
     let unsubMessages2: (() => void) | null = null;
@@ -1609,6 +1713,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const mergePrivateMsgs = () => {
         const map = new Map<string, Message>();
+        if (isSystemSecChat) {
+          localCachedSecMsgs.forEach(m => map.set(m.messageId, m));
+        }
         [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
         const sorted = Array.from(map.values()).sort(
           (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
@@ -1627,18 +1734,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         where('recipientId', '==', uid)
       );
 
-      unsubMessages1 = subscribeWithRecovery(
-        onErr =>
-          onSnapshot(
-            sentQuery,
-            snap => {
-              sentMsgs = snap.docs.map(d => d.data() as Message);
-              mergePrivateMsgs();
-            },
-            onErr
-          ),
-        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`)
-      );
+      if (!isSystemSecChat) {
+        unsubMessages1 = subscribeWithRecovery(
+          onErr =>
+            onSnapshot(
+              sentQuery,
+              snap => {
+                sentMsgs = snap.docs.map(d => d.data() as Message);
+                mergePrivateMsgs();
+              },
+              onErr
+            ),
+          err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (sent)`)
+        );
+      }
 
       unsubMessages2 = subscribeWithRecovery(
         onErr =>
@@ -1650,13 +1759,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             },
             onErr
           ),
-        err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`)
+        err => {
+          if (!isSystemSecChat) {
+            handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages (received)`);
+          }
+        }
       );
     }
 
     return () => {
       isCurrentEffect = false;
-      unsubMembers();
+      if (unsubMembers) unsubMembers();
       if (unsubMessages1) unsubMessages1();
       if (unsubMessages2) unsubMessages2();
     };
@@ -2850,6 +2963,106 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
     const cleanContent = (params.content || 'Медиасообщение').trim().slice(0, 4000);
     const createdAtMs = Date.now();
+
+    // Interactive command handling inside Mender Безопасность
+    if (chatId.startsWith('chat_system_security_')) {
+      const userCommandMsg: Message = {
+        messageId,
+        chatId,
+        senderId: myUid,
+        senderName: profile.displayName.slice(0, 80),
+        senderAvatar: profile.avatarUrl.slice(0, 2000),
+        recipientId: 'mender_security_bot',
+        chatVisibility: 'private',
+        type: 'text',
+        content: cleanContent,
+        mediaUrl: '',
+        duration: 0,
+        status: 'sent',
+        likesCount: 0,
+        createdAt: { seconds: Math.floor(createdAtMs / 1000) },
+        updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+      };
+      await appendLocalSecurityMessage(myUid, userCommandMsg, cleanContent);
+
+      const cmd = cleanContent.toLowerCase().trim();
+      const digitsOnly = cleanContent.replace(/\D/g, '');
+      const hasPinConfigured = Boolean(privateData?.pinHash && privateData?.pinSalt);
+      const is2FaEnabled = Boolean(hasPinConfigured && privateData?.twoFactorEnabled !== false);
+
+      if (
+        hasPinConfigured &&
+        digitsOnly.length >= 4 &&
+        digitsOnly.length <= 8 &&
+        (cmd === digitsOnly || cmd.startsWith('код ') || cmd.startsWith('code ') || cmd.startsWith('пин '))
+      ) {
+        const pinValid = await verifyPinHash(
+          digitsOnly,
+          String(privateData?.pinSalt || ''),
+          String(privateData?.pinHash || '')
+        );
+        if (pinValid) {
+          const otp = generateSecurity6Code();
+          await sendSecurityBotMessage({
+            uid: myUid,
+            messageIdPrefix: 'msg_qr',
+            lastPreviewText: `🔑 Подтверждённый резервный 6-код: ${otp}`,
+            content:
+              `🔐 Личность подтверждена защитным кодом!\n\n` +
+              `• Одноразовый резервный 6-код: ${otp}\n` +
+              `• Срок действия: 3 минуты\n` +
+              `• Статус запроса кода при входе: ${is2FaEnabled ? 'Включён' : 'Выключен'}\n\n` +
+              `Никому не передавайте этот код.`,
+          });
+        } else {
+          await sendSecurityBotMessage({
+            uid: myUid,
+            messageIdPrefix: 'msg_alert',
+            lastPreviewText: '🚨 Неверный защитный 6-код!',
+            content:
+              `🚨 Введён неверный защитный код (2FA PIN)!\n\n` +
+              `Доступ к генерации резервного кода отклонён. Проверьте ваш 6-значный код в разделе Настройки → Пароль и 2FA.`,
+          });
+        }
+      } else if (cmd === 'код' || cmd === 'code' || cmd.includes('6-код') || cmd.includes('пин')) {
+        await sendSecurityBotMessage({
+          uid: myUid,
+          messageIdPrefix: 'msg_sec',
+          lastPreviewText: '🔒 Защита от взлома: простое слово «код» отключено',
+          content:
+            `🔒 Защита от взлома активирована: по простому слову «код» секретный код не выдаётся!\n\n` +
+            `• Запрос 6-кода при входе: ${is2FaEnabled ? '✅ ВКЛЮЧЁН (запрашивается при каждом входе)' : hasPinConfigured ? '⚠️ ВЫКЛЮЧЕН тумблером в настройках' : '⚠️ НЕ НАСТРОЕН'}\n` +
+            `• Запрос 6-кода при входе по QR: ${privateData?.qr6CodeEnabled ? '✅ ВКЛЮЧЁН' : 'ℹ️ ВЫКЛЮЧЕН'}\n\n` +
+            `${
+              hasPinConfigured
+                ? 'Чтобы получить резервный одноразовый код здесь, введите ваш личный защитный 6-код (например: «код 123456»). Управление тумблерами защиты находится в Настройки → Пароль и 2FA.'
+                : 'Откройте Настройки → Пароль и 2FA, установите ваш 6-значный защитный код и включите тумблер «Запрашивать 6-код при входе».'
+            }`,
+        });
+      } else if (cmd.includes('статус') || cmd.includes('провер') || cmd.includes('защит') || cmd.includes('audit')) {
+        await sendSecurityEventNotification(myUid, {
+          type: 'audit',
+          summary: {
+            hasPin: is2FaEnabled,
+            qr6CodeEnabled: Boolean(privateData?.qr6CodeEnabled),
+            isCloudSession: hasCloudAuth,
+            emailVerified: Boolean(hasCloudAuth && !isEmailVerificationPending),
+          },
+        });
+      } else {
+        await sendSecurityBotMessage({
+          uid: myUid,
+          messageIdPrefix: 'msg_sec_help',
+          lastPreviewText: '🛡️ Центр управления Mender Безопасность',
+          content:
+            `🛡️ Центр управления Mender Безопасность:\n\n` +
+            `• «статус» — полная проверка защиты аккаунта и тумблеров\n` +
+            `• «код <ваш 6-код>» — выпуск резервного кода только после проверки вашего секретного кода\n` +
+            `• Нажмите кнопку «Тумблеры защиты и 6-код» ниже, чтобы включить запрос 6-кода при входе и при QR-привязке.`,
+        });
+      }
+      return;
+    }
     const attachedName =
       params.mediaName ||
       (params.mediaBlobOrFile instanceof File

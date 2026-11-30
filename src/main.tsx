@@ -1,7 +1,11 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import './index.css';
-import {isElectronApp} from './utils/electron';
+import {isElectronApp, initDesktopStoragePersistence} from './utils/electron';
+
+if (isElectronApp()) {
+  initDesktopStoragePersistence();
+}
 
 if ('serviceWorker' in navigator && !isElectronApp()) {
   window.addEventListener('load', () => {

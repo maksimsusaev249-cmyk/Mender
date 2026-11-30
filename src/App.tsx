@@ -52,7 +52,7 @@ import {
   APP_VERSION_HISTORY,
 } from './version';
 import { usePWAInstall } from './utils/usePWAInstall';
-import { startImmediateWindowsInstall, WindowsInstallProgress } from './utils/electron';
+import { isElectronApp, startImmediateWindowsInstall, WindowsInstallProgress } from './utils/electron';
 
 const MainMessenger: React.FC = () => {
   const {
@@ -119,6 +119,7 @@ const MainMessenger: React.FC = () => {
   useEffect(() => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
+    const handleOpenSearch = () => setShowSearchModal(true);
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -127,10 +128,12 @@ const MainMessenger: React.FC = () => {
     };
     window.addEventListener('mender:open-wallpapers', handleOpenWallpapers);
     window.addEventListener('mender:open-versions', handleOpenVersions);
+    window.addEventListener('mender:open-search', handleOpenSearch);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
+      window.removeEventListener('mender:open-search', handleOpenSearch);
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, []);
@@ -240,10 +243,16 @@ const MainMessenger: React.FC = () => {
         </div>
       ) : (
         <div className="flex-1 min-h-0 w-full overflow-hidden relative flex flex-col">
-          {/* Airy Responsive Top Bar (hidden on mobile inside active chat so chat header has full room) */}
+          {/* Web Top Bar (hidden inside Electron Desktop where DesktopTitleBar serves as native top bar, and hidden on mobile active chat) */}
           <header
             className={`${
-              isMobileChatOpen ? 'hidden md:flex' : 'flex'
+              isMobileChatOpen
+                ? isElectronApp()
+                  ? 'hidden'
+                  : 'hidden md:flex'
+                : isElectronApp()
+                ? 'flex md:hidden'
+                : 'flex'
             } h-[48px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white/88 backdrop-blur-md border-[#ECEFF4] text-[#18191C] z-30 shrink-0 select-none`}
           >
         {/* Zone 1: Brand Wordmark + Mobile Section Context */}
@@ -603,35 +612,42 @@ const MainMessenger: React.FC = () => {
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <a
-                    href="/Mender-Lite-Android.apk"
-                    download={`Mender-${APP_VERSION_FULL}-Android.apk`}
-                    className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Скачать APK ({APK_SIZE_LABEL})</span>
-                  </a>
-                  <button
-                    type="button"
-                    onClick={handleImmediateWindowsInstallFromModal}
-                    disabled={installingWindowsExe}
-                    className="px-3.5 py-2 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                  >
-                    {installingWindowsExe ? (
-                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                    ) : (
-                      <Monitor className="w-3.5 h-3.5" />
-                    )}
-                    <span>
-                      {installingWindowsExe
-                        ? windowsExeProgress && windowsExeProgress.total > 0
-                          ? `Загрузка ${windowsExeProgress.percent}%...`
-                          : 'Подготовка...'
-                        : 'Windows Desktop (.exe)'}
-                    </span>
-                  </button>
-                </div>
+                {!isElectronApp() ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="/Mender-Lite-Android.apk"
+                      download={`Mender-${APP_VERSION_FULL}-Android.apk`}
+                      className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Скачать APK ({APK_SIZE_LABEL})</span>
+                    </a>
+                    <button
+                      type="button"
+                      onClick={handleImmediateWindowsInstallFromModal}
+                      disabled={installingWindowsExe}
+                      className="px-3.5 py-2 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      {installingWindowsExe ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Monitor className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {installingWindowsExe
+                          ? windowsExeProgress && windowsExeProgress.total > 0
+                            ? `Загрузка ${windowsExeProgress.percent}%...`
+                            : 'Подготовка...'
+                          : 'Windows Desktop (.exe)'}
+                      </span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-xs font-semibold text-[#0077FF] flex items-center gap-1.5">
+                    <Monitor className="w-4 h-4 shrink-0" />
+                    <span>Установлено приложение Mender Desktop для Windows</span>
+                  </div>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowVersionModal(false)}

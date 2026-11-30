@@ -64,7 +64,11 @@ import {
   sanitizeId,
 } from '../utils/crypto';
 import { uploadMediaFile } from '../utils/media';
-import { sendSystemLoginSecurityNotification, getDeviceDetailsString } from '../utils/securityNotifications';
+import {
+  sendSystemLoginSecurityNotification,
+  sendSecurityEventNotification,
+  getDeviceDetailsString,
+} from '../utils/securityNotifications';
 import { resolveApiUrl } from '../utils/api';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
@@ -245,6 +249,7 @@ interface AuthContextType {
   setupOrChangePin: (newPin: string, currentPin?: string) => Promise<void>;
   verifySessionPin: (pin: string) => Promise<boolean>;
   resetPinWithReauth: (currentPin?: string) => Promise<void>;
+  toggleTwoFactorPin: (enabled: boolean, currentPin?: string) => Promise<void>;
   lockSessionWithPin: () => void;
   updatePublicProfile: (updates: {
     displayName?: string;
@@ -455,6 +460,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       getRedirectResult(auth)
         .then(res => {
           if (active && res?.user) {
+            setIsPinVerified(false);
+            sessionStorage.removeItem(getPinVerifiedStorageKey(res.user.uid));
             setFirebaseUser(res.user);
           }
         })
@@ -500,7 +507,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               if (restoredPub) setProfile(restoredPub);
               if (restoredPriv) {
                 setPrivateData(restoredPriv);
-                if (!restoredPriv.pinHash) {
+                const requiresPin = Boolean(
+                  restoredPriv.pinHash && restoredPriv.twoFactorEnabled !== false
+                );
+                if (!requiresPin) {
                   setIsPinVerified(true);
                 } else {
                   const verifiedInSession =
@@ -568,7 +578,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cachedPriv) {
         const parsedPriv = JSON.parse(cachedPriv) as UserPrivate;
         setPrivateData(parsedPriv);
-        if (!parsedPriv.pinHash) {
+        const requiresPin = Boolean(parsedPriv.pinHash && parsedPriv.twoFactorEnabled !== false);
+        if (!requiresPin) {
           setIsPinVerified(true);
         } else {
           const verifiedInSession =
@@ -579,7 +590,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } else if (localRec?.privateDoc) {
         const parsedPriv = localRec.privateDoc as unknown as UserPrivate;
         setPrivateData(parsedPriv);
-        if (!parsedPriv.pinHash) {
+        const requiresPin = Boolean(parsedPriv.pinHash && parsedPriv.twoFactorEnabled !== false);
+        if (!requiresPin) {
           setIsPinVerified(true);
         } else {
           const verifiedInSession =
@@ -723,7 +735,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               } catch {
                 // ignore
               }
-              if (!data.pinHash) {
+              const requiresPin = Boolean(data.pinHash && data.twoFactorEnabled !== false);
+              if (!requiresPin) {
                 setIsPinVerified(true);
               } else {
                 const verifiedInSession =
@@ -1899,7 +1912,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (cred?.user) {
+        setIsPinVerified(false);
+        sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
         setFirebaseUser(cred.user);
+        sendSystemLoginSecurityNotification(cred.user.uid).catch(() => {});
       }
     } catch (err: any) {
       const code = String(err?.code || '');
@@ -1964,7 +1980,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     try {
-      await confirmationResult.confirm(code);
+      const cred = await confirmationResult.confirm(code);
+      if (cred?.user) {
+        setIsPinVerified(false);
+        sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
+      }
     } catch (err: any) {
       setAuthError(err?.message || 'Неверный код подтверждения');
       throw err;
@@ -2731,6 +2751,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pubProfile,
         privProfile
       );
+      sendSystemLoginSecurityNotification(targetUid).catch(() => {});
     }
   };
 
@@ -2906,7 +2927,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(formatQrApiError(response.status, data, 'Не удалось подтвердить привязку устройства'));
     }
 
-    return {
+    const result: QrLinkConfirmResult = {
       sessionId: String(data.sessionId || ''),
       deviceName: String(data.deviceName || 'Mender Desktop'),
       status: data.status === 'awaiting_code' ? 'awaiting_code' : 'approved',
@@ -2914,6 +2935,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       verificationCode: typeof data.verificationCode === 'string' ? data.verificationCode : undefined,
       codeExpiresAt: typeof data.codeExpiresAt === 'number' ? data.codeExpiresAt : undefined,
     };
+
+    const mobileUid = auth.currentUser?.uid || firebaseUser?.uid;
+    if (mobileUid && data.authMode !== 'firebase_custom_token') {
+      if (result.requires6DigitCode && result.verificationCode) {
+        sendSecurityEventNotification(mobileUid, {
+          type: 'qr_6code',
+          deviceName: result.deviceName,
+          code: result.verificationCode,
+        }).catch(() => {});
+      } else {
+        sendSecurityEventNotification(mobileUid, {
+          type: 'qr_linked',
+          deviceName: result.deviceName,
+        }).catch(() => {});
+      }
+    }
+
+    return result;
   };
 
   const cancelQrLinkByMobile = async (qrPayload: string): Promise<void> => {
@@ -2990,6 +3029,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // ignore
     }
+
+    sendSecurityEventNotification(uid, { type: 'pin_enabled' }).catch(() => {});
 
     if (!isCloudAuthUser(uid)) return;
 
@@ -3101,6 +3142,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
 
+    sendSecurityEventNotification(uid, { type: 'pin_disabled' }).catch(() => {});
+
     if (!isCloudAuthUser(uid)) return;
 
     try {
@@ -3108,6 +3151,72 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pinHash: '',
         pinSalt: '',
         twoFactorEnabled: false,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
+    }
+  };
+
+  const toggleTwoFactorPin = async (enabled: boolean, currentPin?: string) => {
+    if (!firebaseUser || !privateData) return;
+    if (!privateData.pinHash) {
+      throw new Error('Сначала задайте защитный 6-код (PIN-код от 4 до 8 цифр) ниже');
+    }
+
+    if (!enabled) {
+      const cleanPin = (currentPin || '').replace(/\D/g, '');
+      if (cleanPin.length < 4) {
+        throw new Error('Для выключения запроса кода при входе введите ваш текущий защитный код');
+      }
+      const isCurrentValid = await verifyPinHash(
+        cleanPin,
+        privateData.pinSalt,
+        privateData.pinHash
+      );
+      if (!isCurrentValid) {
+        throw new Error('Неверный текущий защитный код! Изменение настройки отклонено.');
+      }
+    }
+
+    const uid = firebaseUser.uid;
+    const nextPriv: UserPrivate = {
+      ...privateData,
+      twoFactorEnabled: enabled,
+      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+    setPrivateData(nextPriv);
+    setIsPinVerified(true);
+    sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
+
+    try {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: {
+            ...localAccounts[uid].privateDoc,
+            twoFactorEnabled: enabled,
+            updatedAtMs: Date.now(),
+          },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    sendSecurityEventNotification(
+      uid,
+      enabled ? { type: 'pin_enabled' } : { type: 'pin_disabled' }
+    ).catch(() => {});
+
+    if (!isCloudAuthUser(uid)) return;
+
+    try {
+      await updateDoc(doc(db, 'users_private', uid), {
+        twoFactorEnabled: enabled,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -3236,6 +3345,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch {
       // ignore
+    }
+
+    if (typeof updates.qr6CodeEnabled === 'boolean') {
+      sendSecurityEventNotification(uid, {
+        type: 'qr6_toggled',
+        enabled: updates.qr6CodeEnabled,
+      }).catch(() => {});
     }
 
     if (!isCloudAuthUser(uid)) return;
@@ -3647,6 +3763,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = firebaseUser.uid;
     if (!isCloudAuthUser(uid)) {
       setUserSessions(prev => prev.filter(s => s.sessionId === currentSessionId));
+      sendSecurityEventNotification(uid, { type: 'sessions_terminated' }).catch(() => {});
       return;
     }
     const batch = writeBatch(db);
@@ -3659,6 +3776,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     });
     await batch.commit();
+    sendSecurityEventNotification(uid, { type: 'sessions_terminated' }).catch(() => {});
   };
 
   const logout = async () => {
@@ -3951,6 +4069,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setupOrChangePin,
         verifySessionPin,
         resetPinWithReauth,
+        toggleTwoFactorPin,
         lockSessionWithPin,
         updatePublicProfile,
         updatePrivatePreferences,

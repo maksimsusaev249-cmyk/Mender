@@ -132,20 +132,42 @@ export async function saveOfflineSnapshot<T>(key: string, data: T): Promise<void
   } catch {
     // ignore IndexedDB snapshot errors
   }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const serialized = JSON.stringify(data);
+      if (serialized && serialized.length <= 180_000) {
+        localStorage.setItem(`mender_idb_snap_${key}`, serialized);
+      }
+    }
+  } catch {
+    // ignore localStorage quota errors
+  }
 }
 
 export async function loadOfflineSnapshot<T>(key: string): Promise<T | null> {
   try {
     const db = await openOfflineSyncDb();
-    return await new Promise<T | null>((resolve, reject) => {
+    const res = await new Promise<T | null>((resolve, reject) => {
       const tx = db.transaction(SNAPSHOT_STORE, 'readonly');
       const req = tx.objectStore(SNAPSHOT_STORE).get(key);
       req.onsuccess = () => resolve((req.result as T) ?? null);
       req.onerror = () => reject(req.error);
     });
+    if (res !== null) return res;
   } catch {
-    return null;
+    // fallback to localStorage mirror below
   }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const raw = localStorage.getItem(`mender_idb_snap_${key}`);
+      if (raw) {
+        return JSON.parse(raw) as T;
+      }
+    }
+  } catch {
+    // ignore parse error
+  }
+  return null;
 }
 
 export function sanitizeForSnapshot<T>(val: T): T {

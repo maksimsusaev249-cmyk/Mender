@@ -86,6 +86,7 @@ export const SettingsView: React.FC = () => {
     changeAccountPassword,
     setupOrChangePin,
     resetPinWithReauth,
+    toggleTwoFactorPin,
     lockSessionWithPin,
     unblockUser,
     logout,
@@ -201,6 +202,15 @@ export const SettingsView: React.FC = () => {
         if (custom.detail === 'settings') {
           setSettingsSubTab('menu');
         }
+      } else if (
+        custom.detail === 'password_2fa' ||
+        custom.detail === 'sessions' ||
+        custom.detail === 'privacy' ||
+        custom.detail === 'appearance' ||
+        custom.detail === 'install_app'
+      ) {
+        setSection('settings');
+        setSettingsSubTab(custom.detail);
       }
     };
     window.addEventListener('mender:profile-section', handler);
@@ -232,6 +242,7 @@ export const SettingsView: React.FC = () => {
   const [newPin, setNewPin] = useState('');
   const [pinSavedMessage, setPinSavedMessage] = useState<string | null>(null);
   const [pinErrorMessage, setPinErrorMessage] = useState<string | null>(null);
+  const [twoFactorToggleBusy, setTwoFactorToggleBusy] = useState(false);
   const [qr6CodeBusy, setQr6CodeBusy] = useState(false);
   const [qr6CodeSavedMessage, setQr6CodeSavedMessage] = useState<string | null>(null);
 
@@ -581,6 +592,7 @@ export const SettingsView: React.FC = () => {
   };
 
   const hasPin = Boolean(privateData?.pinHash);
+  const isLoginCodeEnabled = Boolean(hasPin && privateData?.twoFactorEnabled !== false);
   const contactSubtitle =
     privateData?.phone || privateData?.email || `@${profile?.username || 'mender_user'}`;
 
@@ -1431,7 +1443,11 @@ export const SettingsView: React.FC = () => {
                     </div>
                     <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
                     <div className="text-[11px] text-[#0077FF] font-semibold mt-1">
-                      {hasPin ? '2FA PIN защищён ✓' : '2FA PIN не задан'}
+                      {isLoginCodeEnabled
+                        ? 'Запрос 6-кода при входе активен ✓'
+                        : hasPin
+                        ? '6-код задан (тумблер выкл.)'
+                        : '6-код входа не задан'}
                     </div>
                   </div>
                 </div>
@@ -1460,15 +1476,15 @@ export const SettingsView: React.FC = () => {
                     },
                     {
                       id: 'password_2fa' as const,
-                      title: 'Пароль и 2FA PIN-код',
+                      title: 'Защита, тумблеры и 6-код',
                       subtitle:
-                        hasPin && privateData?.qr6CodeEnabled
-                          ? '2FA PIN + 6-код для QR активны'
-                          : hasPin
-                          ? 'Пароль + 2FA PIN активен'
+                        isLoginCodeEnabled && privateData?.qr6CodeEnabled
+                          ? 'Тумблеры: 6-код входа + QR 6-код'
+                          : isLoginCodeEnabled
+                          ? 'Запрос 6-кода при входе включён'
                           : privateData?.qr6CodeEnabled
                           ? '6-код для входа по QR включён'
-                          : 'Настройка защиты входа',
+                          : 'Тумблеры защиты, пароль и 6-код',
                       icon: Shield,
                       color: 'bg-[#2EA043]/12 text-[#2EA043]',
                     },
@@ -2067,20 +2083,159 @@ export const SettingsView: React.FC = () => {
                       </form>
                     </div>
 
-                    {/* Двухфакторная защита 2FA PIN */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3">
+                    {/* Тумблеры защиты входа и 6-код (2FA PIN-код) */}
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
                       <div>
                         <h2 className="text-base font-bold text-[#19191A]">
-                          Двухфакторная защита (2FA PIN-код)
+                          Защита входа: тумблеры и защитный 6-код (2FA PIN)
                         </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
-                          {hasPin
-                            ? '2FA PIN-код активен (PBKDF2-SHA256) и защищает вход и экран блокировки'
-                            : 'Установите PIN-код (4–8 цифр) для двухфакторной защиты и блокировки экрана'}
+                          {isLoginCodeEnabled
+                            ? 'Запрос защитного 6-кода при входе ВКЛЮЧЁН (PBKDF2-SHA256). При каждом входе в аккаунт запрашивается ваш секретный код.'
+                            : hasPin
+                            ? 'Секретный код сохранён, но тумблер запроса при входе сейчас выключен.'
+                            : 'Задайте секретный 6-код (или PIN 4–8 цифр) и включите тумблер, чтобы при входе всегда запрашивался ваш код.'}
                         </p>
                       </div>
 
-                      <form onSubmit={handleSavePin} className="space-y-3">
+                      {/* Блок тумблеров защиты */}
+                      <div className="space-y-2.5">
+                        {/* Тумблер 1: Запрашивать защитный 6-код при входе */}
+                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
+                              <Shield className="w-4 h-4 text-[#0077FF] shrink-0" />
+                              <span>Запрашивать защитный 6-код при входе в аккаунт</span>
+                            </div>
+                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
+                              Если тумблер включён, при любом входе в аккаунт (по паролю, Google или QR) потребуется просто ввести ваш секретный код. Слово «код» в чате больше не выдаёт коды без проверки вашего секретного кода.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={isLoginCodeEnabled}
+                            disabled={twoFactorToggleBusy || !privateData}
+                            onClick={async () => {
+                              if (!privateData) return;
+                              setPinErrorMessage(null);
+                              setPinSavedMessage(null);
+                              if (!hasPin) {
+                                setPinErrorMessage(
+                                  'Сначала введите и сохраните новый 6-значный код в поле ниже — тумблер включится автоматически.'
+                                );
+                                return;
+                              }
+                              const nextEnabled = !isLoginCodeEnabled;
+                              if (!nextEnabled && currentPin.length < 4) {
+                                setPinErrorMessage(
+                                  'Чтобы выключить запрос кода при входе, сначала введите ваш текущий защитный код в поле ниже.'
+                                );
+                                return;
+                              }
+                              setTwoFactorToggleBusy(true);
+                              try {
+                                await toggleTwoFactorPin(nextEnabled, currentPin);
+                                setCurrentPin('');
+                                setPinSavedMessage(
+                                  nextEnabled
+                                    ? 'Тумблер включён: теперь при каждом входе запрашивается ваш защитный 6-код!'
+                                    : 'Тумблер выключен: вход выполняется без запроса дополнительного кода.'
+                                );
+                              } catch (err: any) {
+                                setPinErrorMessage(
+                                  err?.message || 'Не удалось переключить тумблер защиты входа'
+                                );
+                              } finally {
+                                setTwoFactorToggleBusy(false);
+                              }
+                            }}
+                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
+                              isLoginCodeEnabled ? 'bg-[#0077FF]' : 'bg-[#CED4DA]'
+                            }`}
+                            title={
+                              isLoginCodeEnabled
+                                ? 'Выключить запрос 6-кода при входе'
+                                : 'Включить запрос 6-кода при входе'
+                            }
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                isLoginCodeEnabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {/* Тумблер 2: Запрашивать одноразовый 6-код при входе по QR */}
+                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
+                              <QrCode className="w-4 h-4 text-[#0077FF] shrink-0" />
+                              <span>Запрашивать одноразовый 6-код при входе по QR</span>
+                            </div>
+                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
+                              Если тумблер включён, после сканирования QR-кода компьютер дополнительно запросит одноразовый 6-значный код с телефона перед входом.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={Boolean(privateData?.qr6CodeEnabled)}
+                            disabled={qr6CodeBusy || !privateData}
+                            onClick={async () => {
+                              if (!privateData) return;
+                              const nextVal = !Boolean(privateData.qr6CodeEnabled);
+                              setQr6CodeBusy(true);
+                              setQr6CodeSavedMessage(null);
+                              try {
+                                await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
+                                setQr6CodeSavedMessage(
+                                  nextVal
+                                    ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
+                                    : 'Тумблер выключен: 6-код при входе по QR отключён.'
+                                );
+                              } finally {
+                                setQr6CodeBusy(false);
+                              }
+                            }}
+                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
+                              privateData?.qr6CodeEnabled ? 'bg-[#0077FF]' : 'bg-[#CED4DA]'
+                            }`}
+                            title={
+                              privateData?.qr6CodeEnabled
+                                ? 'Выключить 6-код для QR'
+                                : 'Включить 6-код для QR'
+                            }
+                          >
+                            <span
+                              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
+                                privateData?.qr6CodeEnabled ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+
+                        {qr6CodeSavedMessage && (
+                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                            {qr6CodeSavedMessage}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Форма установки / смены защитного 6-кода (PIN) */}
+                      <form onSubmit={handleSavePin} className="space-y-3 pt-2 border-t border-[#ECEEF2]">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#19191A]">
+                            {hasPin
+                              ? 'Сменить или отключить защитный 6-код (PIN)'
+                              : 'Установить защитный 6-код для входа'}
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#0077FF]">
+                            {newPin.length > 0 ? `${newPin.length} цифр` : 'Рекомендуется 6 цифр'}
+                          </span>
+                        </div>
+
                         {hasPin && (
                           <input
                             type="password"
@@ -2088,7 +2243,7 @@ export const SettingsView: React.FC = () => {
                             maxLength={8}
                             value={currentPin}
                             onChange={e => setCurrentPin(e.target.value.replace(/\D/g, ''))}
-                            placeholder="Введите текущий PIN-код для подтверждения *"
+                            placeholder="Введите текущий защитный 6-код для подтверждения *"
                             className="v7-input font-mono"
                           />
                         )}
@@ -2099,7 +2254,7 @@ export const SettingsView: React.FC = () => {
                           maxLength={8}
                           value={newPin}
                           onChange={e => setNewPin(e.target.value.replace(/\D/g, ''))}
-                          placeholder="Введите новый PIN-код (4–8 цифр)"
+                          placeholder="Введите новый 6-значный защитный код (или 4–8 цифр)"
                           className="v7-input font-mono"
                         />
 
@@ -2122,7 +2277,11 @@ export const SettingsView: React.FC = () => {
                             className="v7-btn"
                           >
                             <KeyRound className="w-4 h-4 shrink-0" />
-                            <span>{hasPin ? 'Обновить 2FA PIN-код' : 'Включить 2FA PIN-код'}</span>
+                            <span>
+                              {hasPin
+                                ? 'Сохранить новый 6-код и включить защиту'
+                                : 'Установить 6-код и включить запрос при входе'}
+                            </span>
                           </button>
 
                           {hasPin && (
@@ -2132,7 +2291,7 @@ export const SettingsView: React.FC = () => {
                               className="v7-btn-secondary"
                             >
                               <Lock className="w-4 h-4 shrink-0 text-[#0077FF]" />
-                              <span>Заблокировать экран сейчас</span>
+                              <span>Проверить: заблокировать экран кодом сейчас</span>
                             </button>
                           )}
 
@@ -2144,62 +2303,11 @@ export const SettingsView: React.FC = () => {
                               className="v7-btn-danger disabled:opacity-40"
                             >
                               <KeyRound className="w-4 h-4 shrink-0" />
-                              <span>Отключить 2FA PIN-код</span>
+                              <span>Удалить защитный 6-код полностью</span>
                             </button>
                           )}
                         </div>
                       </form>
-
-                      <div className="pt-3 border-t border-[#ECEEF2] space-y-2">
-                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
-                              <QrCode className="w-4 h-4 text-[#0077FF] shrink-0" />
-                              <span>6-код подтверждения при входе по QR</span>
-                            </div>
-                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
-                              Если включено, после сканирования QR-кода компьютер запросит одноразовый 6-значный код с вашего телефона перед открытием аккаунта.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={qr6CodeBusy || !privateData}
-                            onClick={async () => {
-                              if (!privateData) return;
-                              const nextVal = !Boolean(privateData.qr6CodeEnabled);
-                              setQr6CodeBusy(true);
-                              setQr6CodeSavedMessage(null);
-                              try {
-                                await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
-                                setQr6CodeSavedMessage(
-                                  nextVal
-                                    ? '6-код подтверждения при входе по QR включён.'
-                                    : '6-код подтверждения при входе по QR отключён.'
-                                );
-                              } finally {
-                                setQr6CodeBusy(false);
-                              }
-                            }}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
-                              privateData?.qr6CodeEnabled
-                                ? 'bg-[#0077FF] text-white hover:bg-[#0066EA]'
-                                : 'bg-white border border-[#D3D8DF] text-[#19191A] hover:bg-[#F0F2F5]'
-                            }`}
-                          >
-                            {qr6CodeBusy
-                              ? 'Сохранение...'
-                              : privateData?.qr6CodeEnabled
-                              ? 'Включено'
-                              : 'Выключено'}
-                          </button>
-                        </div>
-
-                        {qr6CodeSavedMessage && (
-                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
-                            {qr6CodeSavedMessage}
-                          </div>
-                        )}
-                      </div>
                     </div>
                   </div>
                 )}

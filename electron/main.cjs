@@ -71,6 +71,12 @@ function getWindowStateFile() {
   return path.join(app.getPath('userData'), 'window-state.json');
 }
 
+function getDesktopKvFile() {
+  return path.join(app.getPath('userData'), 'mender-desktop-kv.json');
+}
+
+const DESKTOP_PARTITION = 'persist:mender';
+let boundLocalOrigin = '';
 let ipv6LocalServer = null;
 
 function getDefaultBoundsForLaptop() {
@@ -423,12 +429,16 @@ function startLocalDistServer(distDir) {
 }
 
 function resolveAppIcon() {
+  const resourcesDir = process.resourcesPath || '';
   const candidates = [
+    resourcesDir ? path.join(resourcesDir, 'build', 'icon.png') : '',
+    resourcesDir ? path.join(resourcesDir, 'app.asar.unpacked', 'build', 'icon.png') : '',
     getAssetPath('build', 'icon.png'),
     getAssetPath('public', 'pwa-512.png'),
     getAssetPath('dist', 'pwa-512.png'),
+    resourcesDir ? path.join(resourcesDir, 'build', 'tray-icon.png') : '',
     getAssetPath('build', 'tray-icon.png'),
-  ];
+  ].filter(Boolean);
   for (const p of candidates) {
     if (fs.existsSync(p)) {
       const img = nativeImage.createFromPath(p);
@@ -483,47 +493,49 @@ function createTray() {
 }
 
 function configurePermissionsAndScreenCapture() {
-  const defaultSession = session.defaultSession;
-  if (!defaultSession) return;
+  const desktopSession = session.fromPartition(DESKTOP_PARTITION);
+  const targets = [desktopSession, session.defaultSession].filter(Boolean);
 
-  // Strip Electron/app tokens from Chromium UA so Google OAuth & WebRTC treat Electron as standard Chrome
-  const cleanUa = defaultSession
-    .getUserAgent()
-    .replace(/\sElectron\/[^\s]+/gi, '')
-    .replace(/\smender-messenger\/[^\s]+/gi, '')
-    .replace(/\sMender\/[^\s]+/gi, '');
-  if (cleanUa) {
-    app.userAgentFallback = cleanUa;
-    defaultSession.setUserAgent(cleanUa);
-  }
+  for (const s of targets) {
+    // Strip Electron/app tokens from Chromium UA so Google OAuth & WebRTC treat Electron as standard Chrome
+    const cleanUa = s
+      .getUserAgent()
+      .replace(/\sElectron\/[^\s]+/gi, '')
+      .replace(/\smender-messenger\/[^\s]+/gi, '')
+      .replace(/\sMender\/[^\s]+/gi, '');
+    if (cleanUa) {
+      app.userAgentFallback = cleanUa;
+      s.setUserAgent(cleanUa);
+    }
 
-  defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
-    const allowed = new Set([
-      'media',
-      'mediaKeySystem',
-      'notifications',
-      'fullscreen',
-      'clipboard-read',
-      'clipboard-sanitized-write',
-      'display-capture',
-      'pointerLock',
-    ]);
-    callback(allowed.has(permission));
-  });
+    s.setPermissionRequestHandler((_webContents, permission, callback) => {
+      const allowed = new Set([
+        'media',
+        'mediaKeySystem',
+        'notifications',
+        'fullscreen',
+        'clipboard-read',
+        'clipboard-sanitized-write',
+        'display-capture',
+        'pointerLock',
+      ]);
+      callback(allowed.has(permission));
+    });
 
-  if (typeof defaultSession.setDisplayMediaRequestHandler === 'function') {
-    defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
-      try {
-        const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-        if (sources.length > 0) {
-          callback({ video: sources[0], audio: 'loopback' });
-        } else {
+    if (typeof s.setDisplayMediaRequestHandler === 'function') {
+      s.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
+          if (sources.length > 0) {
+            callback({ video: sources[0], audio: 'loopback' });
+          } else {
+            callback({});
+          }
+        } catch {
           callback({});
         }
-      } catch {
-        callback({});
-      }
-    });
+      });
+    }
   }
 }
 
@@ -542,7 +554,7 @@ async function createMainWindow() {
     maximizable: true,
     closable: true,
     resizable: true,
-    title: 'Mender Desktop',
+    title: 'Mender',
     icon: appIcon,
     frame: false,
     autoHideMenuBar: true,
@@ -550,6 +562,7 @@ async function createMainWindow() {
     show: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      partition: DESKTOP_PARTITION,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
@@ -557,6 +570,15 @@ async function createMainWindow() {
       backgroundThrottling: false,
     },
   });
+
+  Menu.setApplicationMenu(null);
+  if (appIcon) {
+    try {
+      mainWindow.setIcon(appIcon);
+    } catch {
+      // ignore on platforms without setIcon support
+    }
+  }
 
   if (state.isMaximized) {
     mainWindow.maximize();
@@ -583,7 +605,36 @@ async function createMainWindow() {
 
   mainWindow.on('close', () => {
     saveWindowState(mainWindow);
+    try {
+      session.fromPartition(DESKTOP_PARTITION).flushStorageData();
+    } catch {
+      // ignore flush error
+    }
     isQuitting = true;
+  });
+
+  const devServerUrl = (process.env.VITE_DEV_SERVER_URL || '').trim();
+
+  // Never let external links replace the standalone Mender Desktop window
+  mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedLocal =
+      (boundLocalOrigin && targetUrl.startsWith(boundLocalOrigin)) ||
+      (devServerUrl && targetUrl.startsWith(devServerUrl)) ||
+      targetUrl.startsWith('https://accounts.google.com') ||
+      targetUrl.includes('firebaseapp.com/__/auth') ||
+      targetUrl.includes('web.app/__/auth');
+    if (!allowedLocal) {
+      event.preventDefault();
+      if (/^https?:\/\//i.test(targetUrl)) {
+        shell.openExternal(targetUrl).catch(() => {});
+      }
+    }
+  });
+
+  mainWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return;
+    const html = `<!doctype html><html lang="ru"><body style="font-family:system-ui,sans-serif;background:#F7F9FC;color:#18191C;display:flex;align-items:center;justify-content:center;height:100vh;margin:0"><div style="background:#fff;border:1px solid #ECEFF4;border-radius:20px;padding:28px;max-width:420px;text-align:center;box-shadow:0 8px 30px rgba(0,0,0,0.06)"><div style="width:48px;height:48px;border-radius:14px;background:#0077FF;color:#fff;font-weight:800;font-size:22px;display:inline-flex;align-items:center;justify-content:center;margin-bottom:14px">M</div><h2 style="margin:0 0 8px;font-size:18px">Не удалось загрузить Mender Desktop</h2><p style="margin:0 0 18px;font-size:13px;color:#626D7A">${String(errorDescription || errorCode)} (${String(validatedURL || '')})</p><button onclick="location.reload()" style="background:#0077FF;color:#fff;border:none;border-radius:12px;padding:10px 18px;font-weight:600;cursor:pointer">Повторить запуск</button></div></body></html>`;
+    mainWindow?.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
@@ -603,6 +654,7 @@ async function createMainWindow() {
           center: true,
           autoHideMenuBar: true,
           webPreferences: {
+            partition: DESKTOP_PARTITION,
             contextIsolation: true,
             nodeIntegration: false,
           },
@@ -615,12 +667,13 @@ async function createMainWindow() {
     return { action: 'deny' };
   });
 
-  const devServerUrl = (process.env.VITE_DEV_SERVER_URL || '').trim();
   if (devServerUrl) {
+    boundLocalOrigin = devServerUrl.replace(/\/+$/, '');
     await mainWindow.loadURL(devServerUrl);
   } else {
     const distDir = getAssetPath('dist');
     const serverUrl = await startLocalDistServer(distDir);
+    boundLocalOrigin = serverUrl;
     await mainWindow.loadURL(serverUrl);
   }
 }
@@ -634,6 +687,11 @@ app.on('second-instance', () => {
 
 app.on('before-quit', () => {
   isQuitting = true;
+  try {
+    session.fromPartition(DESKTOP_PARTITION).flushStorageData();
+  } catch {
+    // ignore
+  }
   if (localServer) {
     try {
       localServer.close();
@@ -776,6 +834,36 @@ ipcMain.handle('mender:open-external', (_event, url) => {
     return shell.openExternal(url).then(() => true).catch(() => false);
   }
   return false;
+});
+
+ipcMain.on('mender:kv-read-sync', event => {
+  try {
+    const file = getDesktopKvFile();
+    if (!fs.existsSync(file)) {
+      event.returnValue = null;
+      return;
+    }
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    event.returnValue = parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    event.returnValue = null;
+  }
+});
+
+ipcMain.handle('mender:kv-sync-all', (_event, payload) => {
+  try {
+    if (!payload || typeof payload !== 'object') return false;
+    const clean = {};
+    for (const [k, v] of Object.entries(payload)) {
+      if (typeof k === 'string' && k.startsWith('mender_') && typeof v === 'string') {
+        clean[k] = v;
+      }
+    }
+    fs.writeFileSync(getDesktopKvFile(), JSON.stringify(clean), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
 });
 
 app.whenReady().then(async () => {

@@ -25,4 +25,12 @@ contextBridge.exposeInMainWorld('menderDesktop', {
   showNativeNotification: payload => ipcRenderer.invoke('mender:show-notification', payload),
   saveMediaToDisk: payload => ipcRenderer.invoke('mender:save-media-to-disk', payload),
   openExternalUrl: url => ipcRenderer.invoke('mender:open-external', url),
+  readStorageBackupSync: () => {
+    try {
+      return ipcRenderer.sendSync('mender:kv-read-sync');
+    } catch {
+      return null;
+    }
+  },
+  writeStorageBackup: entries => ipcRenderer.invoke('mender:kv-sync-all', entries),
 });

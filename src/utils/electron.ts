@@ -47,6 +47,8 @@ export interface MenderDesktopBridge {
     dataUrl?: string;
   }) => Promise<{ saved: boolean; filePath?: string; error?: string }>;
   openExternalUrl?: (url: string) => Promise<boolean>;
+  readStorageBackupSync?: () => Record<string, string> | null;
+  writeStorageBackup?: (entries: Record<string, string>) => Promise<boolean>;
 }
 
 declare global {
@@ -70,6 +72,79 @@ export function isElectronApp(): boolean {
     return true;
   }
   return false;
+}
+
+let desktopStorageInitialized = false;
+
+export function initDesktopStoragePersistence(): void {
+  if (desktopStorageInitialized || typeof window === 'undefined') return;
+  const bridge = getMenderDesktop();
+  if (!bridge?.readStorageBackupSync || !bridge?.writeStorageBackup) return;
+  desktopStorageInitialized = true;
+
+  try {
+    const saved = bridge.readStorageBackupSync();
+    if (saved && typeof saved === 'object') {
+      for (const [key, val] of Object.entries(saved)) {
+        if (
+          typeof key === 'string' &&
+          key.startsWith('mender_') &&
+          typeof val === 'string' &&
+          localStorage.getItem(key) === null
+        ) {
+          localStorage.setItem(key, val);
+        }
+      }
+    }
+  } catch {
+    // ignore storage restore failure
+  }
+
+  const collectMenderKv = (): Record<string, string> => {
+    const snapshot: Record<string, string> = {};
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const k = localStorage.key(i);
+      if (k && k.startsWith('mender_')) {
+        const v = localStorage.getItem(k);
+        if (typeof v === 'string') {
+          snapshot[k] = v;
+        }
+      }
+    }
+    return snapshot;
+  };
+
+  let flushTimer: number | null = null;
+  const scheduleFlush = () => {
+    if (flushTimer !== null) window.clearTimeout(flushTimer);
+    flushTimer = window.setTimeout(() => {
+      flushTimer = null;
+      void bridge.writeStorageBackup?.(collectMenderKv()).catch(() => {});
+    }, 250);
+  };
+
+  try {
+    const origSetItem = Storage.prototype.setItem;
+    const origRemoveItem = Storage.prototype.removeItem;
+    Storage.prototype.setItem = function (key: string, value: string) {
+      origSetItem.call(this, key, value);
+      if (this === window.localStorage && String(key).startsWith('mender_')) {
+        scheduleFlush();
+      }
+    };
+    Storage.prototype.removeItem = function (key: string) {
+      origRemoveItem.call(this, key);
+      if (this === window.localStorage && String(key).startsWith('mender_')) {
+        scheduleFlush();
+      }
+    };
+  } catch {
+    // fallback to periodic & beforeunload sync
+  }
+
+  window.addEventListener('beforeunload', () => {
+    void bridge.writeStorageBackup?.(collectMenderKv()).catch(() => {});
+  });
 }
 
 export async function saveBlobOnDesktopOrBrowser(
