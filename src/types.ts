@@ -91,6 +91,7 @@ export interface UserPrivate {
   notificationsEnabled: boolean;
   soundEnabled: boolean;
   twoFactorEnabled: boolean;
+  qr6CodeEnabled?: boolean;
   createdAt?: any;
   updatedAt?: any;
 }

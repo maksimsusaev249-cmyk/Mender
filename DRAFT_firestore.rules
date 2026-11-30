@@ -79,6 +79,7 @@ service cloud.firestore {
         'uid', 'email', 'phone', 'pinHash', 'pinSalt',
         'passwordHash', 'passwordSalt',
         'darkMode', 'notificationsEnabled', 'soundEnabled', 'twoFactorEnabled',
+        'qr6CodeEnabled',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -93,6 +94,7 @@ service cloud.firestore {
       && data.notificationsEnabled is bool
       && data.soundEnabled is bool
       && data.twoFactorEnabled is bool
+      && (!('qr6CodeEnabled' in data) || data.qr6CodeEnabled is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -631,11 +633,11 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'pinHash', 'pinSalt', 'passwordHash', 'passwordSalt', 'twoFactorEnabled', 'updatedAt'
+            'pinHash', 'pinSalt', 'passwordHash', 'passwordSalt', 'twoFactorEnabled', 'qr6CodeEnabled', 'updatedAt'
           ])
           ||
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'phone', 'darkMode', 'notificationsEnabled', 'soundEnabled', 'updatedAt'
+            'phone', 'darkMode', 'notificationsEnabled', 'soundEnabled', 'qr6CodeEnabled', 'updatedAt'
           ])
         );
 

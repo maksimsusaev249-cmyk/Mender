@@ -13,12 +13,15 @@ import {
   Keyboard,
   RefreshCw,
   Clock,
+  Copy,
+  Check,
+  KeyRound,
 } from 'lucide-react';
-import { useAuth, QrLinkInspectResult } from '../../context/AuthContext';
+import { useAuth, QrLinkInspectResult, QrLinkConfirmResult } from '../../context/AuthContext';
 
 interface QrLinkScannerModalProps {
   onClose: () => void;
-  onLinked?: (result: { sessionId: string; deviceName: string }) => void;
+  onLinked?: (result: QrLinkConfirmResult) => void;
 }
 
 type ScannerStep = 'scanning' | 'inspecting' | 'confirm' | 'confirming' | 'success' | 'error';
@@ -68,6 +71,8 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
 
   const [scannedPayload, setScannedPayload] = useState('');
   const [inspectResult, setInspectResult] = useState<QrLinkInspectResult | null>(null);
+  const [confirmResult, setConfirmResult] = useState<QrLinkConfirmResult | null>(null);
+  const [codeCopied, setCodeCopied] = useState(false);
   const [linkedDeviceName, setLinkedDeviceName] = useState('');
   const [errorText, setErrorText] = useState<string | null>(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -355,6 +360,8 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
     try {
       const result = await confirmQrLinkPayload(scannedPayload);
       if (!isMountedRef.current) return;
+      setConfirmResult(result);
+      setCodeCopied(false);
       setLinkedDeviceName(result.deviceName);
       setStep('success');
       onLinked?.(result);
@@ -377,6 +384,8 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
     setErrorText(null);
     setScannedPayload('');
     setInspectResult(null);
+    setConfirmResult(null);
+    setCodeCopied(false);
     setManualInput('');
     setStep('scanning');
   };
@@ -619,16 +628,54 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
 
           {/* STEP 4: SUCCESS */}
           {step === 'success' && (
-            <div className="py-5 text-center space-y-3">
-              <div className="w-14 h-14 rounded-2xl bg-[#E8F8E8] text-[#4BB34B] flex items-center justify-center mx-auto">
-                <CheckCircle2 className="w-8 h-8" />
-              </div>
-              <div className="space-y-1">
-                <h4 className="text-base font-bold text-[#19191A]">Устройство привязано!</h4>
-                <p className="text-xs text-[#626D7A] leading-relaxed">
-                  Компьютер <strong className="text-[#19191A]">{linkedDeviceName}</strong> получил одноразовое разрешение и выполняет вход в ваш аккаунт.
-                </p>
-              </div>
+            <div className="py-4 text-center space-y-3.5">
+              {confirmResult?.requires6DigitCode && confirmResult.verificationCode ? (
+                <>
+                  <div className="w-14 h-14 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                    <KeyRound className="w-7 h-7" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-base font-bold text-[#19191A]">
+                      Введите 6-код на компьютере
+                    </h4>
+                    <p className="text-xs text-[#626D7A] leading-relaxed">
+                      Для завершения входа на <strong className="text-[#19191A]">{linkedDeviceName}</strong> введите этот одноразовый код:
+                    </p>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-[#F7F9FC] border border-[#B8D9FF] space-y-2">
+                    <div className="text-3xl font-mono font-extrabold tracking-[0.25em] text-[#0077FF] select-all">
+                      {confirmResult.verificationCode.slice(0, 3)} {confirmResult.verificationCode.slice(3)}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(confirmResult.verificationCode || '').catch(() => {});
+                        setCodeCopied(true);
+                        setTimeout(() => setCodeCopied(false), 2000);
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E1E3E6] text-xs font-semibold text-[#0077FF] cursor-pointer hover:bg-[#F0F6FF]"
+                    >
+                      {codeCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{codeCopied ? 'Код скопирован' : 'Скопировать код'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#818C99]">
+                    Никому не передавайте этот код. Аккаунт на ПК откроется сразу после ввода кода.
+                  </p>
+                </>
+              ) : (
+                <>
+                  <div className="w-14 h-14 rounded-2xl bg-[#E8F8E8] text-[#4BB34B] flex items-center justify-center mx-auto">
+                    <CheckCircle2 className="w-8 h-8" />
+                  </div>
+                  <div className="space-y-1">
+                    <h4 className="text-base font-bold text-[#19191A]">Устройство привязано!</h4>
+                    <p className="text-xs text-[#626D7A] leading-relaxed">
+                      Компьютер <strong className="text-[#19191A]">{linkedDeviceName}</strong> получил одноразовое разрешение и выполняет вход в ваш аккаунт.
+                    </p>
+                  </div>
+                </>
+              )}
               <button
                 type="button"
                 onClick={onClose}

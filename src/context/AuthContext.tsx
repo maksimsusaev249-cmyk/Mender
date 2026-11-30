@@ -131,9 +131,11 @@ export interface QrLinkSessionChallenge {
 }
 
 export interface QrLinkPollResult {
-  status: 'pending' | 'scanned' | 'approved' | 'cancelled' | 'expired' | 'consumed';
+  status: 'pending' | 'scanned' | 'awaiting_code' | 'approved' | 'cancelled' | 'expired' | 'consumed';
   expiresAt?: number;
   scannedAt?: number;
+  requires6DigitCode?: boolean;
+  attemptsLeft?: number;
   error?: string;
 }
 
@@ -142,6 +144,15 @@ export interface QrLinkInspectResult {
   deviceName: string;
   expiresAt: number;
   createdAtMs: number;
+}
+
+export interface QrLinkConfirmResult {
+  sessionId: string;
+  deviceName: string;
+  status: 'approved' | 'awaiting_code';
+  requires6DigitCode?: boolean;
+  verificationCode?: string;
+  codeExpiresAt?: number;
 }
 
 interface AuthContextType {
@@ -250,6 +261,7 @@ interface AuthContextType {
     darkMode?: boolean;
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
+    qr6CodeEnabled?: boolean;
   }) => Promise<void>;
   blockUser: (targetUid: string, reason?: string) => Promise<void>;
   unblockUser: (targetUid: string) => Promise<void>;
@@ -267,9 +279,14 @@ interface AuthContextType {
   terminateAllOtherSessions: () => Promise<void>;
   createQrLoginSession: () => Promise<QrLinkSessionChallenge>;
   pollQrLoginStatus: (sessionId: string, desktopSecret: string) => Promise<QrLinkPollResult>;
+  verifyQrLoginCode: (
+    sessionId: string,
+    desktopSecret: string,
+    code: string
+  ) => Promise<{ status: 'approved' }>;
   cancelQrLoginSession: (sessionId: string, desktopSecret: string) => Promise<void>;
   inspectQrLinkPayload: (qrPayload: string) => Promise<QrLinkInspectResult>;
-  confirmQrLinkPayload: (qrPayload: string) => Promise<{ sessionId: string; deviceName: string }>;
+  confirmQrLinkPayload: (qrPayload: string) => Promise<QrLinkConfirmResult>;
   cancelQrLinkByMobile: (qrPayload: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: (params?: { password?: string; pin?: string }) => Promise<void>;
@@ -2615,30 +2632,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const pollQrLoginStatus = async (sessionId: string, desktopSecret: string): Promise<QrLinkPollResult> => {
-    let response: Response;
-    try {
-      response = await fetch(resolveApiUrl('/api/auth/qr/status'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId, desktopSecret }),
-      });
-    } catch {
-      return { status: 'pending' };
-    }
-
-    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
-    if (!response.ok) {
-      if (data?.status === 'consumed') {
-        return { status: 'consumed', error: data.error || 'QR-код уже был использован' };
-      }
-      if (data?.status === 'expired' || response.status === 404 || response.status === 410) {
-        return { status: 'expired', error: data?.error };
-      }
-      throw new Error(formatQrApiError(response.status, data, 'Ошибка проверки статуса QR-кода'));
-    }
-
-    if (data?.status === 'approved' && data.customToken && data.uid) {
+  const completeQrApprovedLogin = async (data: Record<string, any>): Promise<void> => {
+    if (data?.customToken && data.uid) {
       const targetUid = String(data.uid);
       localStorage.setItem(getPinAttemptsStorageKey(targetUid), '0');
       localStorage.removeItem(getPinLockoutStorageKey(targetUid));
@@ -2652,13 +2647,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionStorage.setItem(getPinVerifiedStorageKey(targetUid), 'true');
       }
 
-      const cred = await signInWithCustomToken(auth, String(data.customToken));
-      setFirebaseUser(cred.user);
-      sendSystemLoginSecurityNotification(targetUid).catch(() => {});
-      return { status: 'approved' };
+      // Prevent brief flash of needsOnboarding before Firestore profile/private snapshots arrive
+      setIsAuthReady(false);
+      try {
+        const cred = await signInWithCustomToken(auth, String(data.customToken));
+        setFirebaseUser(cred.user);
+        sendSystemLoginSecurityNotification(targetUid).catch(() => {});
+      } catch (err) {
+        setIsAuthReady(true);
+        throw err;
+      }
+      return;
     }
 
-    if (data?.status === 'approved' && data.authMode === 'session_relay' && data.uid) {
+    if (data?.authMode === 'session_relay' && data.uid) {
       const targetUid = String(data.uid);
       const snap = (data.sessionProfile || {}) as Record<string, any>;
       const resolvedName = String(snap.displayName || data.displayName || 'Пользователь Mender');
@@ -2708,7 +2710,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         darkMode: Boolean(snap.darkMode),
         notificationsEnabled: snap.notificationsEnabled !== false,
         soundEnabled: snap.soundEnabled !== false,
-        twoFactorEnabled: Boolean(snap.twoFactorEnabled && snap.pinHash && snap.pinSalt),
+        twoFactorEnabled: Boolean((snap.twoFactorEnabled !== false) && snap.pinHash && snap.pinSalt),
+        qr6CodeEnabled: Boolean(snap.qr6CodeEnabled),
         createdAt: { seconds: Math.floor(nowMs / 1000) },
         updatedAt: { seconds: Math.floor(nowMs / 1000) },
       };
@@ -2728,6 +2731,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pubProfile,
         privProfile
       );
+    }
+  };
+
+  const pollQrLoginStatus = async (sessionId: string, desktopSecret: string): Promise<QrLinkPollResult> => {
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/status'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, desktopSecret }),
+      });
+    } catch {
+      return { status: 'pending' };
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok) {
+      if (data?.status === 'consumed') {
+        return { status: 'consumed', error: data.error || 'QR-код уже был использован' };
+      }
+      if (data?.status === 'expired' || response.status === 404 || response.status === 410) {
+        return { status: 'expired', error: data?.error };
+      }
+      throw new Error(formatQrApiError(response.status, data, 'Ошибка проверки статуса QR-кода'));
+    }
+
+    if (data?.status === 'awaiting_code') {
+      return {
+        status: 'awaiting_code',
+        requires6DigitCode: true,
+        expiresAt: typeof data?.expiresAt === 'number' ? data.expiresAt : undefined,
+        attemptsLeft: typeof data?.attemptsLeft === 'number' ? data.attemptsLeft : 5,
+      };
+    }
+
+    if (data?.status === 'approved' && (data.customToken || data.authMode === 'session_relay') && data.uid) {
+      await completeQrApprovedLogin(data);
       return { status: 'approved' };
     }
 
@@ -2737,6 +2777,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       scannedAt: typeof data?.scannedAt === 'number' ? data.scannedAt : undefined,
       error: typeof data?.error === 'string' ? data.error : undefined,
     };
+  };
+
+  const verifyQrLoginCode = async (
+    sessionId: string,
+    desktopSecret: string,
+    code: string
+  ): Promise<{ status: 'approved' }> => {
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/verify-code'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, desktopSecret, code }),
+      });
+    } catch {
+      throw new Error('Нет соединения с сервером Mender для проверки 6-значного кода');
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok) {
+      const msg = formatQrApiError(response.status, data, 'Неверный 6-значный код подтверждения');
+      const err = new Error(msg) as Error & {
+        status?: string;
+        attemptsLeft?: number;
+        httpStatus?: number;
+      };
+      err.status = typeof data?.status === 'string' ? data.status : undefined;
+      err.attemptsLeft = typeof data?.attemptsLeft === 'number' ? data.attemptsLeft : undefined;
+      err.httpStatus = response.status;
+      throw err;
+    }
+
+    if (data?.status !== 'approved' || !data?.uid) {
+      throw new Error('Некорректный ответ сервера при подтверждении 6-значного кода');
+    }
+
+    await completeQrApprovedLogin(data);
+    return { status: 'approved' };
   };
 
   const cancelQrLoginSession = async (sessionId: string, desktopSecret: string): Promise<void> => {
@@ -2789,10 +2867,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const confirmQrLinkPayload = async (
-    qrPayload: string
-  ): Promise<{ sessionId: string; deviceName: string }> => {
+  const confirmQrLinkPayload = async (qrPayload: string): Promise<QrLinkConfirmResult> => {
     const idToken = await requireMobileCloudIdToken();
+    const require6DigitCode = Boolean(privateData?.qr6CodeEnabled);
     const sessionProfile = {
       displayName: profile?.displayName || auth.currentUser?.displayName || 'Пользователь Mender',
       username: profile?.username || '',
@@ -2803,7 +2880,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       phone: privateData?.phone || auth.currentUser?.phoneNumber || '',
       pinHash: privateData?.pinHash || '',
       pinSalt: privateData?.pinSalt || '',
-      twoFactorEnabled: Boolean(privateData?.twoFactorEnabled && privateData?.pinHash),
+      twoFactorEnabled: Boolean((privateData?.twoFactorEnabled !== false) && privateData?.pinHash),
+      qr6CodeEnabled: require6DigitCode,
       darkMode: Boolean(privateData?.darkMode),
       notificationsEnabled: privateData?.notificationsEnabled !== false,
       soundEnabled: privateData?.soundEnabled !== false,
@@ -2817,7 +2895,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ qrPayload, sessionProfile }),
+        body: JSON.stringify({ qrPayload, sessionProfile, require6DigitCode }),
       });
     } catch {
       throw new Error('Нет подключения к серверу Mender для подтверждения привязки');
@@ -2831,6 +2909,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return {
       sessionId: String(data.sessionId || ''),
       deviceName: String(data.deviceName || 'Mender Desktop'),
+      status: data.status === 'awaiting_code' ? 'awaiting_code' : 'approved',
+      requires6DigitCode: Boolean(data.requires6DigitCode),
+      verificationCode: typeof data.verificationCode === 'string' ? data.verificationCode : undefined,
+      codeExpiresAt: typeof data.codeExpiresAt === 'number' ? data.codeExpiresAt : undefined,
     };
   };
 
@@ -3123,6 +3205,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     darkMode?: boolean;
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
+    qr6CodeEnabled?: boolean;
   }) => {
     if (!firebaseUser || !privateData) return;
     const uid = firebaseUser.uid;
@@ -3133,6 +3216,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       darkMode: updates.darkMode ?? privateData.darkMode,
       notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
       soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
+      qr6CodeEnabled: updates.qr6CodeEnabled ?? Boolean(privateData.qr6CodeEnabled),
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
     setPrivateData(nextPriv);
@@ -3162,6 +3246,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         darkMode: nextPriv.darkMode,
         notificationsEnabled: nextPriv.notificationsEnabled,
         soundEnabled: nextPriv.soundEnabled,
+        qr6CodeEnabled: Boolean(nextPriv.qr6CodeEnabled),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -3881,6 +3966,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         terminateAllOtherSessions,
         createQrLoginSession,
         pollQrLoginStatus,
+        verifyQrLoginCode,
         cancelQrLoginSession,
         inspectQrLinkPayload,
         confirmQrLinkPayload,

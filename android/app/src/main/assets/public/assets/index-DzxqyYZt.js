@@ -3555,7 +3555,7 @@ var AuthProvider = ({ children }) => {
 	*/
 	const formatQrApiError = (status, data, fallbackMsg) => {
 		const rawErr = typeof data?.error === "string" ? data.error : "";
-		if (status === 503 || rawErr.includes("SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED")) return "Сервер привязки по QR временно не настроен (не задан FIREBASE_SERVICE_ACCOUNT_JSON на сервере API). Используйте вход по паролю или Google.";
+		if (status === 503 || rawErr.includes("SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED")) return "Сервер привязки по QR временно недоступен (обновите сервер API или используйте вход по паролю / Google внутри приложения).";
 		return rawErr || fallbackMsg;
 	};
 	const createQrLoginSession = async () => {
@@ -3586,6 +3586,96 @@ var AuthProvider = ({ children }) => {
 			ttlSeconds: Number(data.ttlSeconds || 120)
 		};
 	};
+	const completeQrApprovedLogin = async (data) => {
+		if (data?.customToken && data.uid) {
+			const targetUid = String(data.uid);
+			localStorage.setItem(getPinAttemptsStorageKey(targetUid), "0");
+			localStorage.removeItem(getPinLockoutStorageKey(targetUid));
+			setFailedPinAttempts(0);
+			if (data.requires2FaPin) {
+				setIsPinVerified(false);
+				sessionStorage.removeItem(getPinVerifiedStorageKey(targetUid));
+			} else {
+				setIsPinVerified(true);
+				sessionStorage.setItem(getPinVerifiedStorageKey(targetUid), "true");
+			}
+			setIsAuthReady(false);
+			try {
+				const cred = await signInWithCustomToken(auth, String(data.customToken));
+				setFirebaseUser(cred.user);
+				sendSystemLoginSecurityNotification(targetUid).catch(() => {});
+			} catch (err) {
+				setIsAuthReady(true);
+				throw err;
+			}
+			return;
+		}
+		if (data?.authMode === "session_relay" && data.uid) {
+			const targetUid = String(data.uid);
+			const snap = data.sessionProfile || {};
+			const resolvedName = String(snap.displayName || data.displayName || "Пользователь Mender");
+			const resolvedUsername = String(snap.username || `user_${targetUid.slice(0, 6)}`);
+			const resolvedEmail = String(snap.email || data.email || `${resolvedUsername}@mender.app`);
+			const resolvedAvatar = String(snap.avatarUrl || data.photoURL || `https://ui-avatars.com/api/?name=${encodeURIComponent(resolvedName)}&background=0077FF&color=fff&bold=true`);
+			const nowMs = Date.now();
+			localStorage.setItem(getPinAttemptsStorageKey(targetUid), "0");
+			localStorage.removeItem(getPinLockoutStorageKey(targetUid));
+			setFailedPinAttempts(0);
+			const sessionUser = {
+				uid: targetUid,
+				email: resolvedEmail || null,
+				displayName: resolvedName,
+				photoURL: resolvedAvatar,
+				phoneNumber: typeof snap.phone === "string" && snap.phone ? snap.phone : null
+			};
+			const pubProfile = {
+				uid: targetUid,
+				displayName: resolvedName,
+				username: resolvedUsername,
+				avatarUrl: resolvedAvatar,
+				bio: String(snap.bio || "Привет! Я на связи в Mender."),
+				status: snap.status === "busy" || snap.status === "offline" ? snap.status : "online",
+				privacyLastSeen: "everyone",
+				privacyPhoto: "everyone",
+				privacyCalls: "everyone",
+				followersCount: 0,
+				followingCount: 0,
+				createdAt: { seconds: Math.floor(nowMs / 1e3) },
+				updatedAt: { seconds: Math.floor(nowMs / 1e3) }
+			};
+			const privProfile = {
+				uid: targetUid,
+				email: resolvedEmail,
+				phone: String(snap.phone || ""),
+				pinHash: String(snap.pinHash || ""),
+				pinSalt: String(snap.pinSalt || ""),
+				darkMode: Boolean(snap.darkMode),
+				notificationsEnabled: snap.notificationsEnabled !== false,
+				soundEnabled: snap.soundEnabled !== false,
+				twoFactorEnabled: Boolean(snap.twoFactorEnabled !== false && snap.pinHash && snap.pinSalt),
+				qr6CodeEnabled: Boolean(snap.qr6CodeEnabled),
+				createdAt: { seconds: Math.floor(nowMs / 1e3) },
+				updatedAt: { seconds: Math.floor(nowMs / 1e3) }
+			};
+			const localAccounts = readLocalAccountsMap();
+			localAccounts[targetUid] = {
+				uid: targetUid,
+				normalizedEmail: resolvedEmail.toLowerCase(),
+				publicDoc: {
+					...pubProfile,
+					createdAtMs: nowMs,
+					updatedAtMs: nowMs
+				},
+				privateDoc: {
+					...privProfile,
+					createdAtMs: nowMs,
+					updatedAtMs: nowMs
+				}
+			};
+			writeLocalAccountsMap(localAccounts);
+			persistDirectSessionUser(sessionUser, Boolean(data.requires2FaPin && privProfile.pinHash), pubProfile, privProfile);
+		}
+	};
 	const pollQrLoginStatus = async (sessionId, desktopSecret) => {
 		let response;
 		try {
@@ -3612,21 +3702,14 @@ var AuthProvider = ({ children }) => {
 			};
 			throw new Error(formatQrApiError(response.status, data, "Ошибка проверки статуса QR-кода"));
 		}
-		if (data?.status === "approved" && data.customToken && data.uid) {
-			const targetUid = String(data.uid);
-			localStorage.setItem(getPinAttemptsStorageKey(targetUid), "0");
-			localStorage.removeItem(getPinLockoutStorageKey(targetUid));
-			setFailedPinAttempts(0);
-			if (data.requires2FaPin) {
-				setIsPinVerified(false);
-				sessionStorage.removeItem(getPinVerifiedStorageKey(targetUid));
-			} else {
-				setIsPinVerified(true);
-				sessionStorage.setItem(getPinVerifiedStorageKey(targetUid), "true");
-			}
-			const cred = await signInWithCustomToken(auth, String(data.customToken));
-			setFirebaseUser(cred.user);
-			sendSystemLoginSecurityNotification(targetUid).catch(() => {});
+		if (data?.status === "awaiting_code") return {
+			status: "awaiting_code",
+			requires6DigitCode: true,
+			expiresAt: typeof data?.expiresAt === "number" ? data.expiresAt : void 0,
+			attemptsLeft: typeof data?.attemptsLeft === "number" ? data.attemptsLeft : 5
+		};
+		if (data?.status === "approved" && (data.customToken || data.authMode === "session_relay") && data.uid) {
+			await completeQrApprovedLogin(data);
 			return { status: "approved" };
 		}
 		return {
@@ -3635,6 +3718,34 @@ var AuthProvider = ({ children }) => {
 			scannedAt: typeof data?.scannedAt === "number" ? data.scannedAt : void 0,
 			error: typeof data?.error === "string" ? data.error : void 0
 		};
+	};
+	const verifyQrLoginCode = async (sessionId, desktopSecret, code) => {
+		let response;
+		try {
+			response = await fetch(resolveApiUrl("/api/auth/qr/verify-code"), {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({
+					sessionId,
+					desktopSecret,
+					code
+				})
+			});
+		} catch {
+			throw new Error("Нет соединения с сервером Mender для проверки 6-значного кода");
+		}
+		const data = await response.json().catch(() => null);
+		if (!response.ok) {
+			const msg = formatQrApiError(response.status, data, "Неверный 6-значный код подтверждения");
+			const err = new Error(msg);
+			err.status = typeof data?.status === "string" ? data.status : void 0;
+			err.attemptsLeft = typeof data?.attemptsLeft === "number" ? data.attemptsLeft : void 0;
+			err.httpStatus = response.status;
+			throw err;
+		}
+		if (data?.status !== "approved" || !data?.uid) throw new Error("Некорректный ответ сервера при подтверждении 6-значного кода");
+		await completeQrApprovedLogin(data);
+		return { status: "approved" };
 	};
 	const cancelQrLoginSession = async (sessionId, desktopSecret) => {
 		try {
@@ -3678,6 +3789,23 @@ var AuthProvider = ({ children }) => {
 	};
 	const confirmQrLinkPayload = async (qrPayload) => {
 		const idToken = await requireMobileCloudIdToken();
+		const require6DigitCode = Boolean(privateData?.qr6CodeEnabled);
+		const sessionProfile = {
+			displayName: profile?.displayName || auth.currentUser?.displayName || "Пользователь Mender",
+			username: profile?.username || "",
+			avatarUrl: profile?.avatarUrl || auth.currentUser?.photoURL || "",
+			bio: profile?.bio || "",
+			status: profile?.status || "online",
+			email: privateData?.email || auth.currentUser?.email || "",
+			phone: privateData?.phone || auth.currentUser?.phoneNumber || "",
+			pinHash: privateData?.pinHash || "",
+			pinSalt: privateData?.pinSalt || "",
+			twoFactorEnabled: Boolean(privateData?.twoFactorEnabled !== false && privateData?.pinHash),
+			qr6CodeEnabled: require6DigitCode,
+			darkMode: Boolean(privateData?.darkMode),
+			notificationsEnabled: privateData?.notificationsEnabled !== false,
+			soundEnabled: privateData?.soundEnabled !== false
+		};
 		let response;
 		try {
 			response = await fetch(resolveApiUrl("/api/auth/qr/confirm"), {
@@ -3686,7 +3814,11 @@ var AuthProvider = ({ children }) => {
 					"Content-Type": "application/json",
 					Authorization: `Bearer ${idToken}`
 				},
-				body: JSON.stringify({ qrPayload })
+				body: JSON.stringify({
+					qrPayload,
+					sessionProfile,
+					require6DigitCode
+				})
 			});
 		} catch {
 			throw new Error("Нет подключения к серверу Mender для подтверждения привязки");
@@ -3695,7 +3827,11 @@ var AuthProvider = ({ children }) => {
 		if (!response.ok || !data?.ok) throw new Error(formatQrApiError(response.status, data, "Не удалось подтвердить привязку устройства"));
 		return {
 			sessionId: String(data.sessionId || ""),
-			deviceName: String(data.deviceName || "Mender Desktop")
+			deviceName: String(data.deviceName || "Mender Desktop"),
+			status: data.status === "awaiting_code" ? "awaiting_code" : "approved",
+			requires6DigitCode: Boolean(data.requires6DigitCode),
+			verificationCode: typeof data.verificationCode === "string" ? data.verificationCode : void 0,
+			codeExpiresAt: typeof data.codeExpiresAt === "number" ? data.codeExpiresAt : void 0
 		};
 	};
 	const cancelQrLinkByMobile = async (qrPayload) => {
@@ -3916,6 +4052,7 @@ var AuthProvider = ({ children }) => {
 			darkMode: updates.darkMode ?? privateData.darkMode,
 			notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
 			soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
+			qr6CodeEnabled: updates.qr6CodeEnabled ?? Boolean(privateData.qr6CodeEnabled),
 			updatedAt: { seconds: Math.floor(Date.now() / 1e3) }
 		};
 		setPrivateData(nextPriv);
@@ -3941,6 +4078,7 @@ var AuthProvider = ({ children }) => {
 				darkMode: nextPriv.darkMode,
 				notificationsEnabled: nextPriv.notificationsEnabled,
 				soundEnabled: nextPriv.soundEnabled,
+				qr6CodeEnabled: Boolean(nextPriv.qr6CodeEnabled),
 				updatedAt: serverTimestamp()
 			});
 		} catch (err) {
@@ -4465,6 +4603,7 @@ var AuthProvider = ({ children }) => {
 			terminateAllOtherSessions,
 			createQrLoginSession,
 			pollQrLoginStatus,
+			verifyQrLoginCode,
 			cancelQrLoginSession,
 			inspectQrLinkPayload,
 			confirmQrLinkPayload,
@@ -12926,7 +13065,7 @@ var import_browser = /* @__PURE__ */ __toESM((/* @__PURE__ */ __commonJSMin(((ex
 	});
 })))(), 1);
 var AuthScreen = () => {
-	const { firebaseUser, profile, privateData, themeMode, customThemeBgColor, setThemeMode, setCustomThemeBgColor, isPinVerified, needsOnboarding, failedPinAttempts, maxPinAttempts, pinLockoutSecondsLeft, authError, clearAuthError, loginWithEmailAccount, requestPasswordRecoveryChallenge, resetForgottenPassword, registerWithEmailAccount, loginWithGoogle, sendPhoneOtp, confirmPhoneOtp, completeOnboardingProfile, verifySessionPin, createQrLoginSession, pollQrLoginStatus, cancelQrLoginSession, logout } = useAuth();
+	const { firebaseUser, profile, privateData, themeMode, customThemeBgColor, setThemeMode, setCustomThemeBgColor, isPinVerified, needsOnboarding, failedPinAttempts, maxPinAttempts, pinLockoutSecondsLeft, authError, clearAuthError, loginWithEmailAccount, requestPasswordRecoveryChallenge, resetForgottenPassword, registerWithEmailAccount, loginWithGoogle, sendPhoneOtp, confirmPhoneOtp, completeOnboardingProfile, verifySessionPin, createQrLoginSession, pollQrLoginStatus, verifyQrLoginCode, cancelQrLoginSession, logout } = useAuth();
 	const [entryScreen, setEntryScreen] = (0, import_react.useState)("login");
 	const [loginIdentifier, setLoginIdentifier] = (0, import_react.useState)("");
 	const [emailInput, setEmailInput] = (0, import_react.useState)("");
@@ -12948,6 +13087,9 @@ var AuthScreen = () => {
 	const [qrImageDataUrl, setQrImageDataUrl] = (0, import_react.useState)(null);
 	const [qrStatus, setQrStatus] = (0, import_react.useState)("idle");
 	const [qrError, setQrError] = (0, import_react.useState)(null);
+	const [qr6CodeInput, setQr6CodeInput] = (0, import_react.useState)("");
+	const [qr6CodeAttemptsLeft, setQr6CodeAttemptsLeft] = (0, import_react.useState)(5);
+	const [isVerifyingQr6Code, setIsVerifyingQr6Code] = (0, import_react.useState)(false);
 	const [qrNowMs, setQrNowMs] = (0, import_react.useState)(() => Date.now());
 	const [showQrUriFallback, setShowQrUriFallback] = (0, import_react.useState)(false);
 	const [qrUriCopied, setQrUriCopied] = (0, import_react.useState)(false);
@@ -12976,7 +13118,7 @@ var AuthScreen = () => {
 	}, [qrChallenge, qrStatus]);
 	const cancelCurrentActiveQrSession = async () => {
 		const cur = activeQrSessionRef.current;
-		if (cur && (cur.status === "pending" || cur.status === "scanned")) {
+		if (cur && (cur.status === "pending" || cur.status === "scanned" || cur.status === "awaiting_code")) {
 			activeQrSessionRef.current = null;
 			await cancelQrLoginSession(cur.sessionId, cur.desktopSecret);
 		}
@@ -12985,6 +13127,9 @@ var AuthScreen = () => {
 		const reqId = ++qrSessionRequestIdRef.current;
 		resetMessages();
 		setQrError(null);
+		setQr6CodeInput("");
+		setQr6CodeAttemptsLeft(5);
+		setIsVerifyingQr6Code(false);
 		setQrUriCopied(false);
 		setQrStatus("loading");
 		await cancelCurrentActiveQrSession();
@@ -13031,13 +13176,41 @@ var AuthScreen = () => {
 		setQrImageDataUrl(null);
 		setQrStatus("idle");
 		setQrError(null);
+		setQr6CodeInput("");
+		setQr6CodeAttemptsLeft(5);
+		setIsVerifyingQr6Code(false);
 		setShowQrUriFallback(false);
 		resetMessages();
 		setEntryScreen("login");
 	};
+	const handleVerifyQr6Code = async (e) => {
+		e.preventDefault();
+		if (!qrChallenge || isVerifyingQr6Code) return;
+		const cleanCode = qr6CodeInput.replace(/\D/g, "");
+		if (cleanCode.length !== 6) {
+			setQrError("Введите все 6 цифр кода подтверждения с телефона");
+			return;
+		}
+		setIsVerifyingQr6Code(true);
+		setQrError(null);
+		try {
+			await verifyQrLoginCode(qrChallenge.sessionId, qrChallenge.desktopSecret, cleanCode);
+			setQrStatus("approved");
+			setQrError(null);
+		} catch (err) {
+			setQr6CodeInput("");
+			if (typeof err?.attemptsLeft === "number") setQr6CodeAttemptsLeft(err.attemptsLeft);
+			if (err?.status === "cancelled" || err?.httpStatus === 429) setQrStatus("cancelled");
+			else if (err?.status === "expired") setQrStatus("expired");
+			else if (err?.status === "consumed") setQrStatus("consumed");
+			setQrError(err?.message || "Неверный 6-значный код подтверждения");
+		} finally {
+			setIsVerifyingQr6Code(false);
+		}
+	};
 	(0, import_react.useEffect)(() => {
 		if (entryScreen !== "qr" || !qrChallenge) return;
-		if (qrStatus !== "pending" && qrStatus !== "scanned") return;
+		if (qrStatus !== "pending" && qrStatus !== "scanned" && qrStatus !== "awaiting_code") return;
 		const timer = window.setInterval(() => {
 			const now = Date.now();
 			setQrNowMs(now);
@@ -13064,7 +13237,16 @@ var AuthScreen = () => {
 				const res = await pollQrLoginStatus(qrChallenge.sessionId, qrChallenge.desktopSecret);
 				if (stopped) return;
 				if (res.status === "scanned") setQrStatus("scanned");
-				else if (res.status === "approved") {
+				else if (res.status === "awaiting_code") {
+					setQrStatus("awaiting_code");
+					setQr6CodeInput("");
+					setQr6CodeAttemptsLeft(res.attemptsLeft ?? 5);
+					if (res.expiresAt) setQrChallenge((prev) => prev ? {
+						...prev,
+						expiresAt: res.expiresAt
+					} : prev);
+					setQrError(null);
+				} else if (res.status === "approved") {
 					setQrStatus("approved");
 					setQrError(null);
 				} else if (res.status === "cancelled") {
@@ -13102,7 +13284,7 @@ var AuthScreen = () => {
 	(0, import_react.useEffect)(() => {
 		return () => {
 			const cur = activeQrSessionRef.current;
-			if (cur && (cur.status === "pending" || cur.status === "scanned")) cancelQrLoginSession(cur.sessionId, cur.desktopSecret).catch(() => {});
+			if (cur && (cur.status === "pending" || cur.status === "scanned" || cur.status === "awaiting_code")) cancelQrLoginSession(cur.sessionId, cur.desktopSecret).catch(() => {});
 		};
 	}, [cancelQrLoginSession]);
 	if (firebaseUser && !needsOnboarding && privateData?.pinHash && !isPinVerified) {
@@ -14093,6 +14275,70 @@ var AuthScreen = () => {
 										})()
 									})]
 								})] }),
+								qrStatus === "awaiting_code" && qrChallenge && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+									onSubmit: handleVerifyQr6Code,
+									className: "w-full space-y-3 py-2",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											className: "w-12 h-12 rounded-2xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center mx-auto",
+											children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-6 h-6" })
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "space-y-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+												className: "text-sm font-bold text-[#19191A]",
+												children: "Введите 6-код с телефона"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-xs text-[#626D7A] leading-relaxed",
+												children: "На этом аккаунте включено подтверждение 6-значным кодом. Введите одноразовый код, который появился на телефоне."
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between text-[11px] px-1",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "text-[#626D7A]",
+												children: [
+													"Осталось попыток:",
+													" ",
+													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("strong", {
+														className: qr6CodeAttemptsLeft <= 2 ? "text-[#E64646]" : "text-[#19191A]",
+														children: [qr6CodeAttemptsLeft, " из 5"]
+													})
+												]
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "font-mono font-bold text-[#19191A] bg-white border border-[#E1E3E6] px-2 py-0.5 rounded-full",
+												children: (() => {
+													const sec = Math.max(0, Math.ceil((qrChallenge.expiresAt - qrNowMs) / 1e3));
+													return `${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
+												})()
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+											type: "text",
+											inputMode: "numeric",
+											maxLength: 6,
+											autoFocus: true,
+											disabled: isVerifyingQr6Code,
+											value: qr6CodeInput,
+											onChange: (e) => {
+												setQrError(null);
+												setQr6CodeInput(e.target.value.replace(/\D/g, "").slice(0, 6));
+											},
+											placeholder: "000000",
+											className: "v7-input text-center text-xl tracking-[0.42em] font-mono font-bold"
+										}),
+										qrError && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "p-2.5 rounded-xl bg-[#FFEAEA] border border-[#E64646]/30 text-[#E64646] text-xs font-medium flex items-center gap-2 text-left",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleAlert, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: qrError })]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+											type: "submit",
+											disabled: isVerifyingQr6Code || qr6CodeInput.length !== 6,
+											className: "v7-btn justify-center py-2.5",
+											children: isVerifyingQr6Code ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LoaderCircle, { className: "w-4 h-4 animate-spin shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Проверка 6-кода..." })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Подтвердить и открыть аккаунт" })] })
+										})
+									]
+								}),
 								qrStatus === "approved" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 									className: "w-56 h-56 rounded-2xl bg-white border border-[#E1E3E6] flex flex-col items-center justify-center gap-2.5 px-4",
 									children: [
@@ -26289,6 +26535,8 @@ var QrLinkScannerModal = ({ onClose, onLinked }) => {
 	const [manualInput, setManualInput] = (0, import_react.useState)("");
 	const [scannedPayload, setScannedPayload] = (0, import_react.useState)("");
 	const [inspectResult, setInspectResult] = (0, import_react.useState)(null);
+	const [confirmResult, setConfirmResult] = (0, import_react.useState)(null);
+	const [codeCopied, setCodeCopied] = (0, import_react.useState)(false);
 	const [linkedDeviceName, setLinkedDeviceName] = (0, import_react.useState)("");
 	const [errorText, setErrorText] = (0, import_react.useState)(null);
 	const [nowMs, setNowMs] = (0, import_react.useState)(() => Date.now());
@@ -26505,6 +26753,8 @@ var QrLinkScannerModal = ({ onClose, onLinked }) => {
 		try {
 			const result = await confirmQrLinkPayload(scannedPayload);
 			if (!isMountedRef.current) return;
+			setConfirmResult(result);
+			setCodeCopied(false);
 			setLinkedDeviceName(result.deviceName);
 			setStep("success");
 			onLinked?.(result);
@@ -26523,6 +26773,8 @@ var QrLinkScannerModal = ({ onClose, onLinked }) => {
 		setErrorText(null);
 		setScannedPayload("");
 		setInspectResult(null);
+		setConfirmResult(null);
+		setCodeCopied(false);
 		setManualInput("");
 		setStep("scanning");
 	};
@@ -26743,36 +26995,78 @@ var QrLinkScannerModal = ({ onClose, onLinked }) => {
 						]
 					}),
 					step === "success" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "py-5 text-center space-y-3",
-						children: [
+						className: "py-4 text-center space-y-3.5",
+						children: [confirmResult?.requires6DigitCode && confirmResult.verificationCode ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-								className: "w-14 h-14 rounded-2xl bg-[#E8F8E8] text-[#4BB34B] flex items-center justify-center mx-auto",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-8 h-8" })
+								className: "w-14 h-14 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto",
+								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-7 h-7" })
 							}),
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "space-y-1",
 								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", {
 									className: "text-base font-bold text-[#19191A]",
-									children: "Устройство привязано!"
+									children: "Введите 6-код на компьютере"
 								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
 									className: "text-xs text-[#626D7A] leading-relaxed",
 									children: [
-										"Компьютер ",
+										"Для завершения входа на ",
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
 											className: "text-[#19191A]",
 											children: linkedDeviceName
 										}),
-										" получил одноразовое разрешение и выполняет вход в ваш аккаунт."
+										" введите этот одноразовый код:"
 									]
 								})]
 							}),
-							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-								type: "button",
-								onClick: onClose,
-								className: "v7-btn justify-center py-2.5 mt-2",
-								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Готово" })
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "p-4 rounded-2xl bg-[#F7F9FC] border border-[#B8D9FF] space-y-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "text-3xl font-mono font-extrabold tracking-[0.25em] text-[#0077FF] select-all",
+									children: [
+										confirmResult.verificationCode.slice(0, 3),
+										" ",
+										confirmResult.verificationCode.slice(3)
+									]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									onClick: () => {
+										navigator.clipboard?.writeText(confirmResult.verificationCode || "").catch(() => {});
+										setCodeCopied(true);
+										setTimeout(() => setCodeCopied(false), 2e3);
+									},
+									className: "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-[#E1E3E6] text-xs font-semibold text-[#0077FF] cursor-pointer hover:bg-[#F0F6FF]",
+									children: [codeCopied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Copy, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: codeCopied ? "Код скопирован" : "Скопировать код" })]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+								className: "text-[11px] text-[#818C99]",
+								children: "Никому не передавайте этот код. Аккаунт на ПК откроется сразу после ввода кода."
 							})
-						]
+						] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-14 h-14 rounded-2xl bg-[#E8F8E8] text-[#4BB34B] flex items-center justify-center mx-auto",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(CircleCheck, { className: "w-8 h-8" })
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", {
+								className: "text-base font-bold text-[#19191A]",
+								children: "Устройство привязано!"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+								className: "text-xs text-[#626D7A] leading-relaxed",
+								children: [
+									"Компьютер ",
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("strong", {
+										className: "text-[#19191A]",
+										children: linkedDeviceName
+									}),
+									" получил одноразовое разрешение и выполняет вход в ваш аккаунт."
+								]
+							})]
+						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: onClose,
+							className: "v7-btn justify-center py-2.5 mt-2",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Готово" })
+						})]
 					}),
 					step === "error" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "space-y-4",
@@ -41403,6 +41697,8 @@ var SettingsView = () => {
 	const [newPin, setNewPin] = (0, import_react.useState)("");
 	const [pinSavedMessage, setPinSavedMessage] = (0, import_react.useState)(null);
 	const [pinErrorMessage, setPinErrorMessage] = (0, import_react.useState)(null);
+	const [qr6CodeBusy, setQr6CodeBusy] = (0, import_react.useState)(false);
+	const [qr6CodeSavedMessage, setQr6CodeSavedMessage] = (0, import_react.useState)(null);
 	const [postContent, setPostContent] = (0, import_react.useState)("");
 	const [selectedFile, setSelectedFile] = (0, import_react.useState)(null);
 	const [previewUrl, setPreviewUrl] = (0, import_react.useState)(null);
@@ -42362,7 +42658,7 @@ var SettingsView = () => {
 										{
 											id: "password_2fa",
 											title: "Пароль и 2FA PIN-код",
-											subtitle: hasPin ? "Пароль + 2FA PIN активен" : "Настройка защиты входа",
+											subtitle: hasPin && privateData?.qr6CodeEnabled ? "2FA PIN + 6-код для QR активны" : hasPin ? "Пароль + 2FA PIN активен" : privateData?.qr6CodeEnabled ? "6-код для входа по QR включён" : "Настройка защиты входа",
 											icon: Shield,
 											color: "bg-[#2EA043]/12 text-[#2EA043]"
 										},
@@ -42892,68 +43188,107 @@ var SettingsView = () => {
 											})]
 										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
-												className: "text-base font-bold text-[#19191A]",
-												children: "Двухфакторная защита (2FA PIN-код)"
-											}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
-												className: "text-xs text-[#818C99] mt-0.5",
-												children: hasPin ? "2FA PIN-код активен (PBKDF2-SHA256) и защищает вход и экран блокировки" : "Установите PIN-код (4–8 цифр) для двухфакторной защиты и блокировки экрана"
-											})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
-												onSubmit: handleSavePin,
-												className: "space-y-3",
-												children: [
-													hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-														type: "password",
-														inputMode: "numeric",
-														maxLength: 8,
-														value: currentPin,
-														onChange: (e) => setCurrentPin(e.target.value.replace(/\D/g, "")),
-														placeholder: "Введите текущий PIN-код для подтверждения *",
-														className: "v7-input font-mono"
-													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-														type: "password",
-														inputMode: "numeric",
-														maxLength: 8,
-														value: newPin,
-														onChange: (e) => setNewPin(e.target.value.replace(/\D/g, "")),
-														placeholder: "Введите новый PIN-код (4–8 цифр)",
-														className: "v7-input font-mono"
-													}),
-													pinErrorMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-														className: "text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2",
-														children: pinErrorMessage
-													}),
-													pinSavedMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+											children: [
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h2", {
+													className: "text-base font-bold text-[#19191A]",
+													children: "Двухфакторная защита (2FA PIN-код)"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+													className: "text-xs text-[#818C99] mt-0.5",
+													children: hasPin ? "2FA PIN-код активен (PBKDF2-SHA256) и защищает вход и экран блокировки" : "Установите PIN-код (4–8 цифр) для двухфакторной защиты и блокировки экрана"
+												})] }),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("form", {
+													onSubmit: handleSavePin,
+													className: "space-y-3",
+													children: [
+														hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+															type: "password",
+															inputMode: "numeric",
+															maxLength: 8,
+															value: currentPin,
+															onChange: (e) => setCurrentPin(e.target.value.replace(/\D/g, "")),
+															placeholder: "Введите текущий PIN-код для подтверждения *",
+															className: "v7-input font-mono"
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+															type: "password",
+															inputMode: "numeric",
+															maxLength: 8,
+															value: newPin,
+															onChange: (e) => setNewPin(e.target.value.replace(/\D/g, "")),
+															placeholder: "Введите новый PIN-код (4–8 цифр)",
+															className: "v7-input font-mono"
+														}),
+														pinErrorMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+															className: "text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2",
+															children: pinErrorMessage
+														}),
+														pinSavedMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+															className: "text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2",
+															children: pinSavedMessage
+														}),
+														/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															className: "v7-btn-list",
+															children: [
+																/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																	type: "submit",
+																	disabled: newPin.length < 4 || hasPin && currentPin.length < 4,
+																	className: "v7-btn",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: hasPin ? "Обновить 2FA PIN-код" : "Включить 2FA PIN-код" })]
+																}),
+																hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																	type: "button",
+																	onClick: lockSessionWithPin,
+																	className: "v7-btn-secondary",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4 shrink-0 text-[#0077FF]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Заблокировать экран сейчас" })]
+																}),
+																hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+																	type: "button",
+																	disabled: currentPin.length < 4,
+																	onClick: handleDisablePin,
+																	className: "v7-btn-danger disabled:opacity-40",
+																	children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Отключить 2FA PIN-код" })]
+																})
+															]
+														})
+													]
+												}),
+												/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+													className: "pt-3 border-t border-[#ECEEF2] space-y-2",
+													children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+														className: "flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]",
+														children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+															className: "min-w-0",
+															children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+																className: "text-xs font-bold text-[#19191A] flex items-center gap-1.5",
+																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(QrCode, { className: "w-4 h-4 text-[#0077FF] shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "6-код подтверждения при входе по QR" })]
+															}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+																className: "text-[11px] text-[#818C99] mt-0.5 leading-relaxed",
+																children: "Если включено, после сканирования QR-кода компьютер запросит одноразовый 6-значный код с вашего телефона перед открытием аккаунта."
+															})]
+														}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+															type: "button",
+															disabled: qr6CodeBusy || !privateData,
+															onClick: async () => {
+																if (!privateData) return;
+																const nextVal = !Boolean(privateData.qr6CodeEnabled);
+																setQr6CodeBusy(true);
+																setQr6CodeSavedMessage(null);
+																try {
+																	await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
+																	setQr6CodeSavedMessage(nextVal ? "6-код подтверждения при входе по QR включён." : "6-код подтверждения при входе по QR отключён.");
+																} finally {
+																	setQr6CodeBusy(false);
+																}
+															},
+															className: `px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${privateData?.qr6CodeEnabled ? "bg-[#0077FF] text-white hover:bg-[#0066EA]" : "bg-white border border-[#D3D8DF] text-[#19191A] hover:bg-[#F0F2F5]"}`,
+															children: qr6CodeBusy ? "Сохранение..." : privateData?.qr6CodeEnabled ? "Включено" : "Выключено"
+														})]
+													}), qr6CodeSavedMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2",
-														children: pinSavedMessage
-													}),
-													/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-														className: "v7-btn-list",
-														children: [
-															/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																type: "submit",
-																disabled: newPin.length < 4 || hasPin && currentPin.length < 4,
-																className: "v7-btn",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: hasPin ? "Обновить 2FA PIN-код" : "Включить 2FA PIN-код" })]
-															}),
-															hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																type: "button",
-																onClick: lockSessionWithPin,
-																className: "v7-btn-secondary",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-4 h-4 shrink-0 text-[#0077FF]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Заблокировать экран сейчас" })]
-															}),
-															hasPin && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
-																type: "button",
-																disabled: currentPin.length < 4,
-																onClick: handleDisablePin,
-																className: "v7-btn-danger disabled:opacity-40",
-																children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(KeyRound, { className: "w-4 h-4 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Отключить 2FA PIN-код" })]
-															})
-														]
-													})
-												]
-											})]
+														children: qr6CodeSavedMessage
+													})]
+												})
+											]
 										})]
 									}),
 									activeDesktopSettingsTab === "sessions" && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -43619,7 +43954,7 @@ var SettingsView = () => {
 			showQrScannerModal && /* @__PURE__ */ (0, import_jsx_runtime.jsx)(QrLinkScannerModal, {
 				onClose: () => setShowQrScannerModal(false),
 				onLinked: (res) => {
-					setQrLinkSuccessToast(`Устройство «${res.deviceName}» подтверждено и подключается к вашему аккаунту.`);
+					setQrLinkSuccessToast(res.requires6DigitCode && res.verificationCode ? `Для входа на «${res.deviceName}» введите 6-код: ${res.verificationCode}` : `Устройство «${res.deviceName}» подтверждено и подключается к вашему аккаунту.`);
 				}
 			})
 		]
@@ -45432,11 +45767,11 @@ var __vitePreload = function preload(baseModule, deps, importerUrl) {
 	});
 };
 // node_modules/@capacitor/app/dist/esm/index.js
-var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-04G_bZeN.js").then((m) => new m.AppWeb()), []) });
+var App$1 = registerPlugin("App", { web: () => __vitePreload(() => import("./web-DB_cRQxn.js").then((m) => new m.AppWeb()), []) });
 // node_modules/@capacitor/network/dist/esm/index.js
-var Network = registerPlugin("Network", { web: () => __vitePreload(() => import("./web-Dz7ZjWuW.js").then((m) => new m.NetworkWeb()), []) });
+var Network = registerPlugin("Network", { web: () => __vitePreload(() => import("./web-Cbbicmgk.js").then((m) => new m.NetworkWeb()), []) });
 // node_modules/@capacitor/splash-screen/dist/esm/index.js
-var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-D_c83KQJ.js").then((m) => new m.SplashScreenWeb()), []) });
+var SplashScreen = registerPlugin("SplashScreen", { web: () => __vitePreload(() => import("./web-C9-F0AVn.js").then((m) => new m.SplashScreenWeb()), []) });
 // node_modules/@capacitor/status-bar/dist/esm/definitions.js
 var Style;
 (function(Style) {

@@ -56,6 +56,7 @@ export const AuthScreen: React.FC = () => {
     verifySessionPin,
     createQrLoginSession,
     pollQrLoginStatus,
+    verifyQrLoginCode,
     cancelQrLoginSession,
     logout,
   } = useAuth();
@@ -97,9 +98,21 @@ export const AuthScreen: React.FC = () => {
   const [qrChallenge, setQrChallenge] = useState<QrLinkSessionChallenge | null>(null);
   const [qrImageDataUrl, setQrImageDataUrl] = useState<string | null>(null);
   const [qrStatus, setQrStatus] = useState<
-    'idle' | 'loading' | 'pending' | 'scanned' | 'approved' | 'cancelled' | 'expired' | 'consumed' | 'error'
+    | 'idle'
+    | 'loading'
+    | 'pending'
+    | 'scanned'
+    | 'awaiting_code'
+    | 'approved'
+    | 'cancelled'
+    | 'expired'
+    | 'consumed'
+    | 'error'
   >('idle');
   const [qrError, setQrError] = useState<string | null>(null);
+  const [qr6CodeInput, setQr6CodeInput] = useState('');
+  const [qr6CodeAttemptsLeft, setQr6CodeAttemptsLeft] = useState(5);
+  const [isVerifyingQr6Code, setIsVerifyingQr6Code] = useState(false);
   const [qrNowMs, setQrNowMs] = useState(() => Date.now());
   const [showQrUriFallback, setShowQrUriFallback] = useState(false);
   const [qrUriCopied, setQrUriCopied] = useState(false);
@@ -143,7 +156,7 @@ export const AuthScreen: React.FC = () => {
 
   const cancelCurrentActiveQrSession = async () => {
     const cur = activeQrSessionRef.current;
-    if (cur && (cur.status === 'pending' || cur.status === 'scanned')) {
+    if (cur && (cur.status === 'pending' || cur.status === 'scanned' || cur.status === 'awaiting_code')) {
       activeQrSessionRef.current = null;
       await cancelQrLoginSession(cur.sessionId, cur.desktopSecret);
     }
@@ -153,6 +166,9 @@ export const AuthScreen: React.FC = () => {
     const reqId = ++qrSessionRequestIdRef.current;
     resetMessages();
     setQrError(null);
+    setQr6CodeInput('');
+    setQr6CodeAttemptsLeft(5);
+    setIsVerifyingQr6Code(false);
     setQrUriCopied(false);
     setQrStatus('loading');
     await cancelCurrentActiveQrSession();
@@ -201,15 +217,51 @@ export const AuthScreen: React.FC = () => {
     setQrImageDataUrl(null);
     setQrStatus('idle');
     setQrError(null);
+    setQr6CodeInput('');
+    setQr6CodeAttemptsLeft(5);
+    setIsVerifyingQr6Code(false);
     setShowQrUriFallback(false);
     resetMessages();
     setEntryScreen('login');
   };
 
+  const handleVerifyQr6Code = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!qrChallenge || isVerifyingQr6Code) return;
+    const cleanCode = qr6CodeInput.replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setQrError('Введите все 6 цифр кода подтверждения с телефона');
+      return;
+    }
+
+    setIsVerifyingQr6Code(true);
+    setQrError(null);
+    try {
+      await verifyQrLoginCode(qrChallenge.sessionId, qrChallenge.desktopSecret, cleanCode);
+      setQrStatus('approved');
+      setQrError(null);
+    } catch (err: any) {
+      setQr6CodeInput('');
+      if (typeof err?.attemptsLeft === 'number') {
+        setQr6CodeAttemptsLeft(err.attemptsLeft);
+      }
+      if (err?.status === 'cancelled' || err?.httpStatus === 429) {
+        setQrStatus('cancelled');
+      } else if (err?.status === 'expired') {
+        setQrStatus('expired');
+      } else if (err?.status === 'consumed') {
+        setQrStatus('consumed');
+      }
+      setQrError(err?.message || 'Неверный 6-значный код подтверждения');
+    } finally {
+      setIsVerifyingQr6Code(false);
+    }
+  };
+
   // Countdown timer for active QR challenge
   useEffect(() => {
     if (entryScreen !== 'qr' || !qrChallenge) return;
-    if (qrStatus !== 'pending' && qrStatus !== 'scanned') return;
+    if (qrStatus !== 'pending' && qrStatus !== 'scanned' && qrStatus !== 'awaiting_code') return;
 
     const timer = window.setInterval(() => {
       const now = Date.now();
@@ -239,6 +291,14 @@ export const AuthScreen: React.FC = () => {
         if (stopped) return;
         if (res.status === 'scanned') {
           setQrStatus('scanned');
+        } else if (res.status === 'awaiting_code') {
+          setQrStatus('awaiting_code');
+          setQr6CodeInput('');
+          setQr6CodeAttemptsLeft(res.attemptsLeft ?? 5);
+          if (res.expiresAt) {
+            setQrChallenge(prev => (prev ? { ...prev, expiresAt: res.expiresAt! } : prev));
+          }
+          setQrError(null);
         } else if (res.status === 'approved') {
           setQrStatus('approved');
           setQrError(null);
@@ -276,7 +336,7 @@ export const AuthScreen: React.FC = () => {
   useEffect(() => {
     return () => {
       const cur = activeQrSessionRef.current;
-      if (cur && (cur.status === 'pending' || cur.status === 'scanned')) {
+      if (cur && (cur.status === 'pending' || cur.status === 'scanned' || cur.status === 'awaiting_code')) {
         cancelQrLoginSession(cur.sessionId, cur.desktopSecret).catch(() => {});
       }
     };
@@ -1400,6 +1460,77 @@ export const AuthScreen: React.FC = () => {
                     </span>
                   </div>
                 </>
+              )}
+
+              {qrStatus === 'awaiting_code' && qrChallenge && (
+                <form onSubmit={handleVerifyQr6Code} className="w-full space-y-3 py-2">
+                  <div className="w-12 h-12 rounded-2xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                    <KeyRound className="w-6 h-6" />
+                  </div>
+                  <div className="space-y-1">
+                    <div className="text-sm font-bold text-[#19191A]">
+                      Введите 6-код с телефона
+                    </div>
+                    <p className="text-xs text-[#626D7A] leading-relaxed">
+                      На этом аккаунте включено подтверждение 6-значным кодом. Введите одноразовый код, который появился на телефоне.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center justify-between text-[11px] px-1">
+                    <span className="text-[#626D7A]">
+                      Осталось попыток:{' '}
+                      <strong className={qr6CodeAttemptsLeft <= 2 ? 'text-[#E64646]' : 'text-[#19191A]'}>
+                        {qr6CodeAttemptsLeft} из 5
+                      </strong>
+                    </span>
+                    <span className="font-mono font-bold text-[#19191A] bg-white border border-[#E1E3E6] px-2 py-0.5 rounded-full">
+                      {(() => {
+                        const sec = Math.max(0, Math.ceil((qrChallenge.expiresAt - qrNowMs) / 1000));
+                        return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+                      })()}
+                    </span>
+                  </div>
+
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    autoFocus
+                    disabled={isVerifyingQr6Code}
+                    value={qr6CodeInput}
+                    onChange={e => {
+                      setQrError(null);
+                      setQr6CodeInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                    }}
+                    placeholder="000000"
+                    className="v7-input text-center text-xl tracking-[0.42em] font-mono font-bold"
+                  />
+
+                  {qrError && (
+                    <div className="p-2.5 rounded-xl bg-[#FFEAEA] border border-[#E64646]/30 text-[#E64646] text-xs font-medium flex items-center gap-2 text-left">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{qrError}</span>
+                    </div>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isVerifyingQr6Code || qr6CodeInput.length !== 6}
+                    className="v7-btn justify-center py-2.5"
+                  >
+                    {isVerifyingQr6Code ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span>Проверка 6-кода...</span>
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 className="w-4 h-4 shrink-0" />
+                        <span>Подтвердить и открыть аккаунт</span>
+                      </>
+                    )}
+                  </button>
+                </form>
               )}
 
               {qrStatus === 'approved' && (

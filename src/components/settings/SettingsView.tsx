@@ -232,6 +232,8 @@ export const SettingsView: React.FC = () => {
   const [newPin, setNewPin] = useState('');
   const [pinSavedMessage, setPinSavedMessage] = useState<string | null>(null);
   const [pinErrorMessage, setPinErrorMessage] = useState<string | null>(null);
+  const [qr6CodeBusy, setQr6CodeBusy] = useState(false);
+  const [qr6CodeSavedMessage, setQr6CodeSavedMessage] = useState<string | null>(null);
 
   // New Post / Video Composer inside Profile
   const [postContent, setPostContent] = useState('');
@@ -1459,7 +1461,14 @@ export const SettingsView: React.FC = () => {
                     {
                       id: 'password_2fa' as const,
                       title: 'Пароль и 2FA PIN-код',
-                      subtitle: hasPin ? 'Пароль + 2FA PIN активен' : 'Настройка защиты входа',
+                      subtitle:
+                        hasPin && privateData?.qr6CodeEnabled
+                          ? '2FA PIN + 6-код для QR активны'
+                          : hasPin
+                          ? 'Пароль + 2FA PIN активен'
+                          : privateData?.qr6CodeEnabled
+                          ? '6-код для входа по QR включён'
+                          : 'Настройка защиты входа',
                       icon: Shield,
                       color: 'bg-[#2EA043]/12 text-[#2EA043]',
                     },
@@ -2140,6 +2149,57 @@ export const SettingsView: React.FC = () => {
                           )}
                         </div>
                       </form>
+
+                      <div className="pt-3 border-t border-[#ECEEF2] space-y-2">
+                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
+                              <QrCode className="w-4 h-4 text-[#0077FF] shrink-0" />
+                              <span>6-код подтверждения при входе по QR</span>
+                            </div>
+                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
+                              Если включено, после сканирования QR-кода компьютер запросит одноразовый 6-значный код с вашего телефона перед открытием аккаунта.
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={qr6CodeBusy || !privateData}
+                            onClick={async () => {
+                              if (!privateData) return;
+                              const nextVal = !Boolean(privateData.qr6CodeEnabled);
+                              setQr6CodeBusy(true);
+                              setQr6CodeSavedMessage(null);
+                              try {
+                                await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
+                                setQr6CodeSavedMessage(
+                                  nextVal
+                                    ? '6-код подтверждения при входе по QR включён.'
+                                    : '6-код подтверждения при входе по QR отключён.'
+                                );
+                              } finally {
+                                setQr6CodeBusy(false);
+                              }
+                            }}
+                            className={`px-3.5 py-2 rounded-xl text-xs font-bold shrink-0 cursor-pointer transition-colors disabled:opacity-50 ${
+                              privateData?.qr6CodeEnabled
+                                ? 'bg-[#0077FF] text-white hover:bg-[#0066EA]'
+                                : 'bg-white border border-[#D3D8DF] text-[#19191A] hover:bg-[#F0F2F5]'
+                            }`}
+                          >
+                            {qr6CodeBusy
+                              ? 'Сохранение...'
+                              : privateData?.qr6CodeEnabled
+                              ? 'Включено'
+                              : 'Выключено'}
+                          </button>
+                        </div>
+
+                        {qr6CodeSavedMessage && (
+                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                            {qr6CodeSavedMessage}
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -2829,7 +2889,9 @@ export const SettingsView: React.FC = () => {
           onClose={() => setShowQrScannerModal(false)}
           onLinked={res => {
             setQrLinkSuccessToast(
-              `Устройство «${res.deviceName}» подтверждено и подключается к вашему аккаунту.`
+              res.requires6DigitCode && res.verificationCode
+                ? `Для входа на «${res.deviceName}» введите 6-код: ${res.verificationCode}`
+                : `Устройство «${res.deviceName}» подтверждено и подключается к вашему аккаунту.`
             );
           }}
         />

@@ -167,6 +167,7 @@ interface RelayQrProfileSnapshot {
   pinHash: string;
   pinSalt: string;
   twoFactorEnabled: boolean;
+  qr6CodeEnabled: boolean;
   darkMode: boolean;
   notificationsEnabled: boolean;
   soundEnabled: boolean;
@@ -174,10 +175,12 @@ interface RelayQrProfileSnapshot {
 
 interface RelayQrSession {
   sessionId: string;
-  status: 'pending' | 'scanned' | 'approved' | 'consumed' | 'cancelled' | 'expired';
+  status: 'pending' | 'scanned' | 'awaiting_code' | 'approved' | 'consumed' | 'cancelled' | 'expired';
   deviceName: string;
   desktopSecretHash: string;
   qrNonceHash: string;
+  qrCodeHash?: string;
+  qrCodeAttempts?: number;
   scannedByUid: string;
   approvedUid: string;
   expiresAtMs: number;
@@ -278,7 +281,10 @@ function sanitizeRelayProfile(raw: unknown, verifiedUid: string): RelayQrProfile
   const cleanPhone = String(src.phone || '').trim().slice(0, 32);
   const cleanBio = String(src.bio || 'Привет! Я на связи в Mender.').trim().slice(0, 300);
   const rawStatus = src.status === 'busy' || src.status === 'offline' ? src.status : 'online';
-  const pinHash = typeof src.pinHash === 'string' && /^[a-f0-9]{64,128}$/i.test(src.pinHash) ? src.pinHash : '';
+  const pinHash =
+    typeof src.pinHash === 'string' && /^(?:pbkdf2_v3\$)?[a-f0-9]{64,128}$/i.test(src.pinHash)
+      ? src.pinHash
+      : '';
   const pinSalt = typeof src.pinSalt === 'string' && /^[a-f0-9]{16,64}$/i.test(src.pinSalt) ? src.pinSalt : '';
 
   return {
@@ -292,7 +298,8 @@ function sanitizeRelayProfile(raw: unknown, verifiedUid: string): RelayQrProfile
     phone: cleanPhone,
     pinHash,
     pinSalt,
-    twoFactorEnabled: Boolean(src.twoFactorEnabled && pinHash && pinSalt),
+    twoFactorEnabled: Boolean((src.twoFactorEnabled !== false) && pinHash && pinSalt),
+    qr6CodeEnabled: Boolean(src.qr6CodeEnabled),
     darkMode: Boolean(src.darkMode),
     notificationsEnabled: src.notificationsEnabled !== false,
     soundEnabled: src.soundEnabled !== false,
@@ -301,6 +308,99 @@ function sanitizeRelayProfile(raw: unknown, verifiedUid: string): RelayQrProfile
 
 const QR_LINK_TTL_MS = 2 * 60 * 1000; // 120 seconds short-lived single-use window
 const QR_LINK_ALLOWED_CLOCK_SKEW_MS = 5 * 1000;
+const QR_CODE_MAX_ATTEMPTS = 5;
+const QR_CODE_MIN_WINDOW_MS = 90 * 1000;
+
+function generate6DigitQrCode(): string {
+  const buf = new Uint32Array(1);
+  crypto.getRandomValues(buf);
+  return String(100000 + (buf[0] % 900000));
+}
+
+async function issueApprovedQrSessionResponse(params: {
+  ctx: QrBackendContext;
+  sessionId: string;
+  doc: Record<string, any>;
+  updateTime?: string;
+  nowMs: number;
+  mintToken: (sa: ServiceAccountCredentials, uid: string, claims?: Record<string, unknown>) => Promise<string>;
+}): Promise<Response> {
+  const { ctx, sessionId, doc, updateTime, nowMs, mintToken } = params;
+  const approvedUid = String(doc.approvedUid || '').trim();
+  if (!approvedUid) {
+    return jsonResponse({ error: 'Некорректный идентификатор подтверждённого аккаунта' }, 500);
+  }
+
+  if (ctx.mode === 'admin') {
+    await ctx.db.setDoc(
+      `qr_link_sessions/${sessionId}`,
+      {
+        status: 'consumed',
+        consumedAtMs: nowMs,
+        desktopSecretHash: '',
+        qrNonceHash: '',
+        qrCodeHash: '',
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      },
+      ['status', 'consumedAtMs', 'desktopSecretHash', 'qrNonceHash', 'qrCodeHash', 'updatedAt'],
+      updateTime ? { updateTime } : undefined
+    );
+
+    const [pubDoc, privDoc] = await Promise.all([
+      ctx.db.getDoc(`users/${approvedUid}`),
+      ctx.db.getDoc(`users_private/${approvedUid}`),
+    ]);
+    if (!pubDoc) {
+      return jsonResponse({ error: 'Профиль подтвердившего пользователя не найден' }, 404);
+    }
+
+    await ctx.db.setDoc(
+      `users/${approvedUid}`,
+      { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+      ['status', 'updatedAt']
+    );
+
+    const customToken = await mintToken(ctx.sa, approvedUid, {
+      email_verified: true,
+      mender_auth: 'qr_link',
+    });
+
+    return jsonResponse({
+      status: 'approved',
+      authMode: 'firebase_custom_token',
+      customToken,
+      uid: approvedUid,
+      email: privDoc?.email || '',
+      displayName: pubDoc.displayName,
+      photoURL: pubDoc.avatarUrl,
+      requires2FaPin: Boolean(privDoc?.pinHash),
+    });
+  }
+
+  const relayRec = ctx.store.get(sessionId);
+  const snapshot = relayRec?.sessionProfile
+    ? { ...relayRec.sessionProfile, uid: approvedUid }
+    : sanitizeRelayProfile({}, approvedUid);
+  if (relayRec) {
+    relayRec.status = 'consumed';
+    relayRec.consumedAtMs = nowMs;
+    relayRec.desktopSecretHash = '';
+    relayRec.qrNonceHash = '';
+    relayRec.qrCodeHash = '';
+    relayRec.sessionProfile = undefined;
+  }
+
+  return jsonResponse({
+    status: 'approved',
+    authMode: 'session_relay',
+    uid: approvedUid,
+    email: snapshot.email,
+    displayName: snapshot.displayName,
+    photoURL: snapshot.avatarUrl,
+    requires2FaPin: Boolean(snapshot.pinHash),
+    sessionProfile: snapshot,
+  });
+}
 
 function sanitizeQrDeviceName(raw: unknown): string {
   const cleaned = String(raw || '')
@@ -1188,19 +1288,24 @@ export async function handleApiRequest(
       const nowMs = Date.now();
       const expiresAtMs = Number(doc.expiresAtMs || 0);
       if (doc.status === 'expired' || nowMs > expiresAtMs) {
-        if (doc.status === 'pending' || doc.status === 'scanned') {
+        if (doc.status === 'pending' || doc.status === 'scanned' || doc.status === 'awaiting_code') {
           if (ctx.mode === 'admin') {
             await ctx.db
               .setDoc(
                 `qr_link_sessions/${sessionId}`,
-                { status: 'expired', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-                ['status', 'updatedAt'],
+                { status: 'expired', qrNonceHash: '', qrCodeHash: '', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+                ['status', 'qrNonceHash', 'qrCodeHash', 'updatedAt'],
                 meta.updateTime ? { updateTime: meta.updateTime } : undefined
               )
               .catch(() => {});
           } else {
             const cur = ctx.store.get(sessionId);
-            if (cur) cur.status = 'expired';
+            if (cur) {
+              cur.status = 'expired';
+              cur.qrNonceHash = '';
+              cur.qrCodeHash = '';
+              cur.sessionProfile = undefined;
+            }
           }
         }
         return jsonResponse({ status: 'expired', expiresAt: expiresAtMs });
@@ -1218,84 +1323,178 @@ export async function handleApiRequest(
         });
       }
 
-      if (doc.status === 'approved') {
-        const approvedUid = String(doc.approvedUid || '').trim();
-        if (!approvedUid) {
-          return jsonResponse({ error: 'Некорректный идентификатор подтверждённого аккаунта' }, 500);
-        }
-
-        if (ctx.mode === 'admin') {
-          // Atomic single-use transition before issuing custom token (prevents replay/race reuse)
-          await ctx.db.setDoc(
-            `qr_link_sessions/${sessionId}`,
-            {
-              status: 'consumed',
-              consumedAtMs: nowMs,
-              desktopSecretHash: '',
-              qrNonceHash: '',
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            ['status', 'consumedAtMs', 'desktopSecretHash', 'qrNonceHash', 'updatedAt'],
-            meta.updateTime ? { updateTime: meta.updateTime } : undefined
-          );
-
-          const [pubDoc, privDoc] = await Promise.all([
-            ctx.db.getDoc(`users/${approvedUid}`),
-            ctx.db.getDoc(`users_private/${approvedUid}`),
-          ]);
-          if (!pubDoc) {
-            return jsonResponse({ error: 'Профиль подтвердившего пользователя не найден' }, 404);
-          }
-
-          await ctx.db.setDoc(
-            `users/${approvedUid}`,
-            { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-            ['status', 'updatedAt']
-          );
-
-          const customToken = await mintToken(ctx.sa, approvedUid, {
-            email_verified: true,
-            mender_auth: 'qr_link',
-          });
-
-          return jsonResponse({
-            status: 'approved',
-            authMode: 'firebase_custom_token',
-            customToken,
-            uid: approvedUid,
-            email: privDoc?.email || '',
-            displayName: pubDoc.displayName,
-            photoURL: pubDoc.avatarUrl,
-            requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled),
-          });
-        }
-
-        // Single-use relay consumption: copy snapshot then wipe sensitive fields
-        const relayRec = ctx.store.get(sessionId);
-        const snapshot = relayRec?.sessionProfile
-          ? { ...relayRec.sessionProfile, uid: approvedUid }
-          : sanitizeRelayProfile({}, approvedUid);
-        if (relayRec) {
-          relayRec.status = 'consumed';
-          relayRec.consumedAtMs = nowMs;
-          relayRec.desktopSecretHash = '';
-          relayRec.qrNonceHash = '';
-          relayRec.sessionProfile = undefined;
-        }
-
+      if (doc.status === 'awaiting_code') {
+        const attempts = Number(doc.qrCodeAttempts || 0);
         return jsonResponse({
-          status: 'approved',
-          authMode: 'session_relay',
-          uid: approvedUid,
-          email: snapshot.email,
-          displayName: snapshot.displayName,
-          photoURL: snapshot.avatarUrl,
-          requires2FaPin: Boolean(snapshot.twoFactorEnabled && snapshot.pinHash),
-          sessionProfile: snapshot,
+          status: 'awaiting_code',
+          requires6DigitCode: true,
+          expiresAt: expiresAtMs,
+          attemptsLeft: Math.max(0, QR_CODE_MAX_ATTEMPTS - attempts),
+        });
+      }
+
+      if (doc.status === 'approved') {
+        return issueApprovedQrSessionResponse({
+          ctx,
+          sessionId,
+          doc,
+          updateTime: meta.updateTime,
+          nowMs,
+          mintToken,
         });
       }
 
       return jsonResponse({ status: 'expired' });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/qr/verify-code (Desktop verifies 6-digit code & consumes session once)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/qr/verify-code') {
+      const sessionId = String(body.sessionId || '').trim();
+      const desktopSecret = String(body.desktopSecret || '').trim();
+      const cleanCode = String(body.code || '').replace(/\D/g, '');
+
+      if (!/^[a-zA-Z0-9_-]{8,128}$/.test(sessionId) || !desktopSecret) {
+        return jsonResponse({ error: 'Некорректные параметры QR-сессии' }, 400);
+      }
+      if (!/^\d{6}$/.test(cleanCode)) {
+        return jsonResponse({ error: 'Введите 6-значный код подтверждения с телефона' }, 400);
+      }
+
+      const ctx = await resolveQrBackendContext(env, deps);
+      const meta =
+        ctx.mode === 'admin'
+          ? await readDocWithMeta(ctx.db, `qr_link_sessions/${sessionId}`)
+          : ctx.store.has(sessionId)
+          ? { data: ctx.store.get(sessionId)! as Record<string, any>, updateTime: undefined }
+          : null;
+
+      if (!meta) {
+        return jsonResponse({ error: 'QR-сессия не найдена или удалена', status: 'expired' }, 404);
+      }
+
+      const doc = meta.data;
+      if (doc.status === 'consumed') {
+        return jsonResponse(
+          { error: 'Этот QR-код уже использован (защита от повторного входа)', status: 'consumed' },
+          410
+        );
+      }
+
+      const providedSecretHash = await sha256Hex(desktopSecret);
+      if (!doc.desktopSecretHash || !constantTimeEqual(providedSecretHash, String(doc.desktopSecretHash))) {
+        return jsonResponse({ error: 'Отказано в доступе: неверный секрет устройства' }, 403);
+      }
+
+      if (doc.status === 'cancelled') {
+        return jsonResponse({ error: 'Привязка устройства была отменена', status: 'cancelled' }, 410);
+      }
+
+      const nowMs = Date.now();
+      const expiresAtMs = Number(doc.expiresAtMs || 0);
+      if (doc.status === 'expired' || nowMs > expiresAtMs) {
+        if (ctx.mode === 'admin') {
+          await ctx.db
+            .setDoc(
+              `qr_link_sessions/${sessionId}`,
+              { status: 'expired', qrNonceHash: '', qrCodeHash: '', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+              ['status', 'qrNonceHash', 'qrCodeHash', 'updatedAt'],
+              meta.updateTime ? { updateTime: meta.updateTime } : undefined
+            )
+            .catch(() => {});
+        } else {
+          const cur = ctx.store.get(sessionId);
+          if (cur) {
+            cur.status = 'expired';
+            cur.qrNonceHash = '';
+            cur.qrCodeHash = '';
+            cur.sessionProfile = undefined;
+          }
+        }
+        return jsonResponse(
+          { error: 'Срок действия 6-значного кода истёк. Сгенерируйте новый QR-код.', status: 'expired' },
+          410
+        );
+      }
+
+      if (doc.status !== 'awaiting_code' || !doc.qrCodeHash) {
+        return jsonResponse({ error: 'Сессия не ожидает ввода 6-значного кода' }, 409);
+      }
+
+      const prevAttempts = Number(doc.qrCodeAttempts || 0);
+      if (prevAttempts >= QR_CODE_MAX_ATTEMPTS) {
+        return jsonResponse(
+          {
+            error: 'Превышено количество попыток ввода 6-значного кода. Сгенерируйте новый QR-код.',
+            status: 'cancelled',
+            attemptsLeft: 0,
+          },
+          429
+        );
+      }
+
+      const submittedCodeHash = await sha256Hex(`${sessionId}:${cleanCode}`);
+      if (!constantTimeEqual(submittedCodeHash, String(doc.qrCodeHash))) {
+        const nextAttempts = prevAttempts + 1;
+        const attemptsLeft = Math.max(0, QR_CODE_MAX_ATTEMPTS - nextAttempts);
+        const exhausted = attemptsLeft === 0;
+
+        if (ctx.mode === 'admin') {
+          await ctx.db.setDoc(
+            `qr_link_sessions/${sessionId}`,
+            exhausted
+              ? {
+                  status: 'cancelled',
+                  cancelledAtMs: nowMs,
+                  qrCodeAttempts: nextAttempts,
+                  qrNonceHash: '',
+                  qrCodeHash: '',
+                  updatedAt: SERVER_TIMESTAMP_SENTINEL,
+                }
+              : {
+                  qrCodeAttempts: nextAttempts,
+                  updatedAt: SERVER_TIMESTAMP_SENTINEL,
+                },
+            exhausted
+              ? ['status', 'cancelledAtMs', 'qrCodeAttempts', 'qrNonceHash', 'qrCodeHash', 'updatedAt']
+              : ['qrCodeAttempts', 'updatedAt'],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          );
+        } else {
+          const cur = ctx.store.get(sessionId);
+          if (cur) {
+            cur.qrCodeAttempts = nextAttempts;
+            if (exhausted) {
+              cur.status = 'cancelled';
+              cur.cancelledAtMs = nowMs;
+              cur.qrNonceHash = '';
+              cur.qrCodeHash = '';
+              cur.sessionProfile = undefined;
+            }
+          }
+        }
+
+        return jsonResponse(
+          {
+            error: exhausted
+              ? 'Превышено 5 попыток ввода 6-кода. Привязка отменена для защиты аккаунта.'
+              : `Неверный 6-значный код! Осталось попыток: ${attemptsLeft}`,
+            status: exhausted ? 'cancelled' : 'awaiting_code',
+            attemptsLeft,
+          },
+          exhausted ? 429 : 401
+        );
+      }
+
+      return issueApprovedQrSessionResponse({
+        ctx,
+        sessionId,
+        doc,
+        updateTime: meta.updateTime,
+        nowMs,
+        mintToken,
+      });
     }
 
     // -----------------------------------------------------------------------
@@ -1347,7 +1546,7 @@ export async function handleApiRequest(
       }
 
       const doc = meta.data;
-      if (doc.status === 'consumed' || doc.status === 'approved') {
+      if (doc.status === 'consumed' || doc.status === 'approved' || doc.status === 'awaiting_code') {
         return jsonResponse({ error: 'Этот QR-код уже был использован (защита от повтора)' }, 409);
       }
       if (doc.status === 'cancelled') {
@@ -1458,7 +1657,7 @@ export async function handleApiRequest(
       }
 
       const doc = meta.data;
-      if (doc.status === 'approved' || doc.status === 'consumed') {
+      if (doc.status === 'approved' || doc.status === 'consumed' || doc.status === 'awaiting_code') {
         return jsonResponse({ error: 'Этот QR-код уже использован' }, 409);
       }
       if (doc.status === 'cancelled') {
@@ -1478,13 +1677,90 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Нельзя подтвердить чужую сессию сканирования' }, 403);
       }
 
+      const deviceName = String(doc.deviceName || 'Mender Desktop');
+
       if (ctx.mode === 'admin') {
-        const mobilePub = await ctx.db.getDoc(`users/${verifiedMobile.uid}`);
+        const [mobilePub, mobilePriv] = await Promise.all([
+          ctx.db.getDoc(`users/${verifiedMobile.uid}`),
+          ctx.db.getDoc(`users_private/${verifiedMobile.uid}`),
+        ]);
         if (!mobilePub) {
           return jsonResponse(
             { error: 'Завершите настройку профиля на телефоне перед привязкой ПК' },
             400
           );
+        }
+
+        const require6DigitCode = Boolean(mobilePriv?.qr6CodeEnabled || body.require6DigitCode === true);
+        if (require6DigitCode) {
+          const verificationCode = generate6DigitQrCode();
+          const qrCodeHash = await sha256Hex(`${tokenData.sid}:${verificationCode}`);
+          const codeExpiresAtMs = Math.max(docExpiresAt, nowMs + QR_CODE_MIN_WINDOW_MS);
+
+          await ctx.db.setDoc(
+            `qr_link_sessions/${tokenData.sid}`,
+            {
+              status: 'awaiting_code',
+              scannedByUid: verifiedMobile.uid,
+              approvedUid: verifiedMobile.uid,
+              approvedAtMs: nowMs,
+              expiresAtMs: codeExpiresAtMs,
+              qrNonceHash: '',
+              qrCodeHash,
+              qrCodeAttempts: 0,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            [
+              'status',
+              'scannedByUid',
+              'approvedUid',
+              'approvedAtMs',
+              'expiresAtMs',
+              'qrNonceHash',
+              'qrCodeHash',
+              'qrCodeAttempts',
+              'updatedAt',
+            ],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          );
+
+          try {
+            const secChatId = `chat_system_security_${verifiedMobile.uid}`;
+            const chatDoc = await ctx.db.getDoc(`chats/${secChatId}`);
+            if (chatDoc) {
+              const msgId = `msg_qr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+              await ctx.db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
+                messageId: msgId,
+                chatId: secChatId,
+                senderId: 'mender_security_bot',
+                senderName: 'Mender Безопасность',
+                senderAvatar: '/icon.svg',
+                recipientId: verifiedMobile.uid,
+                chatVisibility: 'private',
+                type: 'text',
+                content: `🔐 Запрошен вход по QR-коду с подтверждением 6-кодом\n• Устройство: ${deviceName}\n• Одноразовый 6-код: ${verificationCode}`,
+                mediaUrl: '',
+                duration: 0,
+                status: 'delivered',
+                likesCount: 0,
+                createdAt: SERVER_TIMESTAMP_SENTINEL,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              });
+            }
+          } catch {
+            // non-fatal
+          }
+
+          return jsonResponse({
+            ok: true,
+            status: 'awaiting_code',
+            requires6DigitCode: true,
+            verificationCode,
+            codeExpiresAt: codeExpiresAtMs,
+            authMode: 'firebase_custom_token',
+            sessionId: tokenData.sid,
+            deviceName,
+          });
         }
 
         await ctx.db.setDoc(
@@ -1515,9 +1791,7 @@ export async function handleApiRequest(
               recipientId: verifiedMobile.uid,
               chatVisibility: 'private',
               type: 'text',
-              content: `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${String(
-                doc.deviceName || 'Mender Desktop'
-              )}`,
+              content: `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${deviceName}`,
               mediaUrl: '',
               duration: 0,
               status: 'delivered',
@@ -1529,24 +1803,66 @@ export async function handleApiRequest(
         } catch {
           // non-fatal
         }
-      } else {
-        const relayRec = ctx.store.get(tokenData.sid);
-        if (!relayRec) {
-          return jsonResponse({ error: 'QR-сессия не найдена' }, 404);
-        }
-        relayRec.status = 'approved';
+
+        return jsonResponse({
+          ok: true,
+          status: 'approved',
+          requires6DigitCode: false,
+          authMode: 'firebase_custom_token',
+          sessionId: tokenData.sid,
+          deviceName,
+        });
+      }
+
+      const relayRec = ctx.store.get(tokenData.sid);
+      if (!relayRec) {
+        return jsonResponse({ error: 'QR-сессия не найдена' }, 404);
+      }
+
+      const sanitizedProfile = sanitizeRelayProfile(body.sessionProfile, verifiedMobile.uid);
+      const require6DigitCode = Boolean(sanitizedProfile.qr6CodeEnabled || body.require6DigitCode === true);
+      sanitizedProfile.qr6CodeEnabled = require6DigitCode;
+
+      if (require6DigitCode) {
+        const verificationCode = generate6DigitQrCode();
+        const qrCodeHash = await sha256Hex(`${tokenData.sid}:${verificationCode}`);
+        const codeExpiresAtMs = Math.max(docExpiresAt, nowMs + QR_CODE_MIN_WINDOW_MS);
+
+        relayRec.status = 'awaiting_code';
         relayRec.scannedByUid = verifiedMobile.uid;
         relayRec.approvedUid = verifiedMobile.uid;
         relayRec.approvedAtMs = nowMs;
-        relayRec.sessionProfile = sanitizeRelayProfile(body.sessionProfile, verifiedMobile.uid);
+        relayRec.expiresAtMs = codeExpiresAtMs;
+        relayRec.qrNonceHash = '';
+        relayRec.qrCodeHash = qrCodeHash;
+        relayRec.qrCodeAttempts = 0;
+        relayRec.sessionProfile = sanitizedProfile;
+
+        return jsonResponse({
+          ok: true,
+          status: 'awaiting_code',
+          requires6DigitCode: true,
+          verificationCode,
+          codeExpiresAt: codeExpiresAtMs,
+          authMode: 'session_relay',
+          sessionId: tokenData.sid,
+          deviceName,
+        });
       }
+
+      relayRec.status = 'approved';
+      relayRec.scannedByUid = verifiedMobile.uid;
+      relayRec.approvedUid = verifiedMobile.uid;
+      relayRec.approvedAtMs = nowMs;
+      relayRec.sessionProfile = sanitizedProfile;
 
       return jsonResponse({
         ok: true,
         status: 'approved',
-        authMode: ctx.mode === 'admin' ? 'firebase_custom_token' : 'session_relay',
+        requires6DigitCode: false,
+        authMode: 'session_relay',
         sessionId: tokenData.sid,
-        deviceName: String(doc.deviceName || 'Mender Desktop'),
+        deviceName,
       });
     }
 
@@ -1630,9 +1946,10 @@ export async function handleApiRequest(
             status: 'cancelled',
             cancelledAtMs: Date.now(),
             qrNonceHash: '',
+            qrCodeHash: '',
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
           },
-          ['status', 'cancelledAtMs', 'qrNonceHash', 'updatedAt'],
+          ['status', 'cancelledAtMs', 'qrNonceHash', 'qrCodeHash', 'updatedAt'],
           meta.updateTime ? { updateTime: meta.updateTime } : undefined
         );
       } else {
@@ -1641,6 +1958,7 @@ export async function handleApiRequest(
           cur.status = 'cancelled';
           cur.cancelledAtMs = Date.now();
           cur.qrNonceHash = '';
+          cur.qrCodeHash = '';
           cur.sessionProfile = undefined;
         }
       }

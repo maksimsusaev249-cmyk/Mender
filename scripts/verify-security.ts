@@ -827,7 +827,9 @@ async function testQrSessionRelayFallback() {
   );
   assert.equal(inspectRes.status, 200);
 
-  // Mobile confirms with profile + attempted spoofed uid/passwordHash (server must sanitize & enforce verified uid)
+  // Mobile confirms with profile + pbkdf2_v3$ PIN hash + attempted spoofed uid/passwordHash (server must preserve pbkdf2_v3$ PIN hash & enforce verified uid)
+  const samplePbkdf2Hash = `pbkdf2_v3$${'a'.repeat(64)}`;
+  const sampleSalt = 'b'.repeat(32);
   const confirmRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/qr/confirm', {
       method: 'POST',
@@ -842,9 +844,11 @@ async function testQrSessionRelayFallback() {
           displayName: 'Максим',
           username: 'maksim_dev',
           email: 'maksim@example.com',
+          pinHash: samplePbkdf2Hash,
+          pinSalt: sampleSalt,
           passwordHash: 'should_be_stripped',
           passwordSalt: 'should_be_stripped',
-          twoFactorEnabled: false,
+          twoFactorEnabled: true,
         },
       }),
     }),
@@ -854,7 +858,7 @@ async function testQrSessionRelayFallback() {
   assert.equal(confirmRes.status, 200);
   assert.equal(((await confirmRes.json()) as any).authMode, 'session_relay');
 
-  // Desktop polls once and receives sanitized session_relay approval bound to verified UID
+  // Desktop polls once and receives sanitized session_relay approval bound to verified UID & preserving pbkdf2_v3$ PIN hash
   const pollRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/qr/status', {
       method: 'POST',
@@ -872,8 +876,10 @@ async function testQrSessionRelayFallback() {
   assert.equal(pollJson.status, 'approved');
   assert.equal(pollJson.authMode, 'session_relay');
   assert.equal(pollJson.uid, 'uid_mobile_verified_77');
+  assert.equal(pollJson.requires2FaPin, true);
   assert.equal(pollJson.sessionProfile.uid, 'uid_mobile_verified_77');
   assert.equal(pollJson.sessionProfile.displayName, 'Максим');
+  assert.equal(pollJson.sessionProfile.pinHash, samplePbkdf2Hash);
   assert.equal('passwordHash' in pollJson.sessionProfile, false);
   assert.equal('passwordSalt' in pollJson.sessionProfile, false);
 
@@ -893,7 +899,252 @@ async function testQrSessionRelayFallback() {
   assert.equal(replayPoll.status, 410);
   assert.equal(((await replayPoll.json()) as any).status, 'consumed');
 
-  console.log('✅ [6/6] Zero-config QR session_relay fallback (works without FIREBASE_SERVICE_ACCOUNT_JSON, strips secrets, prevents UID spoofing/replay) passed');
+  console.log('✅ [6/7] Zero-config QR session_relay fallback (works without FIREBASE_SERVICE_ACCOUNT_JSON, preserves pbkdf2_v3$ PIN, strips secrets) passed');
+}
+
+async function testQr6DigitCodeVerification() {
+  // Test both Admin (Firestore) mode with privDoc.qr6CodeEnabled=true and Relay mode with require6DigitCode
+  const { sa, publicKey } = await generateEphemeralServiceAccount();
+  const memDb = new InMemoryFirestoreRest();
+  const env = {
+    FIREBASE_PROJECT_ID: 'optical-quill-dcf5x',
+    AUTH_CHALLENGE_SECRET: 'test-hmac-secret-qr6-code',
+  };
+  const mobileUid = 'usr_qr6_owner_1';
+  await memDb.asClient().setDoc(`users/${mobileUid}`, {
+    uid: mobileUid,
+    displayName: 'Алия 6-Код',
+    username: 'aliya_6',
+    avatarUrl: 'https://example.com/a.png',
+    bio: 'Bio',
+    status: 'online',
+    privacyLastSeen: 'everyone',
+    privacyPhoto: 'everyone',
+    privacyCalls: 'everyone',
+    followersCount: 0,
+    followingCount: 0,
+  });
+  await memDb.asClient().setDoc(`users_private/${mobileUid}`, {
+    uid: mobileUid,
+    email: 'aliya@example.kz',
+    phone: '',
+    pinHash: `pbkdf2_v3$${'c'.repeat(64)}`,
+    pinSalt: 'd'.repeat(32),
+    darkMode: false,
+    notificationsEnabled: true,
+    soundEnabled: true,
+    twoFactorEnabled: true,
+    qr6CodeEnabled: true,
+  });
+
+  const deps = {
+    createFirestore: async () => ({
+      db: memDb.asClient(),
+      sa,
+      projectId: env.FIREBASE_PROJECT_ID,
+    }),
+    mintCustomToken: createFirebaseCustomToken,
+    verifyIdToken: async (token: string) =>
+      token === 'mobile-qr6-token' ? { uid: mobileUid } : null,
+  };
+
+  // 1. Create QR challenge
+  const createRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Mender Windows 11' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(createRes.status, 200);
+  const created = (await createRes.json()) as any;
+
+  // 2. Mobile confirms -> server enforces qr6CodeEnabled and issues 6-digit code in awaiting_code
+  const confirmRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-qr6-token',
+      },
+      body: JSON.stringify({ qrPayload: created.qrPayload }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(confirmRes.status, 200);
+  const confirmJson = (await confirmRes.json()) as any;
+  assert.equal(confirmJson.status, 'awaiting_code');
+  assert.equal(confirmJson.requires6DigitCode, true);
+  assert.match(String(confirmJson.verificationCode), /^\d{6}$/);
+
+  // 3. /status while awaiting_code MUST NOT leak customToken, uid, or verificationCode
+  const waitPoll = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(waitPoll.status, 200);
+  const waitJson = (await waitPoll.json()) as any;
+  assert.equal(waitJson.status, 'awaiting_code');
+  assert.equal(waitJson.requires6DigitCode, true);
+  assert.equal(waitJson.attemptsLeft, 5);
+  assert.equal('customToken' in waitJson, false);
+  assert.equal('verificationCode' in waitJson, false);
+  assert.equal('uid' in waitJson, false);
+
+  // Replay confirm while awaiting_code must fail with 409
+  const dupConfirm = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-qr6-token',
+      },
+      body: JSON.stringify({ qrPayload: created.qrPayload }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(dupConfirm.status, 409);
+
+  // 4. Wrong 6-digit code decrements attemptsLeft to 4
+  const wrongCode = confirmJson.verificationCode === '123456' ? '654321' : '123456';
+  const badVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+        code: wrongCode,
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(badVerify.status, 401);
+  const badVerifyJson = (await badVerify.json()) as any;
+  assert.equal(badVerifyJson.attemptsLeft, 4);
+
+  // 5. Correct 6-digit code completes login once & issues customToken
+  const okVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+        code: confirmJson.verificationCode,
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(okVerify.status, 200);
+  const okVerifyJson = (await okVerify.json()) as any;
+  assert.equal(okVerifyJson.status, 'approved');
+  assert.equal(okVerifyJson.uid, mobileUid);
+  assert.equal(okVerifyJson.requires2FaPin, true);
+  await verifyJwtSignature(okVerifyJson.customToken, publicKey);
+
+  // Replay verify-code blocked with 410
+  const replayVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+        code: confirmJson.verificationCode,
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(replayVerify.status, 410);
+
+  // 6. Brute-force 5 wrong codes in session_relay locks/cancels session (429)
+  const relayEnv = { FIREBASE_PROJECT_ID: 'optical-quill-dcf5x' };
+  const relayDeps = {
+    verifyIdToken: async (token: string) => (token === 'relay-qr6' ? { uid: 'uid_relay_6' } : null),
+  };
+  const rCreate = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/qr/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: 'Relay PC' }),
+      }),
+      relayEnv,
+      relayDeps
+    )
+  ).json()) as any;
+
+  const rConfirm = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: 'Bearer relay-qr6',
+        },
+        body: JSON.stringify({
+          qrPayload: rCreate.qrPayload,
+          require6DigitCode: true,
+          sessionProfile: { displayName: 'Relay', qr6CodeEnabled: true },
+        }),
+      }),
+      relayEnv,
+      relayDeps
+    )
+  ).json()) as any;
+  assert.equal(rConfirm.status, 'awaiting_code');
+
+  const bogusCode = rConfirm.verificationCode === '111111' ? '222222' : '111111';
+  for (let i = 1; i <= 5; i++) {
+    const attemptRes = await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/qr/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId: rCreate.sessionId,
+          desktopSecret: rCreate.desktopSecret,
+          code: bogusCode,
+        }),
+      }),
+      relayEnv,
+      relayDeps
+    );
+    assert.equal(attemptRes.status, i === 5 ? 429 : 401);
+  }
+
+  // Even the real code MUST fail after 5th wrong attempt cancelled the session
+  const afterLockVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: rCreate.sessionId,
+        desktopSecret: rCreate.desktopSecret,
+        code: rConfirm.verificationCode,
+      }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(afterLockVerify.status, 410);
+
+  console.log('✅ [7/7] 6-digit QR confirmation code (/confirm -> awaiting_code -> /verify-code, attempt lockout, anti-leak) passed');
 }
 
 async function main() {
@@ -901,7 +1152,8 @@ async function main() {
   testVersionSynchronization();
   await testCustomAuthAndRecoveryApi();
   await testQrSessionRelayFallback();
-  console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, QR linking, and TURN verification checks passed.');
+  await testQr6DigitCodeVerification();
+  console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, QR linking, 6-digit OTP, and TURN verification checks passed.');
 }
 
 main().catch(err => {

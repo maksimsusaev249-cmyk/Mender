@@ -51,6 +51,7 @@
         "notificationsEnabled": { "type": "boolean" },
         "soundEnabled": { "type": "boolean" },
         "twoFactorEnabled": { "type": "boolean" },
+        "qr6CodeEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -793,10 +794,12 @@
       "type": "object",
       "properties": {
         "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "status": { "type": "string", "enum": ["pending", "scanned", "approved", "consumed", "cancelled", "expired"] },
+        "status": { "type": "string", "enum": ["pending", "scanned", "awaiting_code", "approved", "consumed", "cancelled", "expired"] },
         "deviceName": { "type": "string", "maxLength": 120 },
         "desktopSecretHash": { "type": "string", "maxLength": 128 },
         "qrNonceHash": { "type": "string", "maxLength": 128 },
+        "qrCodeHash": { "type": "string", "maxLength": 128 },
+        "qrCodeAttempts": { "type": "integer" },
         "scannedByUid": { "type": "string", "maxLength": 128 },
         "approvedUid": { "type": "string", "maxLength": 128 },
         "expiresAtMs": { "type": "integer" },
