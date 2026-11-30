@@ -777,10 +777,130 @@ async function testCustomAuthAndRecoveryApi() {
   console.log('✅ [5/5] QR device linking API (ephemeral challenge, HMAC/nonce checks, single-use consume, replay/hijack/expiry/cancel guards) passed');
 }
 
+async function testQrSessionRelayFallback() {
+  const relayEnv = {
+    FIREBASE_PROJECT_ID: 'optical-quill-dcf5x',
+  };
+  const relayDeps = {
+    verifyIdToken: async (token: string) =>
+      token === 'mobile-relay-token' ? { uid: 'uid_mobile_verified_77' } : null,
+  };
+
+  // Health check reports relay readiness even without FIREBASE_SERVICE_ACCOUNT_JSON
+  const healthRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/health'),
+    relayEnv,
+    relayDeps
+  );
+  const healthJson = (await healthRes.json()) as any;
+  assert.equal(healthRes.status, 200);
+  assert.equal(healthJson.customAuthConfigured, false);
+  assert.equal(healthJson.qrRelayAvailable, true);
+
+  // Desktop creates QR without service account (must NOT return 503)
+  const createRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Mender Electron Win11' }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(createRes.status, 200);
+  const created = (await createRes.json()) as any;
+  assert.equal(created.authMode, 'session_relay');
+  assert.ok(String(created.qrPayload).startsWith('mender://link?token='));
+
+  // Mobile inspects
+  const inspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-relay-token',
+      },
+      body: JSON.stringify({ qrPayload: created.qrPayload }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(inspectRes.status, 200);
+
+  // Mobile confirms with profile + attempted spoofed uid/passwordHash (server must sanitize & enforce verified uid)
+  const confirmRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-relay-token',
+      },
+      body: JSON.stringify({
+        qrPayload: created.qrPayload,
+        sessionProfile: {
+          uid: 'uid_attacker_spoofed',
+          displayName: 'Максим',
+          username: 'maksim_dev',
+          email: 'maksim@example.com',
+          passwordHash: 'should_be_stripped',
+          passwordSalt: 'should_be_stripped',
+          twoFactorEnabled: false,
+        },
+      }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(confirmRes.status, 200);
+  assert.equal(((await confirmRes.json()) as any).authMode, 'session_relay');
+
+  // Desktop polls once and receives sanitized session_relay approval bound to verified UID
+  const pollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+      }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(pollRes.status, 200);
+  const pollJson = (await pollRes.json()) as any;
+  assert.equal(pollJson.status, 'approved');
+  assert.equal(pollJson.authMode, 'session_relay');
+  assert.equal(pollJson.uid, 'uid_mobile_verified_77');
+  assert.equal(pollJson.sessionProfile.uid, 'uid_mobile_verified_77');
+  assert.equal(pollJson.sessionProfile.displayName, 'Максим');
+  assert.equal('passwordHash' in pollJson.sessionProfile, false);
+  assert.equal('passwordSalt' in pollJson.sessionProfile, false);
+
+  // Replay blocked with 410
+  const replayPoll = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: created.sessionId,
+        desktopSecret: created.desktopSecret,
+      }),
+    }),
+    relayEnv,
+    relayDeps
+  );
+  assert.equal(replayPoll.status, 410);
+  assert.equal(((await replayPoll.json()) as any).status, 'consumed');
+
+  console.log('✅ [6/6] Zero-config QR session_relay fallback (works without FIREBASE_SERVICE_ACCOUNT_JSON, strips secrets, prevents UID spoofing/replay) passed');
+}
+
 async function main() {
   await testRulesStaticHardening();
   testVersionSynchronization();
   await testCustomAuthAndRecoveryApi();
+  await testQrSessionRelayFallback();
   console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, QR linking, and TURN verification checks passed.');
 }
 

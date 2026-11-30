@@ -2579,7 +2579,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const formatQrApiError = (status: number, data: Record<string, any> | null, fallbackMsg: string): string => {
     const rawErr = typeof data?.error === 'string' ? data.error : '';
     if (status === 503 || rawErr.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
-      return 'Сервер привязки по QR временно не настроен (не задан FIREBASE_SERVICE_ACCOUNT_JSON на сервере API). Используйте вход по паролю или Google.';
+      return 'Сервер привязки по QR временно недоступен (обновите сервер API или используйте вход по паролю / Google внутри приложения).';
     }
     return rawErr || fallbackMsg;
   };
@@ -2658,6 +2658,79 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return { status: 'approved' };
     }
 
+    if (data?.status === 'approved' && data.authMode === 'session_relay' && data.uid) {
+      const targetUid = String(data.uid);
+      const snap = (data.sessionProfile || {}) as Record<string, any>;
+      const resolvedName = String(snap.displayName || data.displayName || 'Пользователь Mender');
+      const resolvedUsername = String(snap.username || `user_${targetUid.slice(0, 6)}`);
+      const resolvedEmail = String(snap.email || data.email || `${resolvedUsername}@mender.app`);
+      const resolvedAvatar = String(
+        snap.avatarUrl ||
+          data.photoURL ||
+          `https://ui-avatars.com/api/?name=${encodeURIComponent(resolvedName)}&background=0077FF&color=fff&bold=true`
+      );
+      const nowMs = Date.now();
+
+      localStorage.setItem(getPinAttemptsStorageKey(targetUid), '0');
+      localStorage.removeItem(getPinLockoutStorageKey(targetUid));
+      setFailedPinAttempts(0);
+
+      const sessionUser: SessionUser = {
+        uid: targetUid,
+        email: resolvedEmail || null,
+        displayName: resolvedName,
+        photoURL: resolvedAvatar,
+        phoneNumber: typeof snap.phone === 'string' && snap.phone ? snap.phone : null,
+      };
+
+      const pubProfile: UserPublic = {
+        uid: targetUid,
+        displayName: resolvedName,
+        username: resolvedUsername,
+        avatarUrl: resolvedAvatar,
+        bio: String(snap.bio || 'Привет! Я на связи в Mender.'),
+        status: snap.status === 'busy' || snap.status === 'offline' ? snap.status : 'online',
+        privacyLastSeen: 'everyone',
+        privacyPhoto: 'everyone',
+        privacyCalls: 'everyone',
+        followersCount: 0,
+        followingCount: 0,
+        createdAt: { seconds: Math.floor(nowMs / 1000) },
+        updatedAt: { seconds: Math.floor(nowMs / 1000) },
+      };
+
+      const privProfile: UserPrivate = {
+        uid: targetUid,
+        email: resolvedEmail,
+        phone: String(snap.phone || ''),
+        pinHash: String(snap.pinHash || ''),
+        pinSalt: String(snap.pinSalt || ''),
+        darkMode: Boolean(snap.darkMode),
+        notificationsEnabled: snap.notificationsEnabled !== false,
+        soundEnabled: snap.soundEnabled !== false,
+        twoFactorEnabled: Boolean(snap.twoFactorEnabled && snap.pinHash && snap.pinSalt),
+        createdAt: { seconds: Math.floor(nowMs / 1000) },
+        updatedAt: { seconds: Math.floor(nowMs / 1000) },
+      };
+
+      const localAccounts = readLocalAccountsMap();
+      localAccounts[targetUid] = {
+        uid: targetUid,
+        normalizedEmail: resolvedEmail.toLowerCase(),
+        publicDoc: { ...pubProfile, createdAtMs: nowMs, updatedAtMs: nowMs },
+        privateDoc: { ...privProfile, createdAtMs: nowMs, updatedAtMs: nowMs },
+      };
+      writeLocalAccountsMap(localAccounts);
+
+      persistDirectSessionUser(
+        sessionUser,
+        Boolean(data.requires2FaPin && privProfile.pinHash),
+        pubProfile,
+        privProfile
+      );
+      return { status: 'approved' };
+    }
+
     return {
       status: (data?.status || 'pending') as QrLinkPollResult['status'],
       expiresAt: typeof data?.expiresAt === 'number' ? data.expiresAt : undefined,
@@ -2720,6 +2793,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     qrPayload: string
   ): Promise<{ sessionId: string; deviceName: string }> => {
     const idToken = await requireMobileCloudIdToken();
+    const sessionProfile = {
+      displayName: profile?.displayName || auth.currentUser?.displayName || 'Пользователь Mender',
+      username: profile?.username || '',
+      avatarUrl: profile?.avatarUrl || auth.currentUser?.photoURL || '',
+      bio: profile?.bio || '',
+      status: profile?.status || 'online',
+      email: privateData?.email || auth.currentUser?.email || '',
+      phone: privateData?.phone || auth.currentUser?.phoneNumber || '',
+      pinHash: privateData?.pinHash || '',
+      pinSalt: privateData?.pinSalt || '',
+      twoFactorEnabled: Boolean(privateData?.twoFactorEnabled && privateData?.pinHash),
+      darkMode: Boolean(privateData?.darkMode),
+      notificationsEnabled: privateData?.notificationsEnabled !== false,
+      soundEnabled: privateData?.soundEnabled !== false,
+    };
+
     let response: Response;
     try {
       response = await fetch(resolveApiUrl('/api/auth/qr/confirm'), {
@@ -2728,7 +2817,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           'Content-Type': 'application/json',
           Authorization: `Bearer ${idToken}`,
         },
-        body: JSON.stringify({ qrPayload }),
+        body: JSON.stringify({ qrPayload, sessionProfile }),
       });
     } catch {
       throw new Error('Нет подключения к серверу Mender для подтверждения привязки');

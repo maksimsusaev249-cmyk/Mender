@@ -155,6 +155,150 @@ function getRecoverySecret(env: ServerEnv, sa: ServiceAccountCredentials): strin
   return env.AUTH_CHALLENGE_SECRET || `${sa.private_key}:mender_recovery_hmac_v1`;
 }
 
+interface RelayQrProfileSnapshot {
+  uid: string;
+  displayName: string;
+  username: string;
+  avatarUrl: string;
+  bio: string;
+  status: 'online' | 'offline' | 'busy';
+  email: string;
+  phone: string;
+  pinHash: string;
+  pinSalt: string;
+  twoFactorEnabled: boolean;
+  darkMode: boolean;
+  notificationsEnabled: boolean;
+  soundEnabled: boolean;
+}
+
+interface RelayQrSession {
+  sessionId: string;
+  status: 'pending' | 'scanned' | 'approved' | 'consumed' | 'cancelled' | 'expired';
+  deviceName: string;
+  desktopSecretHash: string;
+  qrNonceHash: string;
+  scannedByUid: string;
+  approvedUid: string;
+  expiresAtMs: number;
+  createdAtMs: number;
+  scannedAtMs?: number;
+  approvedAtMs?: number;
+  consumedAtMs?: number;
+  cancelledAtMs?: number;
+  sessionProfile?: RelayQrProfileSnapshot;
+}
+
+type QrBackendContext =
+  | {
+      mode: 'admin';
+      db: FirestoreRestClient;
+      sa: ServiceAccountCredentials;
+      projectId: string;
+      hmacSecret: string;
+    }
+  | {
+      mode: 'relay';
+      store: Map<string, RelayQrSession>;
+      projectId: string;
+      hmacSecret: string;
+    };
+
+function getRelayQrStore(): Map<string, RelayQrSession> {
+  const g = globalThis as unknown as { __menderQrRelayStore?: Map<string, RelayQrSession> };
+  if (!g.__menderQrRelayStore) {
+    g.__menderQrRelayStore = new Map<string, RelayQrSession>();
+  }
+  return g.__menderQrRelayStore;
+}
+
+function getFallbackQrRelaySecret(env: ServerEnv): string {
+  if (env.AUTH_CHALLENGE_SECRET) {
+    return env.AUTH_CHALLENGE_SECRET;
+  }
+  const g = globalThis as unknown as { __menderQrRelaySecret?: string };
+  if (!g.__menderQrRelaySecret) {
+    g.__menderQrRelaySecret = generateSaltHex(32);
+  }
+  return g.__menderQrRelaySecret;
+}
+
+function pruneExpiredRelaySessions(store: Map<string, RelayQrSession>, nowMs: number): void {
+  const cutoffMs = nowMs - 10 * 60 * 1000;
+  for (const [sid, rec] of store.entries()) {
+    if (rec.expiresAtMs < cutoffMs) {
+      store.delete(sid);
+    }
+  }
+}
+
+async function resolveQrBackendContext(
+  env: ServerEnv,
+  deps?: ApiRouterDeps
+): Promise<QrBackendContext> {
+  try {
+    const admin = await getAdminContext(env, deps);
+    return {
+      mode: 'admin',
+      db: admin.db,
+      sa: admin.sa,
+      projectId: admin.projectId,
+      hmacSecret: getRecoverySecret(env, admin.sa),
+    };
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (!deps?.createFirestore && msg.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
+      return {
+        mode: 'relay',
+        store: getRelayQrStore(),
+        projectId: env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId,
+        hmacSecret: getFallbackQrRelaySecret(env),
+      };
+    }
+    throw err;
+  }
+}
+
+function sanitizeRelayProfile(raw: unknown, verifiedUid: string): RelayQrProfileSnapshot {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, any>) : {};
+  const cleanName = String(src.displayName || 'Пользователь Mender')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 80) || 'Пользователь Mender';
+  const cleanUsername = String(src.username || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_]/g, '_')
+    .slice(0, 40) || `user_${verifiedUid.slice(0, 6)}`;
+  const rawAvatar = typeof src.avatarUrl === 'string' ? src.avatarUrl.trim() : '';
+  const safeAvatar =
+    rawAvatar.startsWith('https://') || rawAvatar.startsWith('http://') || rawAvatar.startsWith('/')
+      ? rawAvatar.slice(0, 2000)
+      : `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=0077FF&color=fff&bold=true`;
+  const cleanEmail = String(src.email || '').trim().slice(0, 254);
+  const cleanPhone = String(src.phone || '').trim().slice(0, 32);
+  const cleanBio = String(src.bio || 'Привет! Я на связи в Mender.').trim().slice(0, 300);
+  const rawStatus = src.status === 'busy' || src.status === 'offline' ? src.status : 'online';
+  const pinHash = typeof src.pinHash === 'string' && /^[a-f0-9]{64,128}$/i.test(src.pinHash) ? src.pinHash : '';
+  const pinSalt = typeof src.pinSalt === 'string' && /^[a-f0-9]{16,64}$/i.test(src.pinSalt) ? src.pinSalt : '';
+
+  return {
+    uid: verifiedUid,
+    displayName: cleanName,
+    username: cleanUsername,
+    avatarUrl: safeAvatar,
+    bio: cleanBio,
+    status: rawStatus,
+    email: cleanEmail,
+    phone: cleanPhone,
+    pinHash,
+    pinSalt,
+    twoFactorEnabled: Boolean(src.twoFactorEnabled && pinHash && pinSalt),
+    darkMode: Boolean(src.darkMode),
+    notificationsEnabled: src.notificationsEnabled !== false,
+    soundEnabled: src.soundEnabled !== false,
+  };
+}
+
 const QR_LINK_TTL_MS = 2 * 60 * 1000; // 120 seconds short-lived single-use window
 const QR_LINK_ALLOWED_CLOCK_SKEW_MS = 5 * 1000;
 
@@ -254,6 +398,7 @@ export async function handleApiRequest(
       service: 'mender-api',
       version: '7.6.0',
       customAuthConfigured,
+      qrRelayAvailable: true,
       ...(authConfigIssue ? { authConfigIssue } : {}),
       turnConfigured,
     });
@@ -932,7 +1077,7 @@ export async function handleApiRequest(
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/qr/create') {
       const deviceName = sanitizeQrDeviceName(body.deviceName);
-      const { db, sa } = await getAdminContext(env, deps);
+      const ctx = await resolveQrBackendContext(env, deps);
 
       const sessionId = `qr_${generateSaltHex(16)}`;
       const desktopSecret = generateSaltHex(32);
@@ -953,12 +1098,31 @@ export async function handleApiRequest(
           nonce: qrNonce,
           exp: expiresAtMs,
         },
-        getRecoverySecret(env, sa)
+        ctx.hmacSecret
       );
 
-      await db.setDoc(
-        `qr_link_sessions/${sessionId}`,
-        {
+      if (ctx.mode === 'admin') {
+        await ctx.db.setDoc(
+          `qr_link_sessions/${sessionId}`,
+          {
+            sessionId,
+            status: 'pending',
+            deviceName,
+            desktopSecretHash,
+            qrNonceHash,
+            scannedByUid: '',
+            approvedUid: '',
+            expiresAtMs,
+            createdAtMs: nowMs,
+            createdAt: SERVER_TIMESTAMP_SENTINEL,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          undefined,
+          { exists: false }
+        );
+      } else {
+        pruneExpiredRelaySessions(ctx.store, nowMs);
+        ctx.store.set(sessionId, {
           sessionId,
           status: 'pending',
           deviceName,
@@ -968,12 +1132,8 @@ export async function handleApiRequest(
           approvedUid: '',
           expiresAtMs,
           createdAtMs: nowMs,
-          createdAt: SERVER_TIMESTAMP_SENTINEL,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        },
-        undefined,
-        { exists: false }
-      );
+        });
+      }
 
       return jsonResponse({
         sessionId,
@@ -981,6 +1141,7 @@ export async function handleApiRequest(
         qrPayload: `mender://link?token=${encodeURIComponent(qrToken)}`,
         expiresAt: expiresAtMs,
         ttlSeconds: Math.floor(QR_LINK_TTL_MS / 1000),
+        authMode: ctx.mode === 'admin' ? 'firebase_custom_token' : 'session_relay',
       });
     }
 
@@ -995,8 +1156,14 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Некорректные параметры QR-сессии' }, 400);
       }
 
-      const { db, sa } = await getAdminContext(env, deps);
-      const meta = await readDocWithMeta(db, `qr_link_sessions/${sessionId}`);
+      const ctx = await resolveQrBackendContext(env, deps);
+      const meta =
+        ctx.mode === 'admin'
+          ? await readDocWithMeta(ctx.db, `qr_link_sessions/${sessionId}`)
+          : ctx.store.has(sessionId)
+          ? { data: ctx.store.get(sessionId)! as Record<string, any>, updateTime: undefined }
+          : null;
+
       if (!meta) {
         return jsonResponse({ error: 'QR-сессия не найдена или удалена', status: 'expired' }, 404);
       }
@@ -1022,14 +1189,19 @@ export async function handleApiRequest(
       const expiresAtMs = Number(doc.expiresAtMs || 0);
       if (doc.status === 'expired' || nowMs > expiresAtMs) {
         if (doc.status === 'pending' || doc.status === 'scanned') {
-          await db
-            .setDoc(
-              `qr_link_sessions/${sessionId}`,
-              { status: 'expired', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-              ['status', 'updatedAt'],
-              meta.updateTime ? { updateTime: meta.updateTime } : undefined
-            )
-            .catch(() => {});
+          if (ctx.mode === 'admin') {
+            await ctx.db
+              .setDoc(
+                `qr_link_sessions/${sessionId}`,
+                { status: 'expired', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+                ['status', 'updatedAt'],
+                meta.updateTime ? { updateTime: meta.updateTime } : undefined
+              )
+              .catch(() => {});
+          } else {
+            const cur = ctx.store.get(sessionId);
+            if (cur) cur.status = 'expired';
+          }
         }
         return jsonResponse({ status: 'expired', expiresAt: expiresAtMs });
       }
@@ -1052,47 +1224,74 @@ export async function handleApiRequest(
           return jsonResponse({ error: 'Некорректный идентификатор подтверждённого аккаунта' }, 500);
         }
 
-        // Atomic single-use transition before issuing custom token (prevents replay/race reuse)
-        await db.setDoc(
-          `qr_link_sessions/${sessionId}`,
-          {
-            status: 'consumed',
-            consumedAtMs: nowMs,
-            desktopSecretHash: '',
-            qrNonceHash: '',
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          ['status', 'consumedAtMs', 'desktopSecretHash', 'qrNonceHash', 'updatedAt'],
-          meta.updateTime ? { updateTime: meta.updateTime } : undefined
-        );
+        if (ctx.mode === 'admin') {
+          // Atomic single-use transition before issuing custom token (prevents replay/race reuse)
+          await ctx.db.setDoc(
+            `qr_link_sessions/${sessionId}`,
+            {
+              status: 'consumed',
+              consumedAtMs: nowMs,
+              desktopSecretHash: '',
+              qrNonceHash: '',
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'consumedAtMs', 'desktopSecretHash', 'qrNonceHash', 'updatedAt'],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          );
 
-        const [pubDoc, privDoc] = await Promise.all([
-          db.getDoc(`users/${approvedUid}`),
-          db.getDoc(`users_private/${approvedUid}`),
-        ]);
-        if (!pubDoc) {
-          return jsonResponse({ error: 'Профиль подтвердившего пользователя не найден' }, 404);
+          const [pubDoc, privDoc] = await Promise.all([
+            ctx.db.getDoc(`users/${approvedUid}`),
+            ctx.db.getDoc(`users_private/${approvedUid}`),
+          ]);
+          if (!pubDoc) {
+            return jsonResponse({ error: 'Профиль подтвердившего пользователя не найден' }, 404);
+          }
+
+          await ctx.db.setDoc(
+            `users/${approvedUid}`,
+            { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+            ['status', 'updatedAt']
+          );
+
+          const customToken = await mintToken(ctx.sa, approvedUid, {
+            email_verified: true,
+            mender_auth: 'qr_link',
+          });
+
+          return jsonResponse({
+            status: 'approved',
+            authMode: 'firebase_custom_token',
+            customToken,
+            uid: approvedUid,
+            email: privDoc?.email || '',
+            displayName: pubDoc.displayName,
+            photoURL: pubDoc.avatarUrl,
+            requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled),
+          });
         }
 
-        await db.setDoc(
-          `users/${approvedUid}`,
-          { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-          ['status', 'updatedAt']
-        );
-
-        const customToken = await mintToken(sa, approvedUid, {
-          email_verified: true,
-          mender_auth: 'qr_link',
-        });
+        // Single-use relay consumption: copy snapshot then wipe sensitive fields
+        const relayRec = ctx.store.get(sessionId);
+        const snapshot = relayRec?.sessionProfile
+          ? { ...relayRec.sessionProfile, uid: approvedUid }
+          : sanitizeRelayProfile({}, approvedUid);
+        if (relayRec) {
+          relayRec.status = 'consumed';
+          relayRec.consumedAtMs = nowMs;
+          relayRec.desktopSecretHash = '';
+          relayRec.qrNonceHash = '';
+          relayRec.sessionProfile = undefined;
+        }
 
         return jsonResponse({
           status: 'approved',
-          customToken,
+          authMode: 'session_relay',
           uid: approvedUid,
-          email: privDoc?.email || '',
-          displayName: pubDoc.displayName,
-          photoURL: pubDoc.avatarUrl,
-          requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled),
+          email: snapshot.email,
+          displayName: snapshot.displayName,
+          photoURL: snapshot.avatarUrl,
+          requires2FaPin: Boolean(snapshot.twoFactorEnabled && snapshot.pinHash),
+          sessionProfile: snapshot,
         });
       }
 
@@ -1103,7 +1302,7 @@ export async function handleApiRequest(
     // POST /api/auth/qr/inspect (Authenticated Mobile validates & previews scanned QR)
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/qr/inspect') {
-      const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
+      const ctx = await resolveQrBackendContext(env, deps);
       const authHeader = request.headers.get('Authorization') || '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       if (!bearerToken) {
@@ -1111,7 +1310,7 @@ export async function handleApiRequest(
       }
 
       const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-      const verifiedMobile = await verifier(bearerToken, projectId);
+      const verifiedMobile = await verifier(bearerToken, ctx.projectId);
       if (!verifiedMobile?.uid) {
         return jsonResponse({ error: 'Недействительный токен мобильного аккаунта' }, 401);
       }
@@ -1121,8 +1320,7 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'QR-код не относится к Mender или повреждён' }, 400);
       }
 
-      const { db, sa } = await getAdminContext(env, deps);
-      const tokenData = await verifyQrLinkToken(tokenStr, getRecoverySecret(env, sa));
+      const tokenData = await verifyQrLinkToken(tokenStr, ctx.hmacSecret);
       if (!tokenData) {
         return jsonResponse(
           { error: 'Недействительный или подделанный QR-код (подпись не прошла проверку)' },
@@ -1138,7 +1336,12 @@ export async function handleApiRequest(
         );
       }
 
-      const meta = await readDocWithMeta(db, `qr_link_sessions/${tokenData.sid}`);
+      const meta =
+        ctx.mode === 'admin'
+          ? await readDocWithMeta(ctx.db, `qr_link_sessions/${tokenData.sid}`)
+          : ctx.store.has(tokenData.sid)
+          ? { data: ctx.store.get(tokenData.sid)! as Record<string, any>, updateTime: undefined }
+          : null;
       if (!meta) {
         return jsonResponse({ error: 'Запрос привязки не найден или уже удалён' }, 404);
       }
@@ -1159,14 +1362,19 @@ export async function handleApiRequest(
       const docExpiresAt = Number(doc.expiresAtMs || 0);
       if (doc.status === 'expired' || nowMs > docExpiresAt) {
         if (doc.status === 'pending' || doc.status === 'scanned') {
-          await db
-            .setDoc(
-              `qr_link_sessions/${tokenData.sid}`,
-              { status: 'expired', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-              ['status', 'updatedAt'],
-              meta.updateTime ? { updateTime: meta.updateTime } : undefined
-            )
-            .catch(() => {});
+          if (ctx.mode === 'admin') {
+            await ctx.db
+              .setDoc(
+                `qr_link_sessions/${tokenData.sid}`,
+                { status: 'expired', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+                ['status', 'updatedAt'],
+                meta.updateTime ? { updateTime: meta.updateTime } : undefined
+              )
+              .catch(() => {});
+          } else {
+            const cur = ctx.store.get(tokenData.sid);
+            if (cur) cur.status = 'expired';
+          }
         }
         return jsonResponse({ error: 'Срок действия QR-кода истёк' }, 410);
       }
@@ -1176,17 +1384,26 @@ export async function handleApiRequest(
       }
 
       if (doc.status === 'pending') {
-        await db.setDoc(
-          `qr_link_sessions/${tokenData.sid}`,
-          {
-            status: 'scanned',
-            scannedByUid: verifiedMobile.uid,
-            scannedAtMs: nowMs,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          ['status', 'scannedByUid', 'scannedAtMs', 'updatedAt'],
-          meta.updateTime ? { updateTime: meta.updateTime } : undefined
-        );
+        if (ctx.mode === 'admin') {
+          await ctx.db.setDoc(
+            `qr_link_sessions/${tokenData.sid}`,
+            {
+              status: 'scanned',
+              scannedByUid: verifiedMobile.uid,
+              scannedAtMs: nowMs,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'scannedByUid', 'scannedAtMs', 'updatedAt'],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          );
+        } else {
+          const cur = ctx.store.get(tokenData.sid);
+          if (cur) {
+            cur.status = 'scanned';
+            cur.scannedByUid = verifiedMobile.uid;
+            cur.scannedAtMs = nowMs;
+          }
+        }
       }
 
       return jsonResponse({
@@ -1202,7 +1419,7 @@ export async function handleApiRequest(
     // POST /api/auth/qr/confirm (Authenticated Mobile approves linking)
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/qr/confirm') {
-      const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
+      const ctx = await resolveQrBackendContext(env, deps);
       const authHeader = request.headers.get('Authorization') || '';
       const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
       if (!bearerToken) {
@@ -1210,7 +1427,7 @@ export async function handleApiRequest(
       }
 
       const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-      const verifiedMobile = await verifier(bearerToken, projectId);
+      const verifiedMobile = await verifier(bearerToken, ctx.projectId);
       if (!verifiedMobile?.uid) {
         return jsonResponse({ error: 'Недействительный токен мобильного аккаунта' }, 401);
       }
@@ -1220,8 +1437,7 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Некорректный QR-токен' }, 400);
       }
 
-      const { db, sa } = await getAdminContext(env, deps);
-      const tokenData = await verifyQrLinkToken(tokenStr, getRecoverySecret(env, sa));
+      const tokenData = await verifyQrLinkToken(tokenStr, ctx.hmacSecret);
       if (!tokenData) {
         return jsonResponse({ error: 'Подпись QR-кода не прошла проверку безопасности' }, 403);
       }
@@ -1231,7 +1447,12 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Срок действия QR-кода истёк' }, 410);
       }
 
-      const meta = await readDocWithMeta(db, `qr_link_sessions/${tokenData.sid}`);
+      const meta =
+        ctx.mode === 'admin'
+          ? await readDocWithMeta(ctx.db, `qr_link_sessions/${tokenData.sid}`)
+          : ctx.store.has(tokenData.sid)
+          ? { data: ctx.store.get(tokenData.sid)! as Record<string, any>, updateTime: undefined }
+          : null;
       if (!meta) {
         return jsonResponse({ error: 'QR-сессия не найдена' }, 404);
       }
@@ -1257,60 +1478,73 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Нельзя подтвердить чужую сессию сканирования' }, 403);
       }
 
-      const mobilePub = await db.getDoc(`users/${verifiedMobile.uid}`);
-      if (!mobilePub) {
-        return jsonResponse(
-          { error: 'Завершите настройку профиля на телефоне перед привязкой ПК' },
-          400
-        );
-      }
-
-      await db.setDoc(
-        `qr_link_sessions/${tokenData.sid}`,
-        {
-          status: 'approved',
-          scannedByUid: verifiedMobile.uid,
-          approvedUid: verifiedMobile.uid,
-          approvedAtMs: nowMs,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        },
-        ['status', 'scannedByUid', 'approvedUid', 'approvedAtMs', 'updatedAt'],
-        meta.updateTime ? { updateTime: meta.updateTime } : undefined
-      );
-
-      // Best-effort notification to user's Mender Security chat
-      try {
-        const secChatId = `chat_system_security_${verifiedMobile.uid}`;
-        const chatDoc = await db.getDoc(`chats/${secChatId}`);
-        if (chatDoc) {
-          const msgId = `msg_qr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-          await db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
-            messageId: msgId,
-            chatId: secChatId,
-            senderId: 'mender_security_bot',
-            senderName: 'Mender Безопасность',
-            senderAvatar: '/icon.svg',
-            recipientId: verifiedMobile.uid,
-            chatVisibility: 'private',
-            type: 'text',
-            content: `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${String(
-              doc.deviceName || 'Mender Desktop'
-            )}`,
-            mediaUrl: '',
-            duration: 0,
-            status: 'delivered',
-            likesCount: 0,
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          });
+      if (ctx.mode === 'admin') {
+        const mobilePub = await ctx.db.getDoc(`users/${verifiedMobile.uid}`);
+        if (!mobilePub) {
+          return jsonResponse(
+            { error: 'Завершите настройку профиля на телефоне перед привязкой ПК' },
+            400
+          );
         }
-      } catch {
-        // non-fatal
+
+        await ctx.db.setDoc(
+          `qr_link_sessions/${tokenData.sid}`,
+          {
+            status: 'approved',
+            scannedByUid: verifiedMobile.uid,
+            approvedUid: verifiedMobile.uid,
+            approvedAtMs: nowMs,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['status', 'scannedByUid', 'approvedUid', 'approvedAtMs', 'updatedAt'],
+          meta.updateTime ? { updateTime: meta.updateTime } : undefined
+        );
+
+        // Best-effort notification to user's Mender Security chat
+        try {
+          const secChatId = `chat_system_security_${verifiedMobile.uid}`;
+          const chatDoc = await ctx.db.getDoc(`chats/${secChatId}`);
+          if (chatDoc) {
+            const msgId = `msg_qr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+            await ctx.db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
+              messageId: msgId,
+              chatId: secChatId,
+              senderId: 'mender_security_bot',
+              senderName: 'Mender Безопасность',
+              senderAvatar: '/icon.svg',
+              recipientId: verifiedMobile.uid,
+              chatVisibility: 'private',
+              type: 'text',
+              content: `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${String(
+                doc.deviceName || 'Mender Desktop'
+              )}`,
+              mediaUrl: '',
+              duration: 0,
+              status: 'delivered',
+              likesCount: 0,
+              createdAt: SERVER_TIMESTAMP_SENTINEL,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            });
+          }
+        } catch {
+          // non-fatal
+        }
+      } else {
+        const relayRec = ctx.store.get(tokenData.sid);
+        if (!relayRec) {
+          return jsonResponse({ error: 'QR-сессия не найдена' }, 404);
+        }
+        relayRec.status = 'approved';
+        relayRec.scannedByUid = verifiedMobile.uid;
+        relayRec.approvedUid = verifiedMobile.uid;
+        relayRec.approvedAtMs = nowMs;
+        relayRec.sessionProfile = sanitizeRelayProfile(body.sessionProfile, verifiedMobile.uid);
       }
 
       return jsonResponse({
         ok: true,
         status: 'approved',
+        authMode: ctx.mode === 'admin' ? 'firebase_custom_token' : 'session_relay',
         sessionId: tokenData.sid,
         deviceName: String(doc.deviceName || 'Mender Desktop'),
       });
@@ -1320,7 +1554,7 @@ export async function handleApiRequest(
     // POST /api/auth/qr/cancel (Desktop OR Authenticated Mobile cancels linking)
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/qr/cancel') {
-      const { db, sa } = await getAdminContext(env, deps);
+      const ctx = await resolveQrBackendContext(env, deps);
       const desktopSecret = String(body.desktopSecret || '').trim();
       const bodySessionId = String(body.sessionId || '').trim();
       const tokenStr = extractQrTokenFromInput(body.qrPayload);
@@ -1333,18 +1567,17 @@ export async function handleApiRequest(
         targetSessionId = bodySessionId;
         isAuthorizedDesktop = true;
       } else if (tokenStr) {
-        const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
         const authHeader = request.headers.get('Authorization') || '';
         const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
         if (!bearerToken) {
           return jsonResponse({ error: 'Требуется авторизация для отмены QR-сессии' }, 401);
         }
         const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-        const verifiedMobile = await verifier(bearerToken, projectId);
+        const verifiedMobile = await verifier(bearerToken, ctx.projectId);
         if (!verifiedMobile?.uid) {
           return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
         }
-        const tokenData = await verifyQrLinkToken(tokenStr, getRecoverySecret(env, sa));
+        const tokenData = await verifyQrLinkToken(tokenStr, ctx.hmacSecret);
         if (!tokenData) {
           return jsonResponse({ error: 'Недействительный QR-токен' }, 403);
         }
@@ -1354,7 +1587,12 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Не указаны данные QR-сессии для отмены' }, 400);
       }
 
-      const meta = await readDocWithMeta(db, `qr_link_sessions/${targetSessionId}`);
+      const meta =
+        ctx.mode === 'admin'
+          ? await readDocWithMeta(ctx.db, `qr_link_sessions/${targetSessionId}`)
+          : ctx.store.has(targetSessionId)
+          ? { data: ctx.store.get(targetSessionId)! as Record<string, any>, updateTime: undefined }
+          : null;
       if (!meta) {
         return jsonResponse({ ok: true, status: 'cancelled' });
       }
@@ -1372,7 +1610,7 @@ export async function handleApiRequest(
           return jsonResponse({ error: 'Отказано в доступе к отмене QR-сессии' }, 403);
         }
       } else {
-        const tokenData = await verifyQrLinkToken(tokenStr!, getRecoverySecret(env, sa));
+        const tokenData = await verifyQrLinkToken(tokenStr!, ctx.hmacSecret);
         if (!tokenData) {
           return jsonResponse({ error: 'Недействительный QR-токен' }, 403);
         }
@@ -1385,17 +1623,27 @@ export async function handleApiRequest(
         }
       }
 
-      await db.setDoc(
-        `qr_link_sessions/${targetSessionId}`,
-        {
-          status: 'cancelled',
-          cancelledAtMs: Date.now(),
-          qrNonceHash: '',
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        },
-        ['status', 'cancelledAtMs', 'qrNonceHash', 'updatedAt'],
-        meta.updateTime ? { updateTime: meta.updateTime } : undefined
-      );
+      if (ctx.mode === 'admin') {
+        await ctx.db.setDoc(
+          `qr_link_sessions/${targetSessionId}`,
+          {
+            status: 'cancelled',
+            cancelledAtMs: Date.now(),
+            qrNonceHash: '',
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['status', 'cancelledAtMs', 'qrNonceHash', 'updatedAt'],
+          meta.updateTime ? { updateTime: meta.updateTime } : undefined
+        );
+      } else {
+        const cur = ctx.store.get(targetSessionId);
+        if (cur) {
+          cur.status = 'cancelled';
+          cur.cancelledAtMs = Date.now();
+          cur.qrNonceHash = '';
+          cur.sessionProfile = undefined;
+        }
+      }
 
       return jsonResponse({ ok: true, status: 'cancelled' });
     }
