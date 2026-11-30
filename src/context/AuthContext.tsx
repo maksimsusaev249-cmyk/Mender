@@ -65,6 +65,7 @@ import {
 } from '../utils/crypto';
 import { uploadMediaFile } from '../utils/media';
 import { sendSystemLoginSecurityNotification, getDeviceDetailsString } from '../utils/securityNotifications';
+import { resolveApiUrl } from '../utils/api';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
 const LOCAL_ACCOUNTS_STORAGE_KEY = 'mender_local_accounts_v1';
@@ -119,6 +120,28 @@ export interface SessionUser {
   displayName: string | null;
   photoURL: string | null;
   phoneNumber: string | null;
+}
+
+export interface QrLinkSessionChallenge {
+  sessionId: string;
+  desktopSecret: string;
+  qrPayload: string;
+  expiresAt: number;
+  ttlSeconds: number;
+}
+
+export interface QrLinkPollResult {
+  status: 'pending' | 'scanned' | 'approved' | 'cancelled' | 'expired' | 'consumed';
+  expiresAt?: number;
+  scannedAt?: number;
+  error?: string;
+}
+
+export interface QrLinkInspectResult {
+  sessionId: string;
+  deviceName: string;
+  expiresAt: number;
+  createdAtMs: number;
 }
 
 interface AuthContextType {
@@ -242,6 +265,12 @@ interface AuthContextType {
   currentSessionId: string;
   terminateSession: (sessionId: string) => Promise<void>;
   terminateAllOtherSessions: () => Promise<void>;
+  createQrLoginSession: () => Promise<QrLinkSessionChallenge>;
+  pollQrLoginStatus: (sessionId: string, desktopSecret: string) => Promise<QrLinkPollResult>;
+  cancelQrLoginSession: (sessionId: string, desktopSecret: string) => Promise<void>;
+  inspectQrLinkPayload: (qrPayload: string) => Promise<QrLinkInspectResult>;
+  confirmQrLinkPayload: (qrPayload: string) => Promise<{ sessionId: string; deviceName: string }>;
+  cancelQrLinkByMobile: (qrPayload: string) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: (params?: { password?: string; pin?: string }) => Promise<void>;
 }
@@ -1102,7 +1131,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let parsed: Record<string, any> | null = null;
 
     try {
-      const response = await fetch('/api/auth/login', {
+      const response = await fetch(resolveApiUrl('/api/auth/login'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: trimmed, password: rawPassword }),
@@ -1326,7 +1355,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let parsed: Record<string, any> | null = null;
 
     try {
-      const response = await fetch('/api/auth/register', {
+      const response = await fetch(resolveApiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(params),
@@ -1662,7 +1691,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       let parsed: Record<string, any> | null = null;
 
       try {
-        const response = await fetch('/api/auth/quick-email', {
+        const response = await fetch(resolveApiUrl('/api/auth/quick-email'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -2266,7 +2295,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } = {};
 
     try {
-      response = await fetch('/api/auth/recovery/challenge', {
+      response = await fetch(resolveApiUrl('/api/auth/recovery/challenge'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ identifier: trimmed }),
@@ -2385,7 +2414,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } = {};
 
     try {
-      response = await fetch('/api/auth/recovery/reset', {
+      response = await fetch(resolveApiUrl('/api/auth/recovery/reset'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2540,6 +2569,196 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       publicDoc,
       updatedPrivDoc
     );
+  };
+
+  /**
+   * QR-код привязка устройств (Desktop <-> Mobile):
+   * - Одноразовый серверный токен с коротким TTL (120 сек) и HMAC-подписью
+   * - В QR не помещаются пароли, PIN-коды или постоянные access/custom токены
+   */
+  const formatQrApiError = (status: number, data: Record<string, any> | null, fallbackMsg: string): string => {
+    const rawErr = typeof data?.error === 'string' ? data.error : '';
+    if (status === 503 || rawErr.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
+      return 'Сервер привязки по QR временно не настроен (не задан FIREBASE_SERVICE_ACCOUNT_JSON на сервере API). Используйте вход по паролю или Google.';
+    }
+    return rawErr || fallbackMsg;
+  };
+
+  const createQrLoginSession = async (): Promise<QrLinkSessionChallenge> => {
+    setAuthError(null);
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/create'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceName: getDeviceDetailsString() }),
+      });
+    } catch {
+      const msg = 'Нет соединения с сервером Mender для создания QR-кода';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok || !data?.sessionId || !data?.desktopSecret || !data?.qrPayload || !data?.expiresAt) {
+      const msg = formatQrApiError(response.status, data, 'Не удалось сгенерировать QR-код для входа');
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    return {
+      sessionId: String(data.sessionId),
+      desktopSecret: String(data.desktopSecret),
+      qrPayload: String(data.qrPayload),
+      expiresAt: Number(data.expiresAt),
+      ttlSeconds: Number(data.ttlSeconds || 120),
+    };
+  };
+
+  const pollQrLoginStatus = async (sessionId: string, desktopSecret: string): Promise<QrLinkPollResult> => {
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/status'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, desktopSecret }),
+      });
+    } catch {
+      return { status: 'pending' };
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok) {
+      if (data?.status === 'consumed') {
+        return { status: 'consumed', error: data.error || 'QR-код уже был использован' };
+      }
+      if (data?.status === 'expired' || response.status === 404 || response.status === 410) {
+        return { status: 'expired', error: data?.error };
+      }
+      throw new Error(formatQrApiError(response.status, data, 'Ошибка проверки статуса QR-кода'));
+    }
+
+    if (data?.status === 'approved' && data.customToken && data.uid) {
+      const targetUid = String(data.uid);
+      localStorage.setItem(getPinAttemptsStorageKey(targetUid), '0');
+      localStorage.removeItem(getPinLockoutStorageKey(targetUid));
+      setFailedPinAttempts(0);
+
+      if (data.requires2FaPin) {
+        setIsPinVerified(false);
+        sessionStorage.removeItem(getPinVerifiedStorageKey(targetUid));
+      } else {
+        setIsPinVerified(true);
+        sessionStorage.setItem(getPinVerifiedStorageKey(targetUid), 'true');
+      }
+
+      const cred = await signInWithCustomToken(auth, String(data.customToken));
+      setFirebaseUser(cred.user);
+      sendSystemLoginSecurityNotification(targetUid).catch(() => {});
+      return { status: 'approved' };
+    }
+
+    return {
+      status: (data?.status || 'pending') as QrLinkPollResult['status'],
+      expiresAt: typeof data?.expiresAt === 'number' ? data.expiresAt : undefined,
+      scannedAt: typeof data?.scannedAt === 'number' ? data.scannedAt : undefined,
+      error: typeof data?.error === 'string' ? data.error : undefined,
+    };
+  };
+
+  const cancelQrLoginSession = async (sessionId: string, desktopSecret: string): Promise<void> => {
+    try {
+      await fetch(resolveApiUrl('/api/auth/qr/cancel'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId, desktopSecret }),
+      });
+    } catch {
+      // ignore network cancellation errors on cleanup
+    }
+  };
+
+  const requireMobileCloudIdToken = async (): Promise<string> => {
+    if (!auth.currentUser) {
+      throw new Error(
+        'Привязка устройства по QR-коду доступна только в облачном аккаунте. Войдите в облако (через Email/пароль, Google или SMS), чтобы подключать компьютер.'
+      );
+    }
+    return auth.currentUser.getIdToken();
+  };
+
+  const inspectQrLinkPayload = async (qrPayload: string): Promise<QrLinkInspectResult> => {
+    const idToken = await requireMobileCloudIdToken();
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/inspect'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ qrPayload }),
+      });
+    } catch {
+      throw new Error('Нет подключения к серверу Mender для проверки QR-кода');
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok || !data?.sessionId) {
+      throw new Error(formatQrApiError(response.status, data, 'QR-код недействителен или устарел'));
+    }
+
+    return {
+      sessionId: String(data.sessionId),
+      deviceName: String(data.deviceName || 'Mender Desktop'),
+      expiresAt: Number(data.expiresAt || Date.now() + 60_000),
+      createdAtMs: Number(data.createdAtMs || Date.now()),
+    };
+  };
+
+  const confirmQrLinkPayload = async (
+    qrPayload: string
+  ): Promise<{ sessionId: string; deviceName: string }> => {
+    const idToken = await requireMobileCloudIdToken();
+    let response: Response;
+    try {
+      response = await fetch(resolveApiUrl('/api/auth/qr/confirm'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ qrPayload }),
+      });
+    } catch {
+      throw new Error('Нет подключения к серверу Mender для подтверждения привязки');
+    }
+
+    const data = (await response.json().catch(() => null)) as Record<string, any> | null;
+    if (!response.ok || !data?.ok) {
+      throw new Error(formatQrApiError(response.status, data, 'Не удалось подтвердить привязку устройства'));
+    }
+
+    return {
+      sessionId: String(data.sessionId || ''),
+      deviceName: String(data.deviceName || 'Mender Desktop'),
+    };
+  };
+
+  const cancelQrLinkByMobile = async (qrPayload: string): Promise<void> => {
+    try {
+      const idToken = await requireMobileCloudIdToken();
+      await fetch(resolveApiUrl('/api/auth/qr/cancel'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({ qrPayload }),
+      });
+    } catch {
+      // non-fatal
+    }
   };
 
   /**
@@ -3571,6 +3790,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         currentSessionId,
         terminateSession,
         terminateAllOtherSessions,
+        createQrLoginSession,
+        pollQrLoginStatus,
+        cancelQrLoginSession,
+        inspectQrLinkPayload,
+        confirmQrLinkPayload,
+        cancelQrLinkByMobile,
         logout,
         deleteAccount,
       }}

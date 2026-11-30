@@ -31,6 +31,7 @@ import {
   User,
   Volume2,
   Trash2,
+  QrCode,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -41,6 +42,7 @@ import {
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { VideoCard } from '../video/VideoCard';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
+import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 
 type MenuSubSection = 'hub' | 'contacts' | 'favorites' | 'music';
 type SearchCategory =
@@ -121,6 +123,7 @@ export const MenuHubView: React.FC = () => {
   const [createChatModalType, setCreateChatModalType] = useState<
     'direct' | 'group' | 'channel' | null
   >(null);
+  const [showQrScannerModal, setShowQrScannerModal] = useState(false);
 
   // Music & Audio Player state
   const [customTracks, setCustomTracks] = useState<LocalAudioTrack[]>(() => {
@@ -892,6 +895,15 @@ export const MenuHubView: React.FC = () => {
       onClick: () => setSubSection('favorites'),
     },
     {
+      id: 'qr_link',
+      title: 'Подключить ПК (QR)',
+      subtitle: 'Сканировать QR-код для безопасного входа на компьютере',
+      icon: QrCode,
+      color: 'bg-[#0077FF]/12 text-[#0077FF]',
+      meta: 'Сканер QR',
+      onClick: () => setShowQrScannerModal(true),
+    },
+    {
       id: 'settings',
       title: 'Настройки',
       subtitle: 'Безопасность, 2FA, активные устройства, приватность и APK',
@@ -989,6 +1001,15 @@ export const MenuHubView: React.FC = () => {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowQrScannerModal(true)}
+              className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              title="Сканировать QR-код для входа на компьютере"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">QR-вход ПК</span>
+            </button>
             <button
               type="button"
               onClick={() => openSettingsSection('profile')}
@@ -1370,6 +1391,10 @@ export const MenuHubView: React.FC = () => {
           defaultType={createChatModalType}
           onClose={() => setCreateChatModalType(null)}
         />
+      )}
+
+      {showQrScannerModal && (
+        <QrLinkScannerModal onClose={() => setShowQrScannerModal(false)} />
       )}
     </div>
   );

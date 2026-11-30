@@ -1,14 +1,19 @@
 import { doc, getDoc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
+import { isElectronApp } from './electron';
 
 export function getDeviceDetailsString(): string {
   const ua = navigator.userAgent;
   let os = 'Windows 11 / 10';
-  if (ua.includes('Win')) os = 'Windows 11';
+  if (ua.includes('Win')) os = 'Windows 11 / 10';
   else if (ua.includes('Mac')) os = 'macOS Apple';
   else if (ua.includes('Android')) os = 'Android Mobile';
   else if (ua.includes('iPhone') || ua.includes('iPad')) os = 'iOS Device';
   else if (ua.includes('Linux')) os = 'Linux OS';
+
+  if (isElectronApp()) {
+    return `Mender Desktop (${os})`;
+  }
 
   let browser = 'Chrome';
   if (ua.includes('Chrome')) browser = 'Google Chrome';

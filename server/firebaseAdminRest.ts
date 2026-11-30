@@ -480,6 +480,59 @@ export async function verifyRecoveryChallengeToken(
   }
 }
 
+export interface QrLinkTokenPayload {
+  v: 1;
+  t: 'mender_qr_link';
+  sid: string;
+  nonce: string;
+  exp: number;
+}
+
+export async function signQrLinkToken(
+  payload: QrLinkTokenPayload,
+  secret: string
+): Promise<string> {
+  const body = strToBase64Url(JSON.stringify(payload));
+  const key = await getChallengeHmacKey(`${secret}:mender_qr_link_v1`);
+  const sig = await crypto.subtle.sign('HMAC', key, textEncoder.encode(body));
+  return `${body}.${bytesToBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyQrLinkToken(
+  token: string,
+  secret: string
+): Promise<QrLinkTokenPayload | null> {
+  if (!token || typeof token !== 'string' || token.length > 1024) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  try {
+    const key = await getChallengeHmacKey(`${secret}:mender_qr_link_v1`);
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      base64UrlToBytes(parts[1]),
+      textEncoder.encode(parts[0])
+    );
+    if (!ok) return null;
+    const parsed = JSON.parse(textDecoder.decode(base64UrlToBytes(parts[0]))) as Partial<QrLinkTokenPayload>;
+    if (
+      parsed?.v !== 1 ||
+      parsed?.t !== 'mender_qr_link' ||
+      typeof parsed?.sid !== 'string' ||
+      !/^[a-zA-Z0-9_-]{8,128}$/.test(parsed.sid) ||
+      typeof parsed?.nonce !== 'string' ||
+      !/^[a-f0-9]{16,128}$/.test(parsed.nonce) ||
+      typeof parsed?.exp !== 'number' ||
+      !Number.isFinite(parsed.exp)
+    ) {
+      return null;
+    }
+    return parsed as QrLinkTokenPayload;
+  } catch {
+    return null;
+  }
+}
+
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
   return bytesToHex(new Uint8Array(digest));
@@ -574,7 +627,7 @@ export class FirestoreRestClient {
     this.token = accessToken;
   }
 
-  async getDoc(docPath: string): Promise<Record<string, any> | null> {
+  async getDocWithMeta(docPath: string): Promise<{ data: Record<string, any>; updateTime?: string } | null> {
     const res = await fetch(`${this.baseUrl}/${docPath}`, {
       headers: { Authorization: `Bearer ${this.token}` },
     });
@@ -582,13 +635,35 @@ export class FirestoreRestClient {
     if (!res.ok) {
       throw new Error(`Firestore GET ${docPath} failed (${res.status}): ${await res.text()}`);
     }
-    return decodeFirestoreDoc(await res.json());
+    const rawJson = (await res.json()) as {
+      name?: string;
+      updateTime?: string;
+      fields?: Record<string, FirestoreValue>;
+    };
+    const decoded = decodeFirestoreDoc(rawJson);
+    if (!decoded) return null;
+    return { data: decoded, updateTime: rawJson.updateTime };
   }
 
-  async setDoc(docPath: string, data: Record<string, unknown>, mergeFields?: string[]): Promise<void> {
+  async getDoc(docPath: string): Promise<Record<string, any> | null> {
+    const meta = await this.getDocWithMeta(docPath);
+    return meta ? meta.data : null;
+  }
+
+  async setDoc(
+    docPath: string,
+    data: Record<string, unknown>,
+    mergeFields?: string[],
+    precondition?: { updateTime?: string; exists?: boolean }
+  ): Promise<void> {
     const url = new URL(`${this.baseUrl}/${docPath}`);
     if (mergeFields && mergeFields.length > 0) {
       mergeFields.forEach(f => url.searchParams.append('updateMask.fieldPaths', f));
+    }
+    if (precondition?.updateTime) {
+      url.searchParams.set('currentDocument.updateTime', precondition.updateTime);
+    } else if (typeof precondition?.exists === 'boolean') {
+      url.searchParams.set('currentDocument.exists', String(precondition.exists));
     }
     const fields: Record<string, FirestoreValue> = {};
     for (const [k, v] of Object.entries(data)) {
@@ -603,7 +678,11 @@ export class FirestoreRestClient {
       body: JSON.stringify({ fields }),
     });
     if (!res.ok) {
-      throw new Error(`Firestore PATCH ${docPath} failed (${res.status}): ${await res.text()}`);
+      const errBody = await res.text();
+      if (res.status === 409 || res.status === 412 || (res.status === 400 && errBody.includes('FAILED_PRECONDITION'))) {
+        throw new Error(`FIRESTORE_PRECONDITION_FAILED: ${errBody}`);
+      }
+      throw new Error(`Firestore PATCH ${docPath} failed (${res.status}): ${errBody}`);
     }
   }
 

@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
-import { useAuth } from '../../context/AuthContext';
+import React, { useEffect, useRef, useState } from 'react';
+import QRCode from 'qrcode';
+import { useAuth, QrLinkSessionChallenge } from '../../context/AuthContext';
 import {
   Shield,
   Phone,
@@ -19,6 +20,13 @@ import {
   Moon,
   Palette,
   KeyRound,
+  QrCode,
+  RefreshCw,
+  Copy,
+  Check,
+  Laptop,
+  Loader2,
+  Smartphone,
 } from 'lucide-react';
 
 export const AuthScreen: React.FC = () => {
@@ -46,6 +54,9 @@ export const AuthScreen: React.FC = () => {
     confirmPhoneOtp,
     completeOnboardingProfile,
     verifySessionPin,
+    createQrLoginSession,
+    pollQrLoginStatus,
+    cancelQrLoginSession,
     logout,
   } = useAuth();
 
@@ -54,7 +65,10 @@ export const AuthScreen: React.FC = () => {
   // 'register' — форма регистрации нового аккаунта
   // 'choice' — все способы входа
   // 'phone' — вход по номеру телефона (SMS)
-  const [entryScreen, setEntryScreen] = useState<'choice' | 'login' | 'register' | 'phone'>('login');
+  // 'qr' — привязка настольного приложения к мобильному через QR-код
+  const [entryScreen, setEntryScreen] = useState<'choice' | 'login' | 'register' | 'phone' | 'qr'>(
+    'login'
+  );
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
@@ -79,6 +93,23 @@ export const AuthScreen: React.FC = () => {
   const [phoneInput, setPhoneInput] = useState('+7');
   const [otpInput, setOtpInput] = useState('');
 
+  // QR device linking state
+  const [qrChallenge, setQrChallenge] = useState<QrLinkSessionChallenge | null>(null);
+  const [qrImageDataUrl, setQrImageDataUrl] = useState<string | null>(null);
+  const [qrStatus, setQrStatus] = useState<
+    'idle' | 'loading' | 'pending' | 'scanned' | 'approved' | 'cancelled' | 'expired' | 'consumed' | 'error'
+  >('idle');
+  const [qrError, setQrError] = useState<string | null>(null);
+  const [qrNowMs, setQrNowMs] = useState(() => Date.now());
+  const [showQrUriFallback, setShowQrUriFallback] = useState(false);
+  const [qrUriCopied, setQrUriCopied] = useState(false);
+  const activeQrSessionRef = useRef<{
+    sessionId: string;
+    desktopSecret: string;
+    status: string;
+  } | null>(null);
+  const qrSessionRequestIdRef = useRef(0);
+
   // Onboarding state (for Google / Phone first-time users)
   const [displayName, setDisplayName] = useState(firebaseUser?.displayName || '');
   const [username, setUsername] = useState(
@@ -99,6 +130,157 @@ export const AuthScreen: React.FC = () => {
     clearAuthError();
     setLocalError(null);
   };
+
+  useEffect(() => {
+    activeQrSessionRef.current = qrChallenge
+      ? {
+          sessionId: qrChallenge.sessionId,
+          desktopSecret: qrChallenge.desktopSecret,
+          status: qrStatus,
+        }
+      : null;
+  }, [qrChallenge, qrStatus]);
+
+  const cancelCurrentActiveQrSession = async () => {
+    const cur = activeQrSessionRef.current;
+    if (cur && (cur.status === 'pending' || cur.status === 'scanned')) {
+      activeQrSessionRef.current = null;
+      await cancelQrLoginSession(cur.sessionId, cur.desktopSecret);
+    }
+  };
+
+  const startQrLinkingSession = async () => {
+    const reqId = ++qrSessionRequestIdRef.current;
+    resetMessages();
+    setQrError(null);
+    setQrUriCopied(false);
+    setQrStatus('loading');
+    await cancelCurrentActiveQrSession();
+    try {
+      const challenge = await createQrLoginSession();
+      if (reqId !== qrSessionRequestIdRef.current) {
+        cancelQrLoginSession(challenge.sessionId, challenge.desktopSecret).catch(() => {});
+        return;
+      }
+      const dataUrl = await QRCode.toDataURL(challenge.qrPayload, {
+        width: 232,
+        margin: 2,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#18191C',
+          light: '#FFFFFF',
+        },
+      });
+      if (reqId !== qrSessionRequestIdRef.current) {
+        cancelQrLoginSession(challenge.sessionId, challenge.desktopSecret).catch(() => {});
+        return;
+      }
+      setQrChallenge(challenge);
+      setQrImageDataUrl(dataUrl);
+      setQrNowMs(Date.now());
+      setQrStatus('pending');
+    } catch (err: any) {
+      if (reqId !== qrSessionRequestIdRef.current) return;
+      setQrChallenge(null);
+      setQrImageDataUrl(null);
+      setQrStatus('error');
+      setQrError(err?.message || 'Не удалось сгенерировать QR-код');
+    }
+  };
+
+  const handleOpenQrScreen = () => {
+    resetMessages();
+    setEntryScreen('qr');
+    void startQrLinkingSession();
+  };
+
+  const handleCancelAndLeaveQrScreen = async () => {
+    qrSessionRequestIdRef.current += 1;
+    await cancelCurrentActiveQrSession();
+    setQrChallenge(null);
+    setQrImageDataUrl(null);
+    setQrStatus('idle');
+    setQrError(null);
+    setShowQrUriFallback(false);
+    resetMessages();
+    setEntryScreen('login');
+  };
+
+  // Countdown timer for active QR challenge
+  useEffect(() => {
+    if (entryScreen !== 'qr' || !qrChallenge) return;
+    if (qrStatus !== 'pending' && qrStatus !== 'scanned') return;
+
+    const timer = window.setInterval(() => {
+      const now = Date.now();
+      setQrNowMs(now);
+      if (now >= qrChallenge.expiresAt) {
+        setQrStatus('expired');
+        setQrError('Срок действия QR-кода истёк. Сгенерируйте новый код.');
+      }
+    }, 1000);
+
+    return () => window.clearInterval(timer);
+  }, [entryScreen, qrChallenge, qrStatus]);
+
+  // Poll server for mobile confirmation
+  useEffect(() => {
+    if (entryScreen !== 'qr' || !qrChallenge) return;
+    if (qrStatus !== 'pending' && qrStatus !== 'scanned') return;
+
+    let stopped = false;
+    let inFlight = false;
+
+    const tick = async () => {
+      if (stopped || inFlight) return;
+      inFlight = true;
+      try {
+        const res = await pollQrLoginStatus(qrChallenge.sessionId, qrChallenge.desktopSecret);
+        if (stopped) return;
+        if (res.status === 'scanned') {
+          setQrStatus('scanned');
+        } else if (res.status === 'approved') {
+          setQrStatus('approved');
+          setQrError(null);
+        } else if (res.status === 'cancelled') {
+          setQrStatus('cancelled');
+          setQrError('Привязка отклонена на мобильном устройстве.');
+        } else if (res.status === 'expired') {
+          setQrStatus('expired');
+          setQrError(res.error || 'Срок действия QR-кода истёк. Сгенерируйте новый код.');
+        } else if (res.status === 'consumed') {
+          setQrStatus('consumed');
+          setQrError(res.error || 'Этот QR-код уже был использован.');
+        }
+      } catch (err: any) {
+        if (!stopped) {
+          setQrStatus('error');
+          setQrError(err?.message || 'Ошибка при проверке подтверждения с телефона.');
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const pollInterval = window.setInterval(() => {
+      void tick();
+    }, 2000);
+
+    return () => {
+      stopped = true;
+      window.clearInterval(pollInterval);
+    };
+  }, [entryScreen, qrChallenge, qrStatus, pollQrLoginStatus]);
+
+  // Ensure any unconsumed QR session is cancelled if AuthScreen unmounts
+  useEffect(() => {
+    return () => {
+      const cur = activeQrSessionRef.current;
+      if (cur && (cur.status === 'pending' || cur.status === 'scanned')) {
+        cancelQrLoginSession(cur.sessionId, cur.desktopSecret).catch(() => {});
+      }
+    };
+  }, [cancelQrLoginSession]);
 
   // Case 1: User is signed in and has a profile, but session is locked by Cloud PIN (PBKDF2 + Brute-Force Lockout)
   if (firebaseUser && !needsOnboarding && privateData?.pinHash && !isPinVerified) {
@@ -663,6 +845,11 @@ export const AuthScreen: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              if (entryScreen === 'qr') {
+                void cancelCurrentActiveQrSession();
+                setQrChallenge(null);
+                setQrStatus('idle');
+              }
               resetMessages();
               setEntryScreen('login');
             }}
@@ -678,6 +865,11 @@ export const AuthScreen: React.FC = () => {
           <button
             type="button"
             onClick={() => {
+              if (entryScreen === 'qr') {
+                void cancelCurrentActiveQrSession();
+                setQrChallenge(null);
+                setQrStatus('idle');
+              }
               resetMessages();
               setEntryScreen('register');
             }}
@@ -928,27 +1120,38 @@ export const AuthScreen: React.FC = () => {
               <div className="border-t border-[#E1E3E6] w-full" />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+            <div className="space-y-2">
               <button
                 type="button"
-                onClick={() => loginWithGoogle().catch(() => {})}
-                className="v7-btn-secondary justify-center text-xs py-2"
+                onClick={handleOpenQrScreen}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] border border-[#B8D9FF] text-[#0077FF] text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
-                <Shield className="w-4 h-4 text-[#0077FF] shrink-0" />
-                <span>Через Google (облако)</span>
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>Связать с телефоном</span>
               </button>
 
-              <button
-                type="button"
-                onClick={() => {
-                  resetMessages();
-                  setEntryScreen('phone');
-                }}
-                className="v7-btn-secondary justify-center text-xs py-2"
-              >
-                <Phone className="w-4 h-4 text-[#0077FF] shrink-0" />
-                <span>По номеру SMS</span>
-              </button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => loginWithGoogle().catch(() => {})}
+                  className="v7-btn-secondary justify-center text-xs py-2"
+                >
+                  <Shield className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>Через Google (облако)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetMessages();
+                    setEntryScreen('phone');
+                  }}
+                  className="v7-btn-secondary justify-center text-xs py-2"
+                >
+                  <Phone className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>По номеру SMS</span>
+                </button>
+              </div>
             </div>
           </form>
         )}
@@ -1126,6 +1329,172 @@ export const AuthScreen: React.FC = () => {
                 </div>
               </form>
             )}
+          </div>
+        )}
+
+        {/* ЭКРАН 4: СВЯЗАТЬ С ТЕЛЕФОНОМ ПО QR-КОДУ */}
+        {entryScreen === 'qr' && (
+          <div className="space-y-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
+                <Laptop className="w-4 h-4 text-[#0077FF]" />
+                <span>Вход по QR-коду с телефона</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleCancelAndLeaveQrScreen();
+                }}
+                className="text-xs text-[#0077FF] hover:underline flex items-center gap-1 cursor-pointer font-medium"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Отмена</span>
+              </button>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4] flex flex-col items-center text-center space-y-3">
+              {qrStatus === 'loading' && (
+                <div className="w-56 h-56 rounded-2xl bg-white border border-[#E1E3E6] flex flex-col items-center justify-center gap-2.5 text-[#626D7A]">
+                  <Loader2 className="w-8 h-8 animate-spin text-[#0077FF]" />
+                  <span className="text-xs font-medium">Генерация одноразового QR-кода...</span>
+                </div>
+              )}
+
+              {(qrStatus === 'pending' || qrStatus === 'scanned') && qrImageDataUrl && qrChallenge && (
+                <>
+                  <div className="relative p-2.5 rounded-2xl bg-white border border-[#E1E3E6] shadow-xs">
+                    <img
+                      src={qrImageDataUrl}
+                      alt="QR-код для входа в Mender"
+                      className={`w-52 h-52 rounded-lg transition-opacity ${
+                        qrStatus === 'scanned' ? 'opacity-30' : 'opacity-100'
+                      }`}
+                    />
+                    {qrStatus === 'scanned' && (
+                      <div className="absolute inset-0 flex flex-col items-center justify-center px-4 text-center">
+                        <div className="w-12 h-12 rounded-2xl bg-[#0077FF] text-white flex items-center justify-center shadow-md mb-2">
+                          <Smartphone className="w-6 h-6" />
+                        </div>
+                        <span className="text-xs font-bold text-[#19191A] bg-white/95 px-3 py-1.5 rounded-xl border border-[#B8D9FF] shadow-xs">
+                          QR-код отсканирован! Подтвердите вход на телефоне
+                        </span>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-center gap-2 text-xs">
+                    <span
+                      className={`px-2.5 py-1 rounded-full font-semibold ${
+                        qrStatus === 'scanned'
+                          ? 'bg-[#E5F1FF] text-[#0077FF]'
+                          : 'bg-[#E8F8E8] text-[#2E8B57]'
+                      }`}
+                    >
+                      {qrStatus === 'scanned' ? 'Ожидание подтверждения...' : 'Готов к сканированию'}
+                    </span>
+                    <span className="font-mono font-bold text-[#19191A] bg-white border border-[#E1E3E6] px-2.5 py-1 rounded-full">
+                      {(() => {
+                        const sec = Math.max(0, Math.ceil((qrChallenge.expiresAt - qrNowMs) / 1000));
+                        return `${String(Math.floor(sec / 60)).padStart(2, '0')}:${String(sec % 60).padStart(2, '0')}`;
+                      })()}
+                    </span>
+                  </div>
+                </>
+              )}
+
+              {qrStatus === 'approved' && (
+                <div className="w-56 h-56 rounded-2xl bg-white border border-[#E1E3E6] flex flex-col items-center justify-center gap-2.5 px-4">
+                  <CheckCircle2 className="w-11 h-11 text-[#4BB34B]" />
+                  <div className="text-sm font-bold text-[#19191A]">Вход подтверждён!</div>
+                  <p className="text-xs text-[#626D7A]">Подключаем сеанс Mender...</p>
+                </div>
+              )}
+
+              {(qrStatus === 'expired' ||
+                qrStatus === 'cancelled' ||
+                qrStatus === 'consumed' ||
+                qrStatus === 'error') && (
+                <div className="w-full py-6 px-4 rounded-2xl bg-white border border-[#E1E3E6] flex flex-col items-center justify-center gap-2.5">
+                  <AlertCircle className="w-9 h-9 text-[#E64646]" />
+                  <div className="text-sm font-bold text-[#19191A]">
+                    {qrStatus === 'expired'
+                      ? 'Срок действия QR-кода истёк'
+                      : qrStatus === 'cancelled'
+                      ? 'Привязка отменена'
+                      : qrStatus === 'consumed'
+                      ? 'QR-код уже использован'
+                      : 'Не удалось создать QR-код'}
+                  </div>
+                  <p className="text-xs text-[#626D7A] leading-relaxed">
+                    {qrError || 'Нажмите «Сгенерировать новый QR-код», чтобы повторить попытку.'}
+                  </p>
+                </div>
+              )}
+
+              <div className="text-[11px] text-[#626D7A] leading-relaxed text-left w-full space-y-1 pt-1">
+                <div>1. Откройте Mender на телефоне (вы должны быть в своём аккаунте).</div>
+                <div>2. Откройте «Меню» или «Настройки» → «Устройства» → «Подключить ПК (QR)».</div>
+                <div>3. Отсканируйте код и нажмите «Подтвердить привязку».</div>
+              </div>
+            </div>
+
+            {qrChallenge && (qrStatus === 'pending' || qrStatus === 'scanned') && (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={() => setShowQrUriFallback(v => !v)}
+                  className="text-[11px] font-semibold text-[#0077FF] hover:underline cursor-pointer"
+                >
+                  {showQrUriFallback ? 'Скрыть резервный код' : 'Не работает камера? Скопировать одноразовый код'}
+                </button>
+                {showQrUriFallback && (
+                  <div className="p-2.5 rounded-xl bg-[#F3F5F8] border border-[#E1E3E6] flex items-center gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={qrChallenge.qrPayload}
+                      className="flex-1 bg-transparent text-[11px] font-mono text-[#18191C] outline-none truncate"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(qrChallenge.qrPayload).catch(() => {});
+                        setQrUriCopied(true);
+                        setTimeout(() => setQrUriCopied(false), 2000);
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white border border-[#E1E3E6] text-[11px] font-semibold text-[#0077FF] flex items-center gap-1 shrink-0 cursor-pointer"
+                    >
+                      {qrUriCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      <span>{qrUriCopied ? 'Скопировано' : 'Копировать'}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div className="v7-btn-list pt-1">
+              <button
+                type="button"
+                disabled={qrStatus === 'loading' || qrStatus === 'approved'}
+                onClick={() => {
+                  void startQrLinkingSession();
+                }}
+                className="v7-btn justify-center py-2.5"
+              >
+                <RefreshCw className="w-4 h-4 shrink-0" />
+                <span>Сгенерировать новый QR-код</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  void handleCancelAndLeaveQrScreen();
+                }}
+                className="v7-btn-secondary justify-center"
+              >
+                <ArrowLeft className="w-4 h-4 text-[#0077FF] shrink-0" />
+                <span>Отменить и войти по паролю</span>
+              </button>
+            </div>
           </div>
         )}
 

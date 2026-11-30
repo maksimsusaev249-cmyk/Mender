@@ -1900,5 +1900,9 @@ service cloud.firestore {
         && isValidId(playlistId)
         && isOwner(existing().ownerId);
     }
+
+    match /qr_link_sessions/{sessionId} {
+      allow read, write: if false;
+    }
   }
 }

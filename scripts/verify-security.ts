@@ -40,14 +40,45 @@ async function generateEphemeralServiceAccount(): Promise<{
 
 class InMemoryFirestoreRest {
   public docs = new Map<string, Record<string, any>>();
+  private versions = new Map<string, number>();
 
   asClient(): FirestoreRestClient {
     const store = this.docs;
+    const versions = this.versions;
     const mockClient = {
       async getDoc(docPath: string) {
         return store.has(docPath) ? structuredClone(store.get(docPath)!) : null;
       },
-      async setDoc(docPath: string, data: Record<string, unknown>, mergeFields?: string[]) {
+      async getDocWithMeta(docPath: string) {
+        if (!store.has(docPath)) return null;
+        const ver = versions.get(docPath) || 1;
+        return {
+          data: structuredClone(store.get(docPath)!),
+          updateTime: `2026-01-01T00:00:${String(ver).padStart(2, '0')}.000000Z`,
+        };
+      },
+      async setDoc(
+        docPath: string,
+        data: Record<string, unknown>,
+        mergeFields?: string[],
+        precondition?: { updateTime?: string; exists?: boolean }
+      ) {
+        if (precondition?.exists === false && store.has(docPath)) {
+          throw new Error('FIRESTORE_PRECONDITION_FAILED: document already exists');
+        }
+        if (precondition?.exists === true && !store.has(docPath)) {
+          throw new Error('FIRESTORE_PRECONDITION_FAILED: document does not exist');
+        }
+        if (precondition?.updateTime) {
+          const curVer = versions.get(docPath) || 0;
+          const expectedTime = store.has(docPath)
+            ? `2026-01-01T00:00:${String(curVer).padStart(2, '0')}.000000Z`
+            : '';
+          if (precondition.updateTime !== expectedTime) {
+            throw new Error('FIRESTORE_PRECONDITION_FAILED: concurrent update conflict');
+          }
+        }
+
         const clean: Record<string, any> = {};
         for (const [k, v] of Object.entries(data)) {
           if (v && typeof v === 'object' && '__serverTimestamp' in v) {
@@ -59,11 +90,10 @@ class InMemoryFirestoreRest {
         if (mergeFields && store.has(docPath)) {
           const prev = store.get(docPath)!;
           store.set(docPath, { ...prev, ...clean });
-        } else if (!mergeFields) {
-          store.set(docPath, clean);
         } else {
           store.set(docPath, clean);
         }
+        versions.set(docPath, (versions.get(docPath) || 0) + 1);
       },
       async runStructuredQuery(
         collectionId: string,
@@ -145,7 +175,7 @@ async function testRulesStaticHardening() {
   // 5. Ensure Dirty Dozen list has all 12 cases covered
   assert.equal(dirtyDozenTestCases.length, 12, 'All 12 Dirty Dozen cases must exist');
 
-  console.log('✅ [1/4] Static security audit on firestore.rules & storage.rules passed (all bypasses removed, Dirty Dozen guards present)');
+  console.log('✅ [1/5] Static security audit on firestore.rules & storage.rules passed (all bypasses removed, Dirty Dozen guards present)');
 }
 
 function testVersionSynchronization() {
@@ -168,7 +198,7 @@ function testVersionSynchronization() {
   assert.match(versionTs, /APP_VERSION = '7\.6\.0'/);
   assert.match(versionTs, /APP_BUILD_NUMBER = 11/);
 
-  console.log('✅ [2/4] Version synchronization across package.json, version.ts, sw.js, manifest.json, apk-build-info.json, and APK builder verified (v7.6.0 / Build #11)');
+  console.log('✅ [2/5] Version synchronization across package.json, version.ts, sw.js, manifest.json, apk-build-info.json, and APK builder verified (v7.6.0 / Build #11)');
 }
 
 async function testCustomAuthAndRecoveryApi() {
@@ -381,7 +411,7 @@ async function testCustomAuthAndRecoveryApi() {
   );
   assert.equal(loginNewPwd.status, 200);
 
-  console.log('✅ [3/4] Firebase Custom Auth API (/login, /register, /quick-email, /recovery/*) & RS256 token verification passed');
+  console.log('✅ [3/5] Firebase Custom Auth API (/login, /register, /quick-email, /recovery/*) & RS256 token verification passed');
 
   // F. Dynamic TURN credentials endpoint
   const unauthTurn = await handleApiRequest(
@@ -430,14 +460,328 @@ async function testCustomAuthAndRecoveryApi() {
   assert.equal(cfTurnData.provider, 'cloudflare-turn');
   assert.ok(cfTurnData.iceServers.some((s: any) => JSON.stringify(s.urls).includes('turn.cloudflare.com')));
 
-  console.log('✅ [4/4] WebRTC TURN credentials endpoint (unauthenticated reject, coturn HMAC-SHA1, Cloudflare Calls TURN) passed');
+  console.log('✅ [4/5] WebRTC TURN credentials endpoint (unauthenticated reject, coturn HMAC-SHA1, Cloudflare Calls TURN) passed');
+
+  // G. QR-code Desktop <-> Mobile linking lifecycle, anti-tampering, replay, expiry, and cancellation
+  const mobileUid = regJson.uid as string;
+  const qrDeps = {
+    ...deps,
+    verifyIdToken: async (token: string) => {
+      if (token === 'mobile-owner-token') return { uid: mobileUid };
+      if (token === 'mobile-hijacker-token') return { uid: 'uid_hijacker_2' };
+      return null;
+    },
+  };
+
+  // 1. Desktop creates ephemeral QR challenge
+  const qrCreateRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Mender Desktop (Windows 11)' }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(qrCreateRes.status, 200);
+  const qrCreated = (await qrCreateRes.json()) as any;
+  assert.ok(qrCreated.sessionId?.startsWith('qr_'));
+  assert.ok(qrCreated.desktopSecret);
+  assert.ok(String(qrCreated.qrPayload).startsWith('mender://link?token='));
+  assert.equal(qrCreated.ttlSeconds, 120);
+
+  // Ensure QR payload never contains permanent secrets, passwords, UIDs, or desktopSecret
+  const encodedToken = String(qrCreated.qrPayload).split('token=')[1];
+  const rawQrToken = decodeURIComponent(encodedToken);
+  const qrPayloadPart = JSON.parse(Buffer.from(rawQrToken.split('.')[0], 'base64url').toString('utf8'));
+  assert.equal(qrPayloadPart.t, 'mender_qr_link');
+  assert.equal(qrPayloadPart.sid, qrCreated.sessionId);
+  assert.equal('desktopSecret' in qrPayloadPart, false);
+  assert.equal('uid' in qrPayloadPart, false);
+  assert.equal('password' in qrPayloadPart, false);
+
+  const storedQrSession = memDb.docs.get(`qr_link_sessions/${qrCreated.sessionId}`)!;
+  assert.ok(storedQrSession);
+  assert.notEqual(storedQrSession.desktopSecretHash, qrCreated.desktopSecret);
+
+  // 2. Desktop poll with wrong desktopSecret rejected, valid secret returns pending
+  const badPollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: qrCreated.sessionId, desktopSecret: 'wrong_secret' }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(badPollRes.status, 403);
+
+  const pendingPollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: qrCreated.sessionId, desktopSecret: qrCreated.desktopSecret }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(pendingPollRes.status, 200);
+  assert.equal(((await pendingPollRes.json()) as any).status, 'pending');
+
+  // 3. Unauthenticated inspect/confirm & tampered QR tokens rejected
+  const unauthInspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(unauthInspectRes.status, 401);
+
+  const tamperedInspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: `${qrCreated.qrPayload}tamper` }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(tamperedInspectRes.status, 403);
+
+  // 4. Authenticated Mobile inspects scanned QR -> transitions pending -> scanned
+  const inspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(inspectRes.status, 200);
+  const inspected = (await inspectRes.json()) as any;
+  assert.equal(inspected.sessionId, qrCreated.sessionId);
+  assert.equal(inspected.deviceName, 'Mender Desktop (Windows 11)');
+
+  // Different mobile account cannot hijack scanned QR session
+  const hijackInspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-hijacker-token',
+      },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(hijackInspectRes.status, 409);
+
+  const hijackConfirmRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-hijacker-token',
+      },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(hijackConfirmRes.status, 403);
+
+  // Desktop sees scanned state while waiting for mobile confirmation
+  const scannedPollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: qrCreated.sessionId, desktopSecret: qrCreated.desktopSecret }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(scannedPollRes.status, 200);
+  assert.equal(((await scannedPollRes.json()) as any).status, 'scanned');
+
+  // 5. Authenticated Mobile explicitly confirms device linking
+  const confirmRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(confirmRes.status, 200);
+  assert.equal(((await confirmRes.json()) as any).status, 'approved');
+
+  // 6. Desktop consumes approved token once -> receives RS256 Custom Token + requires2FaPin
+  const approvedPollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: qrCreated.sessionId, desktopSecret: qrCreated.desktopSecret }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(approvedPollRes.status, 200);
+  const approvedBody = (await approvedPollRes.json()) as any;
+  assert.equal(approvedBody.status, 'approved');
+  assert.equal(approvedBody.uid, mobileUid);
+  assert.equal(approvedBody.requires2FaPin, true);
+  const qrJwt = await verifyJwtSignature(approvedBody.customToken, publicKey);
+  assert.equal(qrJwt.payload.uid, mobileUid);
+  assert.equal(qrJwt.payload.claims.mender_auth, 'qr_link');
+
+  // 7. Replay protection: subsequent status poll / inspect / confirm MUST fail & hashes must be wiped
+  const consumedPollRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: qrCreated.sessionId, desktopSecret: qrCreated.desktopSecret }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(consumedPollRes.status, 410);
+  assert.equal(((await consumedPollRes.json()) as any).status, 'consumed');
+
+  const replayConfirmRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: qrCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(replayConfirmRes.status, 409);
+
+  const consumedDoc = memDb.docs.get(`qr_link_sessions/${qrCreated.sessionId}`)!;
+  assert.equal(consumedDoc.status, 'consumed');
+  assert.equal(consumedDoc.desktopSecretHash, '');
+  assert.equal(consumedDoc.qrNonceHash, '');
+
+  // 8. Expiration enforcement
+  const expCreateRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Expired PC' }),
+    }),
+    env,
+    qrDeps
+  );
+  const expCreated = (await expCreateRes.json()) as any;
+  const expDoc = memDb.docs.get(`qr_link_sessions/${expCreated.sessionId}`)!;
+  expDoc.expiresAtMs = Date.now() - 5000;
+
+  const expInspectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/inspect', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: expCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(expInspectRes.status, 410);
+
+  const expStatusRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId: expCreated.sessionId, desktopSecret: expCreated.desktopSecret }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(expStatusRes.status, 200);
+  assert.equal(((await expStatusRes.json()) as any).status, 'expired');
+
+  // 9. Cancellation flow (mobile cancel + desktop cancel)
+  const cancelCreateRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceName: 'Cancelled PC' }),
+    }),
+    env,
+    qrDeps
+  );
+  const cancelCreated = (await cancelCreateRes.json()) as any;
+  const mobileCancelRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/cancel', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: cancelCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(mobileCancelRes.status, 200);
+
+  const afterCancelPoll = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sessionId: cancelCreated.sessionId,
+        desktopSecret: cancelCreated.desktopSecret,
+      }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(((await afterCancelPoll.json()) as any).status, 'cancelled');
+
+  const confirmAfterCancel = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/qr/confirm', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer mobile-owner-token',
+      },
+      body: JSON.stringify({ qrPayload: cancelCreated.qrPayload }),
+    }),
+    env,
+    qrDeps
+  );
+  assert.equal(confirmAfterCancel.status, 410);
+
+  console.log('✅ [5/5] QR device linking API (ephemeral challenge, HMAC/nonce checks, single-use consume, replay/hijack/expiry/cancel guards) passed');
 }
 
 async function main() {
   await testRulesStaticHardening();
   testVersionSynchronization();
   await testCustomAuthAndRecoveryApi();
-  console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, and TURN verification checks passed.');
+  console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, QR linking, and TURN verification checks passed.');
 }
 
 main().catch(err => {

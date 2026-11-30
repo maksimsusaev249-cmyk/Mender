@@ -42,6 +42,7 @@ import {
   Bell,
   CheckCircle2,
   HelpCircle,
+  QrCode,
 } from 'lucide-react';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
@@ -53,6 +54,7 @@ import {
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
+import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { PrivacyLevel, Post, PostComment } from '../../types';
@@ -118,6 +120,8 @@ export const SettingsView: React.FC = () => {
 
   const { isInstallable, isInstalled, isIOS, installApp } = usePWAInstall();
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
+  const [showQrScannerModal, setShowQrScannerModal] = useState(false);
+  const [qrLinkSuccessToast, setQrLinkSuccessToast] = useState<string | null>(null);
   const [shortcutCreatedMessage, setShortcutCreatedMessage] = useState<string | null>(null);
   const [installingWindows, setInstallingWindows] = useState(false);
   const [windowsDownloadProgress, setWindowsDownloadProgress] =
@@ -1513,6 +1517,29 @@ export const SettingsView: React.FC = () => {
                       </button>
                     );
                   })}
+
+                  <div className="pt-1 border-t border-[#ECEEF2]">
+                    <button
+                      type="button"
+                      onClick={() => setShowQrScannerModal(true)}
+                      className="w-full p-2.5 rounded-xl flex items-center justify-between gap-3 text-left transition-all cursor-pointer bg-[#EBF3FF]/70 hover:bg-[#DCEBFF] text-[#0077FF]"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 bg-[#0077FF] text-white">
+                          <QrCode className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold leading-snug truncate">
+                            Подключить ПК (QR)
+                          </div>
+                          <div className="text-[11px] text-[#4C75A3] truncate">
+                            Сканировать QR на компьютере
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 shrink-0" />
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -2129,17 +2156,43 @@ export const SettingsView: React.FC = () => {
                           Все подключённые устройства, браузеры и IP-адреса вашего аккаунта
                         </p>
                       </div>
-                      {userSessions.length > 1 && (
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
                         <button
                           type="button"
-                          onClick={() => terminateAllOtherSessions()}
-                          className="px-3.5 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                          onClick={() => setShowQrScannerModal(true)}
+                          className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                         >
-                          <LogOut className="w-3.5 h-3.5" />
-                          <span>Завершить остальные сеансы</span>
+                          <QrCode className="w-3.5 h-3.5" />
+                          <span>Подключить устройство по QR-коду</span>
                         </button>
-                      )}
+                        {userSessions.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => terminateAllOtherSessions()}
+                            className="px-3.5 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            <span>Завершить остальные сеансы</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
+
+                    {qrLinkSuccessToast && (
+                      <div className="p-3 rounded-xl bg-[#E8F8E8] border border-[#4BB34B]/30 text-[#2E7D32] text-xs font-medium flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{qrLinkSuccessToast}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setQrLinkSuccessToast(null)}
+                          className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
 
                     <div className="space-y-2.5">
                       {(userSessions.length > 0
@@ -2769,6 +2822,17 @@ export const SettingsView: React.FC = () => {
             </form>
           </div>
         </div>
+      )}
+
+      {showQrScannerModal && (
+        <QrLinkScannerModal
+          onClose={() => setShowQrScannerModal(false)}
+          onLinked={res => {
+            setQrLinkSuccessToast(
+              `Устройство «${res.deviceName}» подтверждено и подключается к вашему аккаунту.`
+            );
+          }}
+        />
       )}
     </div>
   );

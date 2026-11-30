@@ -786,6 +786,39 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["stickerId", "userId", "name", "emojiTag", "imageUrl", "packName", "createdAt"]
+    },
+    "QrLinkSession": {
+      "title": "QrLinkSession",
+      "description": "Server-only short-lived single-use QR device linking session.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "scanned", "approved", "consumed", "cancelled", "expired"] },
+        "deviceName": { "type": "string", "maxLength": 120 },
+        "desktopSecretHash": { "type": "string", "maxLength": 128 },
+        "qrNonceHash": { "type": "string", "maxLength": 128 },
+        "scannedByUid": { "type": "string", "maxLength": 128 },
+        "approvedUid": { "type": "string", "maxLength": 128 },
+        "expiresAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "scannedAtMs": { "type": "integer" },
+        "approvedAtMs": { "type": "integer" },
+        "consumedAtMs": { "type": "integer" },
+        "cancelledAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "sessionId",
+        "status",
+        "deviceName",
+        "desktopSecretHash",
+        "qrNonceHash",
+        "expiresAtMs",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -908,6 +941,10 @@
     "/friend_requests/{requestId}": {
       "schema": "FriendRequest",
       "description": "Cross-platform incoming/outgoing friend requests and accepted friends list."
+    },
+    "/qr_link_sessions/{sessionId}": {
+      "schema": "QrLinkSession",
+      "description": "Server-only ephemeral QR link sessions managed exclusively by server REST APIs."
     }
   }
 }
