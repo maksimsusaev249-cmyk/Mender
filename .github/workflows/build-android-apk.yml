@@ -1,12 +1,7 @@
 name: Build Mender Android APK (Capacitor + Gradle)
 
 on:
-  push:
-    branches:
-      - main
-      - master
-    tags:
-      - 'v*'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -20,11 +15,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
-          cache: 'npm'
+          node-version: '22'
+
+      - name: Cache npm downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('package.json', 'bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
 
       - name: Setup Java JDK 21 for Android Gradle
         uses: actions/setup-java@v4
@@ -35,8 +37,16 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
       - name: Install dependencies
-        run: npm ci
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci
+          else
+            npm install --no-audit --no-fund
+          fi
 
       - name: Verify TypeScript & security tests
         run: |
@@ -57,25 +67,39 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Rename and prepare APK artifact
+      - name: Verify compiled Android APK integrity & signature
         run: |
-          cp android/app/build/outputs/apk/debug/app-debug.apk public/Mender-Lite-Android.apk
-          ls -lh public/Mender-Lite-Android.apk
+          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          APK_SIZE=$(stat -c%s "$APK_PATH")
+          echo "APK size: $APK_SIZE bytes"
+          test "$APK_SIZE" -gt 1048576
+
+          # Verify real DEX, manifest, resources, and bundled web app
+          unzip -l "$APK_PATH" | grep -q "AndroidManifest.xml"
+          unzip -l "$APK_PATH" | grep -qE "classes[0-9]*\.dex"
+          unzip -l "$APK_PATH" | grep -q "resources.arsc"
+          unzip -l "$APK_PATH" | grep -q "assets/public/index.html"
+
+          # Verify APK signature with apksigner from Android SDK build-tools
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose "$APK_PATH"
+          fi
+
+          mkdir -p release-artifacts
+          cp "$APK_PATH" release-artifacts/Mender-Lite-Android.apk
+          cp "$APK_PATH" public/Mender-Lite-Android.apk
+          sha256sum release-artifacts/Mender-Lite-Android.apk > release-artifacts/Mender-Lite-Android.apk.sha256
+          cat release-artifacts/Mender-Lite-Android.apk.sha256
+          ls -lh release-artifacts/Mender-Lite-Android.apk
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: Mender-Android-APK
           path: |
-            public/Mender-Lite-Android.apk
-            android/app/build/outputs/apk/debug/*.apk
+            release-artifacts/Mender-Lite-Android.apk
+            release-artifacts/Mender-Lite-Android.apk.sha256
           if-no-files-found: error
           retention-days: 30
-
-      - name: Attach Android APK to GitHub Release (on tag push v*)
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          generate_release_notes: true
-          files: |
-            public/Mender-Lite-Android.apk

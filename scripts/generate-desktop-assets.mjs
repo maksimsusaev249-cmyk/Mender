@@ -212,12 +212,8 @@ function buildIcoFile() {
 const icoPath = path.join(buildDir, 'icon.ico');
 fs.writeFileSync(icoPath, buildIcoFile());
 
-// Ensure fallback icon.png exists even if public/pwa-512.png were ever absent
-if (!fs.existsSync(buildIconPng)) {
-  fs.writeFileSync(buildIconPng, createPngFromRgba(512, rasterizeMenderRgba(512)));
-}
-if (!fs.existsSync(buildTrayPng)) {
-  fs.writeFileSync(buildTrayPng, createPngFromRgba(64, rasterizeMenderRgba(64)));
-}
+// Generate crisp transparent rounded Mender M-logo PNGs for Electron window & system tray
+fs.writeFileSync(buildIconPng, createPngFromRgba(512, rasterizeMenderRgba(512)));
+fs.writeFileSync(buildTrayPng, createPngFromRgba(64, rasterizeMenderRgba(64)));
 
-console.log(`Generated Desktop assets: ${icoPath} (${fs.statSync(icoPath).size} bytes), ${buildIconPng}`);
+console.log(`Generated Desktop assets: ${icoPath} (${fs.statSync(icoPath).size} bytes), ${buildIconPng}, ${buildTrayPng}`);

@@ -2604,13 +2604,22 @@ export const SettingsView: React.FC = () => {
                 </p>
                 <div className="flex flex-wrap gap-2">
                   <a
-                    href="https://github.com/maksimsusaev249-cmyk/Mender/actions"
+                    href="https://github.com/maksimsusaev249-cmyk/Mender/releases/latest"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="v7-btn justify-center py-2 text-xs flex-1"
                   >
                     <Download className="w-4 h-4 shrink-0" />
-                    <span>Открыть сборки APK (GitHub Actions)</span>
+                    <span>Скачать релиз (GitHub Releases)</span>
+                  </a>
+                  <a
+                    href="https://github.com/maksimsusaev249-cmyk/Mender/actions"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#0077FF]/35 text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>GitHub Actions</span>
                   </a>
                 </div>
               </div>
