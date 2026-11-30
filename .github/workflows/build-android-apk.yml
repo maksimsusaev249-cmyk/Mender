@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-android-apk:
@@ -61,18 +61,58 @@ jobs:
       - name: Sync web bundle into Capacitor Android project
         run: npx cap sync android
 
-      - name: Make gradlew executable & assemble Android APK
+      - name: Prepare Android release signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_SECRET: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS_SECRET: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${{ runner.temp }}/mender-release.keystore"
+          if [ -n "$KEYSTORE_B64" ]; then
+            if [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS_SECRET" ] || [ -z "$KEY_PASS_SECRET" ]; then
+              echo "::error::ANDROID_KEYSTORE_BASE64 is set, but ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, or ANDROID_KEY_PASSWORD secret is missing."
+              exit 1
+            fi
+            echo "$KEYSTORE_B64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS_SECRET" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS_SECRET" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=permanent-secret" >> "$GITHUB_ENV"
+            echo "Configured permanent release keystore from GitHub Secrets."
+          else
+            echo "::warning::GitHub Secrets (ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD) не заданы. Сгенерирован временный release keystore — для бесшовных обновлений APK добавьте постоянный keystore в Secrets."
+            TEMP_PASS="mender-temp-$(date +%s)-$RANDOM"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_PATH" \
+              -storetype PKCS12 \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -alias mender_release \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -dname "CN=Mender Messenger, OU=Mobile, O=Mender, L=Almaty, C=KZ"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=mender_release" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "SIGNING_MODE=temporary-ci-keystore" >> "$GITHUB_ENV"
+          fi
+
+      - name: Make gradlew executable & assemble signed Release APK
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Verify compiled Android APK integrity & signature
+      - name: Verify signed Release APK integrity & signature
         run: |
-          APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
           test -f "$APK_PATH"
           APK_SIZE=$(stat -c%s "$APK_PATH")
-          echo "APK size: $APK_SIZE bytes"
+          echo "Release APK size: $APK_SIZE bytes (signing mode: ${SIGNING_MODE})"
           test "$APK_SIZE" -gt 1048576
 
           # Verify real DEX, manifest, resources, and bundled web app
@@ -83,9 +123,11 @@ jobs:
 
           # Verify APK signature with apksigner from Android SDK build-tools
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
-          if [ -n "$APKSIGNER" ]; then
-            "$APKSIGNER" verify --verbose "$APK_PATH"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in Android SDK build-tools"
+            exit 1
           fi
+          "$APKSIGNER" verify --verbose --print-certs "$APK_PATH"
 
           mkdir -p release-artifacts
           cp "$APK_PATH" release-artifacts/Mender-Lite-Android.apk
@@ -93,6 +135,10 @@ jobs:
           sha256sum release-artifacts/Mender-Lite-Android.apk > release-artifacts/Mender-Lite-Android.apk.sha256
           cat release-artifacts/Mender-Lite-Android.apk.sha256
           ls -lh release-artifacts/Mender-Lite-Android.apk
+
+      - name: Cleanup temporary keystore
+        if: always()
+        run: rm -f "${{ runner.temp }}/mender-release.keystore"
 
       - name: Upload Android APK Artifact
         uses: actions/upload-artifact@v4
