@@ -188,18 +188,18 @@ export const SocialFeed: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 bg-[#EDEEF0] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#19191A] transition-colors duration-300">
+    <div className="flex-1 bg-[#F7F9FC] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#18191C] transition-colors duration-300">
       <div className="max-w-[620px] mx-auto">
         {/* Top Header */}
         <div className="flex items-center justify-between mb-3">
-          <h1 className="text-lg font-bold text-[#19191A]">Новости</h1>
+          <h1 className="text-lg font-bold text-[#18191C]">Новости</h1>
           <button
             type="button"
             onClick={() => setShowSearch(prev => !prev)}
-            className="p-1.5 rounded-lg text-[#818C99] hover:text-[#19191A] hover:bg-[#E5E7E8] transition-colors cursor-pointer"
+            className="p-2 rounded-xl text-[#717B8C] hover:text-[#18191C] hover:bg-[#EBEEF3] transition-colors cursor-pointer"
             title="Поиск по новостям"
           >
-            <Search className="w-5 h-5" />
+            <Search className="w-4.5 h-4.5" />
           </button>
         </div>
 
@@ -209,7 +209,7 @@ export const SocialFeed: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Поиск записей или людей..."
+              placeholder="Поиск записей или людей…"
               className="v7-input"
               autoFocus
             />
@@ -217,12 +217,12 @@ export const SocialFeed: React.FC = () => {
         )}
 
         {/* Tabs: Рекомендации | Подписки | Залайканные */}
-        <div className="flex items-center gap-4 sm:gap-6 border-b border-[#E1E3E6] mb-4 bg-white px-3 sm:px-4 pt-2.5 rounded-t-xl border overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-4 sm:gap-6 border border-[#ECEFF4] mb-3.5 bg-white/95 px-4 pt-2.5 rounded-2xl overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setFeedTab('recommended')}
             className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
-              feedTab === 'recommended' ? 'text-[#0077FF]' : 'text-[#818C99] hover:text-[#19191A]'
+              feedTab === 'recommended' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
             Интересное
@@ -234,7 +234,7 @@ export const SocialFeed: React.FC = () => {
             type="button"
             onClick={() => setFeedTab('subscriptions')}
             className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
-              feedTab === 'subscriptions' ? 'text-[#0077FF]' : 'text-[#818C99] hover:text-[#19191A]'
+              feedTab === 'subscriptions' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
             Подписки
@@ -246,7 +246,7 @@ export const SocialFeed: React.FC = () => {
             type="button"
             onClick={() => setFeedTab('liked')}
             className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              feedTab === 'liked' ? 'text-[#E64646]' : 'text-[#818C99] hover:text-[#19191A]'
+              feedTab === 'liked' ? 'text-[#E64646]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
             <Heart className="w-3.5 h-3.5 fill-current shrink-0" />
@@ -265,14 +265,14 @@ export const SocialFeed: React.FC = () => {
         {/* Official Mender Featured Card */}
         {(feedTab === 'recommended' || (feedTab === 'subscriptions' && isSubscribedToOfficial)) &&
           !searchQuery.trim() && (
-            <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 mb-3 space-y-3 shadow-xs">
+            <div className="bg-white border border-[#ECEFF4] rounded-2xl p-4 mb-3 space-y-3 shadow-[0_1px_6px_rgba(15,23,42,0.03)]">
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div
                   onClick={openOfficialMenderCommunity}
                   className="flex items-center gap-3 cursor-pointer group"
                   title="Открыть официальное сообщество Mender"
                 >
-                  <div className="w-10 h-10 rounded-full bg-[#0077FF] flex items-center justify-center text-white font-bold text-sm shadow-xs group-hover:scale-105 transition-transform">
+                  <div className="w-10 h-10 rounded-full bg-[#0077FF] flex items-center justify-center text-white font-bold text-sm group-hover:scale-105 transition-transform">
                     M
                   </div>
                   <div>
@@ -281,11 +281,11 @@ export const SocialFeed: React.FC = () => {
                         Mender
                       </h4>
                       <CheckCircle2 className="w-4 h-4 text-[#0077FF] fill-[#0077FF]/20" />
-                      <span className="px-2 py-0.5 rounded bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
-                        {APP_VERSION_FULL}
+                      <span className="text-[11px] font-semibold text-[#0077FF]">
+                        · {APP_VERSION_FULL}
                       </span>
                     </div>
-                    <p className="text-[11px] text-[#818C99] group-hover:text-[#0077FF] transition-colors">
+                    <p className="text-[11px] text-[#717B8C] group-hover:text-[#0077FF] transition-colors">
                       Официальное сообщество · Нажмите, чтобы открыть новости
                     </p>
                   </div>
@@ -396,7 +396,7 @@ export const SocialFeed: React.FC = () => {
         {/* Posts Stream */}
         <div className="space-y-3">
           {visiblePosts.length === 0 && !(feedTab === 'subscriptions' && isSubscribedToOfficial) ? (
-            <div className="bg-white border border-[#E1E3E6] rounded-xl p-6 text-center text-[#818C99] space-y-3">
+            <div className="bg-white/95 border border-[#ECEFF4] rounded-2xl p-6 text-center text-[#717B8C] space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.025)]">
               <h3 className="text-sm font-semibold text-[#19191A]">
                 {feedTab === 'subscriptions'
                   ? 'Нет записей от ваших подписок'
@@ -422,7 +422,7 @@ export const SocialFeed: React.FC = () => {
                   <button
                     type="button"
                     onClick={openOfficialMenderCommunity}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBff] text-[#0077FF] text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer"
                   >
                     <ExternalLink className="w-4 h-4" />
                     <span>Открыть сообщество Mender</span>
@@ -440,7 +440,7 @@ export const SocialFeed: React.FC = () => {
               return (
                 <div
                   key={post.postId}
-                  className="bg-white border border-[#E1E3E6] rounded-xl p-4 space-y-3 shadow-xs"
+                  className="bg-white/95 border border-[#ECEFF4] rounded-2xl p-4 space-y-3 shadow-[0_2px_12px_rgba(15,23,42,0.025)]"
                 >
                   {/* Author header */}
                   <div className="flex items-center justify-between gap-2">
@@ -544,15 +544,15 @@ export const SocialFeed: React.FC = () => {
                   {/* Media if present */}
                   <PostMediaViewer post={post} />
 
-                  {/* Actions Bar (VK Reaction Pills) */}
-                  <div className="flex items-center gap-3 pt-1">
+                  {/* Actions Bar (Soft Reaction Chips) */}
+                  <div className="flex items-center gap-2.5 pt-1">
                     <button
                       type="button"
                       onClick={() => toggleLikePost(post)}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                         isLiked
                           ? 'bg-[#FFEAEA] text-[#E64646]'
-                          : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#818C99]'
+                          : 'bg-[#F3F5F8] hover:bg-[#EBF0F6] text-[#717B8C]'
                       }`}
                     >
                       <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
@@ -564,8 +564,8 @@ export const SocialFeed: React.FC = () => {
                       onClick={() => toggleCommentsSection(post)}
                       className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer ${
                         openCommentsPostIds[post.postId]
-                          ? 'bg-[#E5EBF1] text-[#0077FF]'
-                          : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#818C99]'
+                          ? 'bg-[#EBF3FF] text-[#0077FF]'
+                          : 'bg-[#F3F5F8] hover:bg-[#EBF0F6] text-[#717B8C]'
                       }`}
                       title={
                         openCommentsPostIds[post.postId]
@@ -580,9 +580,9 @@ export const SocialFeed: React.FC = () => {
 
                   {/* Выпадающий блок комментариев */}
                   {Boolean(openCommentsPostIds[post.postId]) && (
-                    <div className="space-y-2.5 pt-2 border-t border-[#E1E3E6]">
+                    <div className="space-y-2.5 pt-2.5 border-t border-[#ECEFF4]">
                       {comments.length > 0 ? (
-                        <div className="bg-[#F7F8FA] rounded-xl p-3 border border-[#E1E3E6] space-y-2.5">
+                        <div className="bg-[#F7F9FC] rounded-xl p-3 border border-[#ECEFF4] space-y-2.5">
                           {comments.map((comment: PostComment) => {
                             const isMyComment = Boolean(
                               profile?.uid && comment.authorId === profile.uid
@@ -602,7 +602,7 @@ export const SocialFeed: React.FC = () => {
                                   className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5 cursor-pointer"
                                   title={`Открыть профиль ${comment.authorName}`}
                                 />
-                                <div className="flex-1 bg-white rounded-xl p-2.5 border border-[#E1E3E6]">
+                                <div className="flex-1 bg-white rounded-xl p-2.5 border border-[#ECEFF4]">
                                   <div className="flex items-center justify-between gap-2 mb-1">
                                     <span
                                       onClick={() => openUserProfile(comment.authorId)}

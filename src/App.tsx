@@ -222,15 +222,15 @@ const MainMessenger: React.FC = () => {
   const mobileTitle = mobileTabTitleMap[activeTab] || 'Mender';
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden relative flex flex-col bg-[#F6F7F9] text-[#18191C] transition-colors duration-200">
+    <div className="h-[100dvh] w-full overflow-hidden relative flex flex-col bg-[#F7F9FC] text-[#18191C] transition-colors duration-200">
       <DesktopTitleBar />
 
       {!isAuthReady ? (
-        <div className="flex-1 min-h-0 w-full bg-[#F6F7F9] flex flex-col items-center justify-center text-[#18191C] gap-3">
+        <div className="flex-1 min-h-0 w-full bg-[#F7F9FC] flex flex-col items-center justify-center text-[#18191C] gap-3">
           <div className="w-11 h-11 rounded-2xl bg-[#0077FF] flex items-center justify-center shadow-sm animate-pulse">
             <span className="text-white font-extrabold text-lg">M</span>
           </div>
-          <span className="text-xs font-medium text-[#7B8494]">
+          <span className="text-xs font-medium text-[#717B8C]">
             Подключение к Mender...
           </span>
         </div>
@@ -240,11 +240,11 @@ const MainMessenger: React.FC = () => {
         </div>
       ) : (
         <div className="flex-1 min-h-0 w-full overflow-hidden relative flex flex-col">
-          {/* Clean Responsive Top Bar (hidden on mobile inside active chat so chat header has full room) */}
+          {/* Airy Responsive Top Bar (hidden on mobile inside active chat so chat header has full room) */}
           <header
             className={`${
               isMobileChatOpen ? 'hidden md:flex' : 'flex'
-            } h-[52px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white border-[#E8EAED] text-[#18191C] z-30 shrink-0 select-none`}
+            } h-[48px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white/88 backdrop-blur-md border-[#ECEFF4] text-[#18191C] z-30 shrink-0 select-none`}
           >
         {/* Zone 1: Brand Wordmark + Mobile Section Context */}
         <button
@@ -252,33 +252,38 @@ const MainMessenger: React.FC = () => {
           onClick={() => setActiveTab('chats')}
           className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group shrink-0"
         >
-          <div className="w-8 h-8 rounded-xl bg-[#0077FF] group-hover:bg-[#0066EA] flex items-center justify-center text-white font-extrabold text-sm tracking-tight transition-colors">
+          <div className="w-7.5 h-7.5 rounded-xl bg-[#0077FF] group-hover:bg-[#0066EA] flex items-center justify-center text-white font-extrabold text-sm tracking-tight transition-colors">
             M
           </div>
           <span className="md:hidden font-bold text-[16px] tracking-tight text-[#18191C] whitespace-nowrap">
             {mobileTitle}
           </span>
-          <span className="hidden md:inline font-bold text-[16px] tracking-tight text-[#18191C] whitespace-nowrap">
+          <span className="hidden md:inline font-bold text-[15.5px] tracking-tight text-[#18191C] whitespace-nowrap">
             Mender
           </span>
         </button>
 
-        {/* Zone 2: Wide Search Bar on Desktop/Tablet */}
+        {/* Zone 2: Wide Lightweight Search Trigger on Desktop/Tablet */}
         <button
           type="button"
           onClick={() => setShowSearchModal(true)}
-          className="hidden md:flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-xs cursor-pointer transition-colors flex-1 min-w-0 max-w-md bg-[#F6F7F9] hover:bg-[#EDEFEF] text-[#7B8494]"
+          className="hidden md:flex items-center justify-between gap-2.5 px-3.5 py-1.5 rounded-xl text-xs cursor-pointer transition-colors flex-1 min-w-0 max-w-md bg-[#F3F5F8] hover:bg-[#EBEEF3] text-[#717B8C]"
         >
-          <Search className="w-4 h-4 shrink-0" />
-          <span className="truncate">Поиск людей, чатов, видео и музыки...</span>
+          <span className="flex items-center gap-2 min-w-0">
+            <Search className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Поиск людей, чатов, видео и музыки…</span>
+          </span>
+          <span className="hidden lg:inline text-[10px] font-mono text-[#717B8C]/75 shrink-0">
+            Ctrl+K
+          </span>
         </button>
 
         {/* Zone 3: Mobile Compact Search + Theme Switcher & Profile */}
-        <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+        <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
             onClick={() => setShowSearchModal(true)}
-            className="md:hidden w-10 h-10 rounded-xl hover:bg-[#F2F4F7] text-[#7B8494] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
+            className="md:hidden w-10 h-10 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
             title="Глобальный поиск"
             aria-label="Поиск"
           >
@@ -292,7 +297,7 @@ const MainMessenger: React.FC = () => {
                 themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'custom' : 'light';
               setThemeMode(nextMode);
             }}
-            className="w-10 h-10 md:w-9 md:h-9 rounded-xl hover:bg-[#F2F4F7] text-[#7B8494] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
+            className="w-9 h-9 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
             title={
               themeMode === 'light'
                 ? 'Светлая тема (нажмите для Тёмной)'
@@ -301,9 +306,9 @@ const MainMessenger: React.FC = () => {
                 : 'Свой фон (нажмите для Светлой)'
             }
           >
-            {themeMode === 'light' && <Sun className="w-[18px] h-[18px]" />}
-            {themeMode === 'dark' && <Moon className="w-[18px] h-[18px]" />}
-            {themeMode === 'custom' && <Palette className="w-[18px] h-[18px] text-[#0077FF]" />}
+            {themeMode === 'light' && <Sun className="w-[17px] h-[17px]" />}
+            {themeMode === 'dark' && <Moon className="w-[17px] h-[17px]" />}
+            {themeMode === 'custom' && <Palette className="w-[17px] h-[17px] text-[#0077FF]" />}
           </button>
 
           {themeMode === 'custom' && (
@@ -311,7 +316,7 @@ const MainMessenger: React.FC = () => {
               type="color"
               value={customThemeBgColor}
               onChange={e => setCustomThemeBgColor(e.target.value)}
-              className="w-7 h-7 rounded-lg cursor-pointer border border-[#E8EAED] bg-transparent"
+              className="w-7 h-7 rounded-lg cursor-pointer border border-[#ECEFF4] bg-transparent"
               title="Выбрать свой цвет фона"
             />
           )}
@@ -322,13 +327,13 @@ const MainMessenger: React.FC = () => {
               setActiveTab('settings');
               window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'profile' }));
             }}
-            className="flex items-center gap-2 p-1 md:pr-2.5 rounded-xl hover:bg-[#F2F4F7] cursor-pointer transition-colors"
+            className="flex items-center gap-2 p-1 md:pr-2.5 rounded-xl hover:bg-[#F3F5F8] cursor-pointer transition-colors"
             title="Мой профиль"
           >
             <Avatar
               src={profile?.avatarUrl}
               name={profile?.displayName || 'Профиль'}
-              className="w-8 h-8 md:w-7 md:h-7 rounded-full border border-[#E8EAED]"
+              className="w-7.5 h-7.5 md:w-7 md:h-7 rounded-full"
             />
             <span className="text-xs font-semibold max-w-[100px] truncate hidden md:inline text-[#18191C]">
               {profile?.displayName?.split(' ')[0] || 'Профиль'}
@@ -339,41 +344,41 @@ const MainMessenger: React.FC = () => {
 
       {/* Индикатор работы без интернета (Автономный офлайн-режим) */}
       {!isOnline && (
-        <div className="bg-amber-500 text-white px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-2 z-30 shrink-0">
+        <div className="bg-amber-500/95 text-white px-3 py-1 text-[11.5px] font-medium flex items-center justify-center gap-2 z-30 shrink-0">
           <WifiOff className="w-3.5 h-3.5 shrink-0" />
           <span className="truncate">
-            Автономный режим (без интернета) — чаты, фото, скачанная музыка и видео открываются локально
+            Автономный режим — локальные чаты и медиа доступны
             {pendingOutboxCount > 0
-              ? ` · В очереди на отправку: ${pendingOutboxCount}`
+              ? ` · В очереди: ${pendingOutboxCount}`
               : ''}
           </span>
           <button
             type="button"
             onClick={() => void checkNetworkNow()}
             disabled={isCheckingNetwork}
-            className="px-2.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60"
+            className="px-2 py-0.5 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold cursor-pointer shrink-0 flex items-center gap-1 disabled:opacity-60"
           >
             <RefreshCw className={`w-3 h-3 shrink-0 ${isCheckingNetwork ? 'animate-spin' : ''}`} />
-            <span>{isCheckingNetwork ? 'Поиск сети...' : 'Найти сеть'}</span>
+            <span>{isCheckingNetwork ? 'Поиск…' : 'Найти сеть'}</span>
           </button>
         </div>
       )}
 
       {/* Индикатор автоматической синхронизации очереди с Firebase после восстановления сети */}
       {isOnline && (isSyncingOutbox || pendingOutboxCount > 0) && (
-        <div className="bg-[#0077FF] text-white px-3 py-1.5 text-xs font-semibold flex items-center justify-center gap-2 z-30 shrink-0">
+        <div className="bg-[#0077FF]/95 text-white px-3 py-1 text-[11.5px] font-medium flex items-center justify-center gap-2 z-30 shrink-0">
           <RefreshCw
             className={`w-3.5 h-3.5 shrink-0 ${isSyncingOutbox ? 'animate-spin' : ''}`}
           />
-          <span className="truncate">
+          <span className="truncate tabular-nums">
             {isSyncingOutbox
-              ? `Синхронизация отложенных сообщений с Firebase (${pendingOutboxCount})...`
+              ? `Синхронизация сообщений с Firebase (${pendingOutboxCount})…`
               : `Ожидают синхронизации: ${pendingOutboxCount}`}
           </span>
           <button
             type="button"
             onClick={() => void syncOfflineOutboxNow()}
-            className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px] font-bold cursor-pointer shrink-0"
+            className="px-2 py-0.5 rounded-lg bg-white/20 hover:bg-white/30 text-[11px] font-semibold cursor-pointer shrink-0"
           >
             Синхронизировать
           </button>
@@ -382,10 +387,10 @@ const MainMessenger: React.FC = () => {
 
       {/* Индикатор подтверждения Email для полной облачной синхронизации Firestore */}
       {isEmailVerificationPending && (
-        <div className="bg-[#EBF3FF] border-b border-[#B8D9FF] text-[#0B1E36] px-3 py-1.5 text-xs font-medium flex flex-wrap items-center justify-center gap-2 z-30 shrink-0">
+        <div className="bg-[#EBF3FF] border-b border-[#ECEFF4] text-[#0B1E36] px-3 py-1 text-[11.5px] font-medium flex flex-wrap items-center justify-center gap-2 z-30 shrink-0">
           <Mail className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
           <span className="truncate">
-            Подтвердите вашу почту ({firebaseUser?.email}) для полной облачной синхронизации чатов и друзей между Web, Android и Windows.
+            Подтвердите почту ({firebaseUser?.email}) для полной синхронизации между устройствами.
             {emailBannerNotice ? ` · ${emailBannerNotice}` : ''}
           </span>
           <div className="flex items-center gap-1.5 shrink-0">
@@ -403,7 +408,7 @@ const MainMessenger: React.FC = () => {
                   setVerifyingEmailBannerBusy(false);
                 }
               }}
-              className="px-2 py-0.5 rounded bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+              className="px-2 py-0.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
             >
               Я подтвердил почту
             </button>
@@ -421,9 +426,9 @@ const MainMessenger: React.FC = () => {
                   setVerifyingEmailBannerBusy(false);
                 }
               }}
-              className="px-2 py-0.5 rounded bg-white hover:bg-[#F2F4F7] border border-[#B8D9FF] text-[#0077FF] text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+              className="px-2 py-0.5 rounded-lg bg-white/80 hover:bg-white text-[#0077FF] text-[11px] font-semibold cursor-pointer disabled:opacity-60"
             >
-              Отправить письмо ещё раз
+              Отправить ещё раз
             </button>
           </div>
         </div>
@@ -438,13 +443,13 @@ const MainMessenger: React.FC = () => {
         <Sidebar />
 
         <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden h-full">
-          <main className="flex-1 min-h-0 min-w-0 w-full flex overflow-hidden h-full bg-[#F6F7F9] transition-colors duration-200">
+          <main className="flex-1 min-h-0 min-w-0 w-full flex overflow-hidden h-full bg-[#F7F9FC] transition-colors duration-200">
             {activeTab === 'chats' && (
               <div className="flex-1 min-w-0 w-full flex overflow-hidden h-full">
                 <div
                   className={`${
                     isMobileChatOpen ? 'hidden md:flex' : 'flex'
-                  } w-full md:w-[285px] lg:w-[335px] xl:w-[365px] min-w-0 h-full border-r border-[#E1E3E6] bg-white shrink-0 overflow-hidden`}
+                  } w-full md:w-[285px] lg:w-[330px] xl:w-[355px] min-w-0 h-full border-r border-[#ECEFF4] bg-white shrink-0 overflow-hidden`}
                 >
                   <ChatList />
                 </div>

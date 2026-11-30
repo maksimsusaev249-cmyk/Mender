@@ -3,7 +3,17 @@ export type PrivacyLevel = 'everyone' | 'contacts' | 'nobody';
 export type MemberRole = 'owner' | 'admin' | 'moderator' | 'member';
 export type ChatType = 'direct' | 'group' | 'channel';
 export type VisibilityType = 'public' | 'private';
-export type MessageType = 'text' | 'image' | 'video' | 'voice' | 'video_circle' | 'file';
+export type MessageType = 'text' | 'image' | 'video' | 'voice' | 'video_circle' | 'file' | 'sticker';
+
+export interface CustomSticker {
+  stickerId: string;
+  userId: string;
+  name: string;
+  emojiTag: string;
+  imageUrl: string;
+  packName: string;
+  createdAt?: any;
+}
 
 export type WallpaperCategory =
   | 'space'

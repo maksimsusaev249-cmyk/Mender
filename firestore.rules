@@ -210,6 +210,23 @@ service cloud.firestore {
       && data.createdAt is timestamp;
     }
 
+    function isValidCustomSticker(data) {
+      return data.keys().hasAll([
+        'stickerId', 'userId', 'name', 'emojiTag', 'imageUrl', 'packName', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'stickerId', 'userId', 'name', 'emojiTag', 'imageUrl', 'packName', 'createdAt'
+      ])
+      && isValidId(data.stickerId)
+      && isValidId(data.userId)
+      && isOwner(data.userId)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+      && data.emojiTag is string && data.emojiTag.size() <= 16
+      && data.imageUrl is string && data.imageUrl.size() >= 1 && data.imageUrl.size() <= 300000
+      && data.packName is string && data.packName.size() >= 1 && data.packName.size() <= 60
+      && data.createdAt is timestamp;
+    }
+
     function isValidUserMembership(data) {
       return data.keys().hasAll(['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt'])
       && data.keys().hasOnly([
@@ -251,7 +268,7 @@ service cloud.firestore {
       && isValidId(data.peerUserId)
       && data.membersCount is int && data.membersCount >= 1
       && data.lastMessageText is string && data.lastMessageText.size() <= 500
-      && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file']
+      && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && isValidId(data.lastMessageSenderId)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -289,7 +306,7 @@ service cloud.firestore {
       && data.senderAvatar is string && data.senderAvatar.size() <= 2000
       && isValidId(data.recipientId)
       && data.chatVisibility is string && data.chatVisibility.size() <= 20 && data.chatVisibility in ['public', 'private']
-      && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file']
+      && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
       && data.mediaUrl is string && data.mediaUrl.size() <= 800000
       && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 255))
@@ -737,7 +754,10 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isOwner(existing().uid);
 
       match /subscriptions/{targetId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(targetId) && isOwner(userId);
@@ -887,6 +907,29 @@ service cloud.firestore {
           && isOwner(existing().userId);
       }
 
+      match /custom_stickers/{stickerId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(stickerId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().userId);
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(stickerId)
+          && isOwner(userId)
+          && isValidCustomSticker(incoming())
+          && incoming().userId == userId
+          && incoming().stickerId == stickerId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(stickerId)
+          && isOwner(userId)
+          && isOwner(existing().userId);
+      }
+
       match /profile_folders/{folderId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(folderId);
         allow list: if isSignedIn() && existing().userId == userId;
@@ -1010,7 +1053,10 @@ service cloud.firestore {
           ])
         );
 
-      allow delete: if false;
+      allow delete: if isVerified()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isOwner(existing().uid);
 
       match /blocks/{blockedUserId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(blockedUserId) && isOwner(userId);

@@ -40,6 +40,7 @@ import {
   VisibilityType,
   WallpaperConfig,
   CustomWallpaper,
+  CustomSticker,
   ProfileFolder,
 } from '../types';
 import { sanitizeId, deriveUidFromEmail } from '../utils/crypto';
@@ -51,6 +52,7 @@ import {
   saveLocalMediaBlobForOffline,
   getSyncCachedMediaUrl,
   compressImageToDataUrl,
+  prepareStickerDataUrl,
 } from '../utils/media';
 import {
   OfflineOutboxMessage,
@@ -212,6 +214,15 @@ interface ChatContextType {
     onProgress: (pct: number) => void
   ) => Promise<CustomWallpaper>;
   deleteCustomWallpaper: (wallpaper: CustomWallpaper) => Promise<void>;
+  // Custom stickers state & actions
+  customStickers: CustomSticker[];
+  createCustomSticker: (params: {
+    name: string;
+    emojiTag?: string;
+    packName?: string;
+    imageBlobOrDataUrl: Blob | string;
+  }) => Promise<CustomSticker>;
+  deleteCustomSticker: (stickerId: string) => Promise<void>;
   // Call state
   activeCall: CallSession | null;
   incomingCall: CallSession | null;
@@ -277,6 +288,7 @@ interface ChatContextType {
     content: string;
     type?: MessageType;
     mediaBlobOrFile?: Blob | File | null;
+    mediaUrl?: string;
     mediaName?: string;
     mediaSize?: number;
     duration?: number;
@@ -346,6 +358,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [wallpaperConfigs, setWallpaperConfigs] = useState<Record<string, WallpaperConfig>>({});
   const [customWallpapers, setCustomWallpapers] = useState<CustomWallpaper[]>([]);
+  const [customStickers, setCustomStickers] = useState<CustomSticker[]>([]);
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeChatMembers, setActiveChatMembers] = useState<ChatMember[]>([]);
@@ -709,6 +722,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setMemberFetchedChatsMap({});
       setWallpaperConfigs({});
       setCustomWallpapers([]);
+      setCustomStickers([]);
       setPosts([]);
       setCallHistory([]);
       return;
@@ -717,6 +731,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = firebaseUser.uid;
 
     if (!hasCloudAuth) {
+      loadOfflineSnapshot<CustomSticker[]>(`custom_stickers_${uid}`).then(savedStickers => {
+        if (savedStickers && savedStickers.length > 0) {
+          setCustomStickers(savedStickers);
+        }
+      });
       setUsersDirectory(prev => (prev.some(u => u.uid === uid) ? prev : [profile, ...prev]));
       loadOfflineSnapshot<Record<string, Chat>>(`owned_chats_${uid}`).then(savedOwned => {
         if (!savedOwned || Object.keys(savedOwned).length === 0) {
@@ -831,6 +850,32 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           onErr
         ),
       err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_wallpapers`)
+    );
+
+    // User's custom stickers (loaded from offline snapshot first, synced in real time via Firestore)
+    loadOfflineSnapshot<CustomSticker[]>(`custom_stickers_${uid}`).then(cached => {
+      if (cached && cached.length > 0) {
+        setCustomStickers(prev => (prev.length === 0 ? cached : prev));
+      }
+    });
+    const customStickersQuery = query(
+      collection(db, 'users', uid, 'custom_stickers'),
+      where('userId', '==', uid)
+    );
+    const unsubCustomStickers = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          customStickersQuery,
+          snap => {
+            const list = snap.docs
+              .map(d => d.data() as CustomSticker)
+              .sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
+            setCustomStickers(list);
+            void saveOfflineSnapshot(`custom_stickers_${uid}`, sanitizeForSnapshot(list));
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/custom_stickers`)
     );
 
     // Owned chats
@@ -1023,6 +1068,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubMem();
       unsubWpConfig();
       unsubCustomWp();
+      unsubCustomStickers();
       unsubOwned();
       unsubPeer();
       unsubPublic();
@@ -1381,6 +1427,83 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `users/${uid}/custom_wallpapers/${wallpaper.wallpaperId}`);
+    }
+  };
+
+  const createCustomSticker = async (params: {
+    name: string;
+    emojiTag?: string;
+    packName?: string;
+    imageBlobOrDataUrl: Blob | string;
+  }): Promise<CustomSticker> => {
+    if (!firebaseUser) throw new Error('Необходима авторизация');
+    const uid = firebaseUser.uid;
+    const stickerId = sanitizeId(`stk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+    let finalImageUrl = '';
+    if (typeof params.imageBlobOrDataUrl === 'string') {
+      finalImageUrl = params.imageBlobOrDataUrl;
+    } else {
+      finalImageUrl = await prepareStickerDataUrl(params.imageBlobOrDataUrl, 384, 190000);
+    }
+
+    if (!finalImageUrl) {
+      throw new Error('Не удалось подготовить изображение стикера.');
+    }
+
+    const cleanName = (params.name || 'Мой стикер').trim().slice(0, 60) || 'Мой стикер';
+    const cleanEmoji = (params.emojiTag || '✨').trim().slice(0, 16);
+    const cleanPack = (params.packName || 'Мои стикеры').trim().slice(0, 60) || 'Мои стикеры';
+
+    const localSticker: CustomSticker = {
+      stickerId,
+      userId: uid,
+      name: cleanName,
+      emojiTag: cleanEmoji,
+      imageUrl: finalImageUrl.slice(0, 290000),
+      packName: cleanPack,
+      createdAt: { seconds: Math.floor(Date.now() / 1000) },
+    };
+
+    setCustomStickers(prev => {
+      const next = [localSticker, ...prev.filter(s => s.stickerId !== stickerId)];
+      void saveOfflineSnapshot(`custom_stickers_${uid}`, sanitizeForSnapshot(next));
+      return next;
+    });
+
+    if (!hasCloudAuth) {
+      return localSticker;
+    }
+
+    try {
+      await setDoc(doc(db, 'users', uid, 'custom_stickers', stickerId), {
+        stickerId,
+        userId: uid,
+        name: cleanName,
+        emojiTag: cleanEmoji,
+        imageUrl: localSticker.imageUrl,
+        packName: cleanPack,
+        createdAt: serverTimestamp(),
+      });
+      return localSticker;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}/custom_stickers/${stickerId}`);
+    }
+  };
+
+  const deleteCustomSticker = async (stickerId: string) => {
+    if (!firebaseUser || !stickerId) return;
+    const uid = firebaseUser.uid;
+    setCustomStickers(prev => {
+      const next = prev.filter(s => s.stickerId !== stickerId);
+      void saveOfflineSnapshot(`custom_stickers_${uid}`, sanitizeForSnapshot(next));
+      return next;
+    });
+    if (!hasCloudAuth) return;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'custom_stickers', stickerId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}/custom_stickers/${stickerId}`);
     }
   };
 
@@ -2568,7 +2691,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 : 'messages';
             const fname = item.mediaFilename || `${item.type}_${item.createdAtMs}.webm`;
             uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname);
-          } else if (item.localPreviewUrl && item.localPreviewUrl.startsWith('data:')) {
+          } else if (
+            item.localPreviewUrl &&
+            (item.localPreviewUrl.startsWith('data:') || item.localPreviewUrl.startsWith('http'))
+          ) {
             uploadedUrl = item.localPreviewUrl;
           }
 
@@ -2708,6 +2834,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     content: string;
     type?: MessageType;
     mediaBlobOrFile?: Blob | File | null;
+    mediaUrl?: string;
+    mediaName?: string;
+    mediaSize?: number;
     duration?: number;
     replyTo?: { messageId: string; senderName: string; content: string } | null;
     forwardedFromName?: string;
@@ -2722,18 +2851,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanContent = (params.content || 'Медиасообщение').trim().slice(0, 4000);
     const createdAtMs = Date.now();
     const attachedName =
-      params.mediaBlobOrFile instanceof File
+      params.mediaName ||
+      (params.mediaBlobOrFile instanceof File
         ? params.mediaBlobOrFile.name
         : msgType === 'file'
         ? cleanContent.slice(0, 120)
-        : `${msgType}_${createdAtMs}.webm`;
-    const attachedSize = params.mediaBlobOrFile?.size;
+        : `${msgType}_${createdAtMs}.webm`);
+    const attachedSize = params.mediaSize ?? params.mediaBlobOrFile?.size;
 
-    let localPreviewUrl = '';
-    if (params.mediaBlobOrFile) {
+    let localPreviewUrl = params.mediaUrl || '';
+    let precomputedImageDataUrl =
+      params.mediaUrl && params.mediaUrl.startsWith('data:') ? params.mediaUrl : '';
+    if (params.mediaBlobOrFile && !localPreviewUrl) {
       const fallbackMime =
         msgType === 'image'
           ? 'image/jpeg'
+          : msgType === 'sticker'
+          ? 'image/webp'
           : msgType === 'voice'
           ? 'audio/webm'
           : msgType === 'file'
@@ -2747,12 +2881,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (msgType === 'image' && params.mediaBlobOrFile.size > 0) {
         const previewDataUrl = await compressImageToDataUrl(
           params.mediaBlobOrFile,
-          960,
-          0.74,
-          180000
+          1080,
+          0.76,
+          280000
         );
         if (previewDataUrl) {
           localPreviewUrl = previewDataUrl;
+          precomputedImageDataUrl = previewDataUrl;
         }
       }
     }
@@ -2837,6 +2972,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    // Optimistically display the message bubble in the chat window at 0ms while upload & batch commit run
+    setPendingOutbox(prev => [...prev.filter(x => x.messageId !== messageId), outboxItem]);
+
     const isAlreadyMember =
       activeChatMembers.some(m => m.userId === myUid) || Boolean(memberships[chatId]);
     if (!isAlreadyMember && activeChat.visibility === 'public') {
@@ -2848,8 +2986,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      let mediaUrl = '';
-      if (params.mediaBlobOrFile) {
+      let mediaUrl = params.mediaUrl || '';
+      if (!mediaUrl && params.mediaBlobOrFile) {
         const folder =
           msgType === 'voice'
             ? 'voice'
@@ -2858,7 +2996,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             : msgType === 'file'
             ? 'documents'
             : 'messages';
-        mediaUrl = await uploadMediaFile(params.mediaBlobOrFile, myUid, folder, attachedName);
+        mediaUrl = await uploadMediaFile(
+          params.mediaBlobOrFile,
+          myUid,
+          folder,
+          attachedName,
+          320000,
+          precomputedImageDataUrl || undefined
+        );
       }
 
       const batch = writeBatch(db);
@@ -2909,6 +3054,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batch.commit(),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
       ]);
+      setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
       setLastSyncedAt(Date.now());
     } catch (err: any) {
       const code = String(err?.code || '').toLowerCase();
@@ -2923,6 +3069,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await saveToOfflineQueue();
         return;
       }
+      setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
       handleFirestoreError(err, OperationType.CREATE, `chats/${chatId}/messages/${messageId}`);
     }
   };
@@ -3343,21 +3490,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? Math.floor(680000 / filesToUpload.length)
         : 340000;
 
-    const uploadedItems: PostMediaItem[] = [];
-    for (const file of filesToUpload) {
-      const url = await uploadMediaFile(
-        file,
-        myUid,
-        'posts',
-        file.name,
-        maxCharsPerFile
-      );
-      const isVid =
-        file.type.startsWith('video/') ||
-        /\.(mp4|webm|mov|mkv)$/i.test(file.name);
-      const type: 'image' | 'video' = isVid ? 'video' : 'image';
-      uploadedItems.push({ url: url.slice(0, 800000), type });
-    }
+    const uploadedItems: PostMediaItem[] = await Promise.all(
+      filesToUpload.map(async (file): Promise<PostMediaItem> => {
+        const url = await uploadMediaFile(
+          file,
+          myUid,
+          'posts',
+          file.name,
+          maxCharsPerFile
+        );
+        const isVid =
+          file.type.startsWith('video/') ||
+          /\.(mp4|webm|mov|mkv)$/i.test(file.name);
+        const type: 'image' | 'video' = isVid ? 'video' : 'image';
+        return { url: url.slice(0, 800000), type };
+      })
+    );
 
     const primaryUrl =
       uploadedItems.length === 1 ? uploadedItems[0].url : '';
@@ -4890,6 +5038,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resetWallpaperConfig,
         uploadCustomWallpaper,
         deleteCustomWallpaper,
+        customStickers,
+        createCustomSticker,
+        deleteCustomSticker,
         activeCall,
         incomingCall,
         callHistory,

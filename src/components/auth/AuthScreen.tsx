@@ -133,8 +133,8 @@ export const AuthScreen: React.FC = () => {
     };
 
     return (
-      <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A] select-none">
-        <div className="w-full max-w-md my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
+      <div className="h-full overflow-y-auto bg-[#F7F9FC] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#18191C] select-none">
+        <div className="w-full max-w-md my-auto bg-white rounded-3xl p-5 sm:p-6 shadow-[0_8px_30px_rgba(15,23,42,0.05)] border border-[#ECEFF4]">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
               <ShieldCheck className="w-4 h-4 text-[#4BB34B]" />
@@ -300,8 +300,8 @@ export const AuthScreen: React.FC = () => {
     };
 
     return (
-      <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A]">
-        <div className="w-full max-w-lg my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
+      <div className="h-full overflow-y-auto bg-[#F7F9FC] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#18191C]">
+        <div className="w-full max-w-lg my-auto bg-white rounded-3xl p-5 sm:p-6 shadow-[0_8px_30px_rgba(15,23,42,0.05)] border border-[#ECEFF4]">
           <div className="text-xs font-semibold text-[#0077FF] mb-1">Настройка страницы</div>
           <h1 className="text-xl font-bold text-[#19191A] mb-1">Создание профиля Mender</h1>
           <p className="text-xs text-[#626D7A] mb-5">
@@ -588,19 +588,19 @@ export const AuthScreen: React.FC = () => {
   };
 
   return (
-    <div className="h-full overflow-y-auto bg-[#EDEEF0] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#19191A] select-none">
-      <div className="w-full max-w-md my-auto bg-white rounded-2xl p-5 sm:p-6 shadow-sm border border-[#E1E3E6]">
+    <div className="h-full overflow-y-auto bg-[#F7F9FC] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#18191C] select-none">
+      <div className="w-full max-w-md my-auto bg-white rounded-3xl p-5 sm:p-6 shadow-[0_8px_30px_rgba(15,23,42,0.05)] border border-[#ECEFF4]">
         {/* Шапка с логотипом Mender и быстрым переключателем темы (Светлая / Тёмная / Свой) */}
-        <div className="flex items-center justify-between gap-2 mb-3.5">
+        <div className="flex items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-11 h-11 rounded-xl bg-[#0077FF] flex items-center justify-center text-white font-black text-2xl shadow-xs shrink-0">
+            <div className="w-10.5 h-10.5 rounded-2xl bg-[#0077FF] flex items-center justify-center text-white font-black text-xl shrink-0">
               M
             </div>
             <div>
-              <div className="text-xl font-bold tracking-tight text-[#19191A] leading-none">
+              <div className="text-lg font-bold tracking-tight text-[#18191C] leading-none">
                 Mender
               </div>
-              <div className="text-xs text-[#626D7A] mt-1">Мессенджер и социальная сеть</div>
+              <div className="text-xs text-[#717B8C] mt-1">Мессенджер и социальная сеть</div>
             </div>
           </div>
 
@@ -612,7 +612,7 @@ export const AuthScreen: React.FC = () => {
                 themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'custom' : 'light';
               setThemeMode(nextMode);
             }}
-            className="px-3 py-1.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] border border-[#E1E3E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+            className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
             title={
               themeMode === 'light'
                 ? 'Тема: Светлая (нажмите для Тёмной)'
@@ -632,8 +632,8 @@ export const AuthScreen: React.FC = () => {
 
         {/* Быстрая палитра, если выбран режим «Свой» */}
         {themeMode === 'custom' && (
-          <div className="flex items-center justify-between gap-2 p-2.5 mb-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-            <span className="text-xs font-medium text-[#19191A]">Свой цвет фона:</span>
+          <div className="flex items-center justify-between gap-2 p-2.5 mb-4 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4]">
+            <span className="text-xs font-medium text-[#18191C]">Свой цвет фона:</span>
             <div className="flex items-center gap-1.5">
               {['#1E293B', '#0F172A', '#1E1B4B', '#064E3B', '#EAE4F7', '#F5EFE6'].map(hex => (
                 <button
@@ -641,7 +641,7 @@ export const AuthScreen: React.FC = () => {
                   type="button"
                   onClick={() => setCustomThemeBgColor(hex)}
                   className={`w-6 h-6 rounded-full border cursor-pointer transition-transform ${
-                    customThemeBgColor === hex ? 'scale-110 ring-2 ring-[#0077FF]' : 'border-[#E1E3E6]'
+                    customThemeBgColor === hex ? 'scale-110 ring-2 ring-[#0077FF]' : 'border-[#ECEFF4]'
                   }`}
                   style={{ backgroundColor: hex }}
                   title={hex}
@@ -651,7 +651,7 @@ export const AuthScreen: React.FC = () => {
                 type="color"
                 value={customThemeBgColor}
                 onChange={e => setCustomThemeBgColor(e.target.value)}
-                className="w-6 h-6 rounded-md cursor-pointer border border-[#E1E3E6] bg-transparent"
+                className="w-6 h-6 rounded-md cursor-pointer border border-[#ECEFF4] bg-transparent"
                 title="Выбрать любой свой цвет"
               />
             </div>
@@ -659,17 +659,17 @@ export const AuthScreen: React.FC = () => {
         )}
 
         {/* Верхний переключатель: Войти | Регистрация */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-[#F0F2F5] border border-[#E1E3E6] mb-5">
+        <div className="grid grid-cols-2 gap-1 p-1 rounded-2xl bg-[#F3F5F8] mb-5">
           <button
             type="button"
             onClick={() => {
               resetMessages();
               setEntryScreen('login');
             }}
-            className={`py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
               entryScreen === 'login' || entryScreen === 'choice'
-                ? 'bg-white text-[#0077FF] shadow-xs'
-                : 'text-[#626D7A] hover:text-[#19191A]'
+                ? 'bg-white text-[#0077FF] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
             <LogIn className="w-3.5 h-3.5" />
@@ -681,10 +681,10 @@ export const AuthScreen: React.FC = () => {
               resetMessages();
               setEntryScreen('register');
             }}
-            className={`py-2 rounded-lg text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+            className={`py-2 rounded-xl text-xs font-semibold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
               entryScreen === 'register'
-                ? 'bg-white text-[#0077FF] shadow-xs'
-                : 'text-[#626D7A] hover:text-[#19191A]'
+                ? 'bg-white text-[#0077FF] shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
             <UserPlus className="w-3.5 h-3.5" />

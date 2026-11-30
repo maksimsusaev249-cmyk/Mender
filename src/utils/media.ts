@@ -5,6 +5,104 @@ const IDB_NAME = 'mender_local_media_db';
 const IDB_STORE = 'media_blobs';
 const memoryBlobUrlCache = new Map<string, string>();
 
+// Circuit breaker for Firebase Storage: if Storage bucket is unreachable or CORS-blocked
+// (0 bytes transferred within 1000ms), skip Storage retries for 5 minutes so subsequent files upload in <40ms.
+let storageCircuitBrokenUntil = 0;
+let storageVerifiedHealthy = false;
+const STORAGE_FIRST_BYTE_TIMEOUT_MS = 1000;
+const STORAGE_CIRCUIT_COOLDOWN_MS = 5 * 60 * 1000;
+
+function isStorageAvailableNow(): boolean {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+  return Date.now() >= storageCircuitBrokenUntil;
+}
+
+function markStorageHealthy(): void {
+  storageVerifiedHealthy = true;
+  storageCircuitBrokenUntil = 0;
+}
+
+function tripStorageCircuitBreaker(): void {
+  if (!storageVerifiedHealthy) {
+    storageCircuitBrokenUntil = Date.now() + STORAGE_CIRCUIT_COOLDOWN_MS;
+  }
+}
+
+async function uploadToStorageFast(
+  storagePath: string,
+  fileOrBlob: Blob,
+  contentType?: string,
+  onProgress?: (pct: number) => void
+): Promise<string> {
+  if (!isStorageAvailableNow()) {
+    throw new Error('Storage circuit breaker active');
+  }
+  const storageRef = ref(storage, storagePath);
+  const uploadTask = uploadBytesResumable(
+    storageRef,
+    fileOrBlob,
+    contentType ? { contentType } : undefined
+  );
+
+  return await new Promise<string>((resolve, reject) => {
+    let settled = false;
+    let receivedProgress = false;
+
+    const firstByteTimer = setTimeout(() => {
+      if (!receivedProgress && uploadTask.snapshot.bytesTransferred === 0) {
+        settled = true;
+        tripStorageCircuitBreaker();
+        uploadTask.cancel();
+        reject(new Error('Storage first-byte timeout'));
+      }
+    }, STORAGE_FIRST_BYTE_TIMEOUT_MS);
+
+    const maxTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        uploadTask.cancel();
+        reject(new Error('Storage max timeout'));
+      }
+    }, 6000);
+
+    uploadTask.on(
+      'state_changed',
+      snapshot => {
+        if (snapshot.bytesTransferred > 0) {
+          receivedProgress = true;
+          markStorageHealthy();
+        }
+        if (onProgress && snapshot.totalBytes > 0) {
+          const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 85) + 10;
+          onProgress(Math.min(95, pct));
+        }
+      },
+      err => {
+        clearTimeout(firstByteTimer);
+        clearTimeout(maxTimer);
+        if (!settled) {
+          settled = true;
+          if (!receivedProgress) tripStorageCircuitBreaker();
+          reject(err);
+        }
+      },
+      async () => {
+        clearTimeout(firstByteTimer);
+        clearTimeout(maxTimer);
+        if (settled) return;
+        settled = true;
+        markStorageHealthy();
+        try {
+          const url = await getDownloadURL(uploadTask.snapshot.ref);
+          resolve(url);
+        } catch (e) {
+          reject(e);
+        }
+      }
+    );
+  });
+}
+
 function openMediaIdb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const req = indexedDB.open(IDB_NAME, 1);
@@ -487,32 +585,27 @@ export async function uploadMediaFile(
   uid: string,
   folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents',
   filename = 'media',
-  maxDataUrlChars = 320000
+  maxDataUrlChars = 320000,
+  precomputedDataUrl?: string
 ): Promise<string> {
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `mender_${folder}/${uid}/${Date.now()}_${safeName}`;
+  const isImage =
+    fileOrBlob.type.startsWith('image/') ||
+    /\.(jpe?g|png|webp|gif|bmp|heic)$/i.test(filename);
 
   try {
-    const storageRef = ref(storage, storagePath);
-    const uploadResult = await Promise.race([
-      uploadBytes(storageRef, fileOrBlob),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error('Storage upload timeout')), 4000)
-      ),
-    ]);
-    const downloadUrl = await getDownloadURL(uploadResult.ref);
-    return downloadUrl;
+    return await uploadToStorageFast(storagePath, fileOrBlob, fileOrBlob.type || undefined);
   } catch {
-    const isImage =
-      fileOrBlob.type.startsWith('image/') ||
-      /\.(jpe?g|png|webp|gif|bmp|heic)$/i.test(filename);
-
     if (isImage) {
+      if (precomputedDataUrl && precomputedDataUrl.length <= maxDataUrlChars) {
+        return precomputedDataUrl;
+      }
       return await compressImageToDataUrl(fileOrBlob, 1080, 0.78, maxDataUrlChars);
     }
 
     // For video, audio, or document: if small enough to fit directly in Firestore, store as Data URL
-    if (fileOrBlob.size <= 450 * 1024) {
+    if (fileOrBlob.size <= 240 * 1024) {
       try {
         const directDataUrl = await blobToDataUrl(fileOrBlob);
         if (directDataUrl.length <= maxDataUrlChars) {
@@ -523,14 +616,14 @@ export async function uploadMediaFile(
       }
     }
 
-    // Store full video/audio/document Blob in IndexedDB + memory cache so large files work without errors
+    // Store full video/audio/document Blob in IndexedDB + memory cache so large files work instantaneously
     const mediaId = `media_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     const localObjUrl = URL.createObjectURL(fileOrBlob);
     memoryBlobUrlCache.set(mediaId, localObjUrl);
     await saveBlobToIdb(mediaId, fileOrBlob);
 
     if (fileOrBlob.type.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(filename)) {
-      const posterDataUrl = await extractVideoPosterDataUrl(fileOrBlob, 640, 0.65);
+      const posterDataUrl = await extractVideoPosterDataUrl(fileOrBlob, 540, 0.62);
       return `idb://${mediaId}|${posterDataUrl}`;
     }
 
@@ -557,44 +650,15 @@ export async function uploadWallpaperWithProgress(
   }
 
   const storagePath = `mender_wallpapers/${uid}/${wallpaperId}.jpg`;
-  onProgress(10);
+  onProgress(15);
 
   try {
-    const storageRef = ref(storage, storagePath);
-    const uploadTask = uploadBytesResumable(storageRef, blob, {
-      contentType: blob.type || 'image/jpeg',
-    });
-
-    const downloadUrl = await new Promise<string>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        uploadTask.cancel();
-        reject(new Error('Storage timeout'));
-      }, 3500);
-
-      uploadTask.on(
-        'state_changed',
-        snapshot => {
-          if (snapshot.totalBytes > 0) {
-            const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 90) + 5;
-            onProgress(Math.min(95, pct));
-          }
-        },
-        err => {
-          clearTimeout(timeout);
-          reject(err);
-        },
-        async () => {
-          clearTimeout(timeout);
-          try {
-            const url = await getDownloadURL(uploadTask.snapshot.ref);
-            resolve(url);
-          } catch (e) {
-            reject(e);
-          }
-        }
-      );
-    });
-
+    const downloadUrl = await uploadToStorageFast(
+      storagePath,
+      blob,
+      blob.type || 'image/jpeg',
+      onProgress
+    );
     onProgress(100);
     return { imageUrl: downloadUrl, storagePath };
   } catch {
@@ -629,57 +693,166 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-export function compressImageToDataUrl(
+export async function compressImageToDataUrl(
   blob: Blob,
   maxDimension = 1080,
   quality = 0.78,
   maxChars = 320000
 ): Promise<string> {
-  return new Promise((resolve) => {
+  // Fast path: if already a small JPEG/WebP that fits within maxChars, avoid canvas re-encode
+  if (
+    (blob.type === 'image/jpeg' || blob.type === 'image/webp') &&
+    blob.size > 0 &&
+    blob.size * 1.38 <= maxChars
+  ) {
+    try {
+      const direct = await blobToDataUrl(blob);
+      if (direct.length <= maxChars) return direct;
+    } catch {
+      // fall through to canvas compression
+    }
+  }
+
+  const compressSource = (
+    source: CanvasImageSource,
+    srcWidth: number,
+    srcHeight: number
+  ): string => {
+    const attemptCompression = (dim: number, q: number): string => {
+      let width = srcWidth;
+      let height = srcHeight;
+      if (width > dim || height > dim) {
+        if (width > height) {
+          height = Math.round((height * dim) / width);
+          width = dim;
+        } else {
+          width = Math.round((width * dim) / height);
+          height = dim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', q);
+    };
+
+    // Smart initial dimension estimate based on target maxChars so 95% of images compress in 1 pass
+    const estimatedStartDim =
+      maxChars < 120000
+        ? Math.min(maxDimension, 640)
+        : maxChars < 200000
+        ? Math.min(maxDimension, 820)
+        : maxDimension;
+
+    let result = attemptCompression(estimatedStartDim, quality);
+    if (result.length <= maxChars) return result;
+
+    // Directly scale down proportional to sqrt(maxChars / result.length) instead of 5 blind steps
+    const ratio = Math.sqrt(maxChars / Math.max(1, result.length)) * 0.9;
+    const scaledDim = Math.max(320, Math.round(estimatedStartDim * ratio));
+    result = attemptCompression(scaledDim, Math.max(0.45, quality - 0.14));
+    if (result.length <= maxChars) return result;
+
+    return attemptCompression(360, 0.42);
+  };
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const out = compressSource(bitmap, bitmap.width, bitmap.height);
+      bitmap.close?.();
+      if (out) return out;
+    } catch {
+      // fallback to HTMLImageElement below
+    }
+  }
+
+  return new Promise(resolve => {
     const img = new Image();
     const objectUrl = URL.createObjectURL(blob);
     img.onload = () => {
       URL.revokeObjectURL(objectUrl);
-
-      const attemptCompression = (dim: number, q: number): string => {
-        let { width, height } = img;
-        if (width > dim || height > dim) {
-          if (width > height) {
-            height = Math.round((height * dim) / width);
-            width = dim;
-          } else {
-            width = Math.round((width * dim) / height);
-            height = dim;
-          }
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, width);
-        canvas.height = Math.max(1, height);
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return '';
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        return canvas.toDataURL('image/jpeg', q);
-      };
-
-      let result = attemptCompression(maxDimension, quality);
-      const steps: Array<[number, number]> = [
-        [900, 0.7],
-        [720, 0.62],
-        [560, 0.54],
-        [420, 0.46],
-        [320, 0.4],
-      ];
-      for (const [dim, q] of steps) {
-        if (result.length <= maxChars) break;
-        result = attemptCompression(dim, q);
-      }
-      resolve(result);
+      resolve(compressSource(img, img.width, img.height));
     };
     img.onerror = () => {
       URL.revokeObjectURL(objectUrl);
       resolve('');
     };
     img.src = objectUrl;
+  });
+}
+
+/**
+ * Compresses an image/canvas blob into a crisp transparent WebP/PNG sticker Data URL (<= maxChars).
+ */
+export async function prepareStickerDataUrl(
+  blob: Blob,
+  maxDimension = 384,
+  maxChars = 190000
+): Promise<string> {
+  const renderSticker = (
+    source: CanvasImageSource,
+    srcWidth: number,
+    srcHeight: number
+  ): string => {
+    const attempt = (dim: number, mime: 'image/webp' | 'image/png', q: number): string => {
+      let width = srcWidth;
+      let height = srcHeight;
+      if (width > dim || height > dim) {
+        if (width > height) {
+          height = Math.round((height * dim) / width);
+          width = dim;
+        } else {
+          width = Math.round((width * dim) / height);
+          height = dim;
+        }
+      }
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, width);
+      canvas.height = Math.max(1, height);
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return '';
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL(mime, q);
+    };
+
+    let out = attempt(maxDimension, 'image/webp', 0.88);
+    if (!out.startsWith('data:image/webp')) {
+      out = attempt(maxDimension, 'image/png', 1);
+    }
+    if (out.length <= maxChars) return out;
+    out = attempt(300, 'image/webp', 0.76);
+    if (out.length <= maxChars) return out;
+    return attempt(220, 'image/webp', 0.68);
+  };
+
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(blob);
+      const out = renderSticker(bitmap, bitmap.width, bitmap.height);
+      bitmap.close?.();
+      if (out) return out;
+    } catch {
+      // fallback below
+    }
+  }
+
+  return new Promise(resolve => {
+    const img = new Image();
+    const objUrl = URL.createObjectURL(blob);
+    img.onload = () => {
+      URL.revokeObjectURL(objUrl);
+      resolve(renderSticker(img, img.width, img.height));
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objUrl);
+      resolve('');
+    };
+    img.src = objUrl;
   });
 }
 
@@ -700,7 +873,7 @@ function extractVideoPosterDataUrl(
       resolve(poster);
     };
 
-    const timeout = window.setTimeout(() => finish(''), 2500);
+    const timeout = window.setTimeout(() => finish(''), 1200);
 
     video.preload = 'metadata';
     video.muted = true;
@@ -708,7 +881,7 @@ function extractVideoPosterDataUrl(
 
     video.onloadeddata = () => {
       try {
-        video.currentTime = Math.min(0.5, (video.duration || 1) * 0.1);
+        video.currentTime = Math.min(0.3, (video.duration || 1) * 0.1);
       } catch {
         captureFrame();
       }
@@ -831,7 +1004,7 @@ export async function extractVideoMetadataAndFrames(
 
     const overallTimeout = window.setTimeout(() => {
       finish({ duration: 0, width: 1280, height: 720, frames: [] });
-    }, 8000);
+    }, 3800);
 
     video.preload = 'metadata';
     video.muted = true;
@@ -854,12 +1027,12 @@ export async function extractVideoMetadataAndFrames(
 
       const captureAtTime = (targetSec: number): Promise<string> =>
         new Promise(resFrame => {
-          const stepTimeout = window.setTimeout(() => resFrame(''), 1500);
+          const stepTimeout = window.setTimeout(() => resFrame(''), 700);
           const onSeeked = () => {
             clearTimeout(stepTimeout);
             video.removeEventListener('seeked', onSeeked);
             try {
-              const maxDim = 760;
+              const maxDim = 640;
               let w = video.videoWidth || 640;
               let h = video.videoHeight || 360;
               if (w > maxDim || h > maxDim) {
@@ -1008,103 +1181,47 @@ export async function uploadVideoWithProgress(
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `mender_videos/${uid}/${videoId}_${safeName}`;
-  onProgress(5);
+  onProgress(12);
 
-    const normalizedFile = normalizePlayableBlob(file, file.type || 'video/mp4');
-    const offlineKey = `offline_vid_${videoId}`;
-    const localOfflineUrl = URL.createObjectURL(normalizedFile);
-    memoryBlobUrlCache.set(offlineKey, localOfflineUrl);
-    await saveBlobToIdb(offlineKey, normalizedFile);
+  const normalizedFile = normalizePlayableBlob(file, file.type || 'video/mp4');
+  const offlineKey = `offline_vid_${videoId}`;
+  const localOfflineUrl = URL.createObjectURL(normalizedFile);
+  memoryBlobUrlCache.set(offlineKey, localOfflineUrl);
+  // Persist once under offline_vid_${videoId} so both idb://offline_vid_${videoId} and mediaIdHint resolve immediately
+  await saveBlobToIdb(offlineKey, normalizedFile);
+  onProgress(35);
 
-    try {
-      const storageRef = ref(storage, storagePath);
-      const uploadTask = uploadBytesResumable(storageRef, file, {
-        contentType: file.type || 'video/mp4',
-      });
+  try {
+    const downloadUrl = await uploadToStorageFast(
+      storagePath,
+      file,
+      file.type || 'video/mp4',
+      onProgress
+    );
+    onProgress(100);
+    return downloadUrl;
+  } catch {
+    onProgress(65);
 
-      const downloadUrl = await new Promise<string>((resolve, reject) => {
-        const timeout = setTimeout(() => {
-          uploadTask.cancel();
-          reject(new Error('Storage upload timeout'));
-        }, 3500);
-
-        uploadTask.on(
-          'state_changed',
-          snapshot => {
-            if (snapshot.totalBytes > 0) {
-              const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 85) + 8;
-              onProgress(Math.min(95, pct));
-            }
-          },
-          err => {
-            clearTimeout(timeout);
-            reject(err);
-          },
-          async () => {
-            clearTimeout(timeout);
-            try {
-              const url = await getDownloadURL(uploadTask.snapshot.ref);
-              resolve(url);
-            } catch (e) {
-              reject(e);
-            }
-          }
-        );
-      });
-
-      onProgress(100);
-      return downloadUrl;
-    } catch {
-      // Real progress fallback via FileReader + IndexedDB storage
-      onProgress(15);
-
-      if (file.size <= 380 * 1024) {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onprogress = ev => {
-            if (ev.lengthComputable && ev.total > 0) {
-              const pct = 15 + Math.round((ev.loaded / ev.total) * 75);
-              onProgress(Math.min(92, pct));
-            }
-          };
-          reader.onloadend = () => {
-            if (typeof reader.result === 'string') resolve(reader.result);
-            else reject(new Error('Failed to read video file'));
-          };
-          reader.onerror = () => reject(reader.error);
-          reader.readAsDataURL(file);
-        });
+    if (file.size <= 260 * 1024) {
+      try {
+        const dataUrl = await blobToDataUrl(file);
         if (dataUrl.length <= 550000) {
           onProgress(100);
           return dataUrl;
         }
+      } catch {
+        // continue to idb:// reference
       }
-
-      // Stream chunks to measure real read progress and persist full video Blob in IndexedDB
-      await new Promise<void>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onprogress = ev => {
-          if (ev.lengthComputable && ev.total > 0) {
-            const pct = 20 + Math.round((ev.loaded / ev.total) * 65);
-            onProgress(Math.min(88, pct));
-          }
-        };
-        reader.onloadend = () => resolve();
-        reader.onerror = () => reject(reader.error);
-        reader.readAsArrayBuffer(file);
-      });
-
-      const mediaId = `vid_${videoId}_${Date.now()}`;
-      memoryBlobUrlCache.set(mediaId, localOfflineUrl);
-      await saveBlobToIdb(mediaId, normalizedFile);
-      onProgress(95);
-
-      const poster =
-        fallbackPosterDataUrl || (await extractVideoPosterDataUrl(file, 640, 0.65));
-      onProgress(100);
-      return `idb://${mediaId}|${poster.slice(0, 250000)}`;
     }
+
+    onProgress(85);
+    const poster =
+      fallbackPosterDataUrl || (await extractVideoPosterDataUrl(file, 540, 0.62));
+    onProgress(100);
+    return `idb://${offlineKey}|${poster.slice(0, 250000)}`;
   }
+}
 
 /**
  * Validates audio file format and size (up to 50 MB) for Mender Music.
@@ -1187,56 +1304,28 @@ export async function uploadAudioTrackWithProgress(
 
   const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `mender_music/${uid}/${trackId}_${safeName}`;
-  onProgress(8);
+  onProgress(15);
 
   const normalizedAudio = normalizePlayableBlob(file, file.type || 'audio/mpeg');
   const mediaId = `aud_${trackId}`;
   const localObjUrl = URL.createObjectURL(normalizedAudio);
   memoryBlobUrlCache.set(mediaId, localObjUrl);
   await saveBlobToIdb(mediaId, normalizedAudio);
+  onProgress(45);
 
   try {
-    const storageRef = ref(storage, storagePath);
-    const uploadTask = uploadBytesResumable(storageRef, file, {
-      contentType: file.type || 'audio/mpeg',
-    });
-
-    const downloadUrl = await new Promise<string>((resolve, reject) => {
-      const timeout = setTimeout(() => {
-        uploadTask.cancel();
-        reject(new Error('Storage upload timeout'));
-      }, 3500);
-
-      uploadTask.on(
-        'state_changed',
-        snapshot => {
-          if (snapshot.totalBytes > 0) {
-            const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 85) + 10;
-            onProgress(Math.min(95, pct));
-          }
-        },
-        err => {
-          clearTimeout(timeout);
-          reject(err);
-        },
-        async () => {
-          clearTimeout(timeout);
-          try {
-            const url = await getDownloadURL(uploadTask.snapshot.ref);
-            resolve(url);
-          } catch (e) {
-            reject(e);
-          }
-        }
-      );
-    });
-
+    const downloadUrl = await uploadToStorageFast(
+      storagePath,
+      file,
+      file.type || 'audio/mpeg',
+      onProgress
+    );
     onProgress(100);
     return downloadUrl;
   } catch {
-    onProgress(30);
+    onProgress(70);
 
-    if (file.size <= 380 * 1024) {
+    if (file.size <= 260 * 1024) {
       try {
         const dataUrl = await blobToDataUrl(file);
         if (dataUrl.length <= 550000) {
@@ -1244,12 +1333,10 @@ export async function uploadAudioTrackWithProgress(
           return dataUrl;
         }
       } catch {
-        // fallback to IndexedDB
+        // fallback to IndexedDB reference
       }
     }
 
-    onProgress(85);
-    await saveBlobToIdb(mediaId, normalizedAudio);
     onProgress(100);
     return `idb://${mediaId}|`;
   }

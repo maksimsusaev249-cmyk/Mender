@@ -87,6 +87,7 @@ export const SettingsView: React.FC = () => {
     lockSessionWithPin,
     unblockUser,
     logout,
+    deleteAccount,
     userSessions,
     currentSessionId,
     terminateSession,
@@ -260,6 +261,45 @@ export const SettingsView: React.FC = () => {
   // Modals
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [createChatModalType, setCreateChatModalType] = useState<'direct' | 'channel' | null>(null);
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false);
+  const [deleteConfirmWord, setDeleteConfirmWord] = useState('');
+  const [deleteAccountPassword, setDeleteAccountPassword] = useState('');
+  const [deleteAccountPin, setDeleteAccountPin] = useState('');
+  const [isDeletingAccount, setIsDeletingAccount] = useState(false);
+  const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+
+  const openDeleteAccountDialog = () => {
+    setDeleteConfirmWord('');
+    setDeleteAccountPassword('');
+    setDeleteAccountPin('');
+    setDeleteAccountError(null);
+    setShowDeleteAccountModal(true);
+  };
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setDeleteAccountError(null);
+    if (deleteConfirmWord.trim().toUpperCase() !== 'УДАЛИТЬ') {
+      setDeleteAccountError('Введите слово УДАЛИТЬ для подтверждения.');
+      return;
+    }
+    if (Boolean(privateData?.pinHash) && !deleteAccountPin.trim()) {
+      setDeleteAccountError('Введите ваш 2FA PIN-код безопасности.');
+      return;
+    }
+    setIsDeletingAccount(true);
+    try {
+      await deleteAccount({
+        password: deleteAccountPassword.trim() || undefined,
+        pin: deleteAccountPin.trim() || undefined,
+      });
+      setShowDeleteAccountModal(false);
+    } catch (err: any) {
+      setDeleteAccountError(err?.message || 'Ошибка при удалении аккаунта.');
+    } finally {
+      setIsDeletingAccount(false);
+    }
+  };
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
   const postFileInputRef = useRef<HTMLInputElement>(null);
@@ -673,6 +713,15 @@ export const SettingsView: React.FC = () => {
                 >
                   <LogOut className="w-4 h-4 shrink-0" />
                   <span>Выйти из аккаунта</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={openDeleteAccountDialog}
+                  className="v7-btn-secondary border-[#FFCCCC] text-[#E64646] hover:bg-[#FFEAEA]"
+                >
+                  <Trash2 className="w-4 h-4 shrink-0 text-[#E64646]" />
+                  <span>Удалить аккаунт навсегда</span>
                 </button>
               </div>
             </div>
@@ -1627,6 +1676,29 @@ export const SettingsView: React.FC = () => {
                         </button>
                       </div>
                     </form>
+
+                    {/* Опасная зона: Удаление аккаунта */}
+                    <div className="pt-4 border-t border-[#ECEFF4]">
+                      <div className="p-4 rounded-2xl bg-[#FFF5F5] border border-[#FFD6D6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-bold text-[#D92D20] flex items-center gap-1.5">
+                            <Trash2 className="w-4 h-4 shrink-0" />
+                            <span>Удаление аккаунта Mender</span>
+                          </div>
+                          <p className="text-[11px] text-[#7A271A] leading-relaxed">
+                            Безвозвратно удаляет ваш профиль, приватные настройки, публикации, сеансы и учётную запись входа.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={openDeleteAccountDialog}
+                          className="px-3.5 py-2 rounded-xl bg-[#E64646] hover:bg-[#D92D20] text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
+                        >
+                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                          <span>Удалить аккаунт</span>
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -2564,6 +2636,128 @@ export const SettingsView: React.FC = () => {
                 <span>Понятно</span>
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {showDeleteAccountModal && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl w-full max-w-md p-6 space-y-4 shadow-xl border border-[#ECEFF4] animate-in fade-in zoom-in-95 duration-150">
+            <div className="flex items-center justify-between border-b border-[#ECEFF4] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="w-9 h-9 rounded-xl bg-[#FFEAEA] text-[#E64646] flex items-center justify-center">
+                  <Trash2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-[#19191A]">Удалить аккаунт навсегда?</h3>
+                  <p className="text-xs text-[#717B8C]">Это действие нельзя отменить</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => !isDeletingAccount && setShowDeleteAccountModal(false)}
+                className="p-1.5 rounded-xl text-[#818C99] hover:bg-[#F2F4F8] hover:text-[#19191A] cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleConfirmDeleteAccount} className="space-y-3.5">
+              <div className="p-3.5 rounded-xl bg-[#FFF5F5] border border-[#FFD6D6] text-xs text-[#7A271A] space-y-1.5 leading-relaxed">
+                <div className="font-bold text-[#D92D20]">Что будет удалено:</div>
+                <ul className="list-disc list-inside space-y-0.5">
+                  <li>Профиль <strong>{profile?.displayName}</strong> (@{profile?.username})</li>
+                  <li>Приватные данные, сеансы устройств, папки и подписки</li>
+                  <li>Ваши публикации, заявки в друзья и локальный кэш на устройстве</li>
+                  <li>Учётная запись входа Firebase Authentication</li>
+                </ul>
+              </div>
+
+              {Boolean(privateData?.pinHash) && (
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#5C6470]">
+                    Ваш 2FA PIN-код безопасности *
+                  </label>
+                  <input
+                    type="password"
+                    inputMode="numeric"
+                    maxLength={8}
+                    value={deleteAccountPin}
+                    onChange={e => setDeleteAccountPin(e.target.value.replace(/\D/g, ''))}
+                    placeholder="Введите PIN-код (4–8 цифр)"
+                    className="v7-input font-mono"
+                    disabled={isDeletingAccount}
+                  />
+                </div>
+              )}
+
+              {Boolean(privateData?.passwordHash) && (
+                <div className="space-y-1">
+                  <label className="text-xs font-semibold text-[#5C6470]">
+                    Пароль от аккаунта (для подтверждения)
+                  </label>
+                  <input
+                    type="password"
+                    value={deleteAccountPassword}
+                    onChange={e => setDeleteAccountPassword(e.target.value)}
+                    placeholder="Введите текущий пароль"
+                    className="v7-input"
+                    disabled={isDeletingAccount}
+                  />
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label className="text-xs font-semibold text-[#5C6470]">
+                  Введите слово <span className="font-mono font-bold text-[#E64646]">УДАЛИТЬ</span> для подтверждения *
+                </label>
+                <input
+                  type="text"
+                  value={deleteConfirmWord}
+                  onChange={e => setDeleteConfirmWord(e.target.value)}
+                  placeholder="УДАЛИТЬ"
+                  className="v7-input font-mono uppercase"
+                  disabled={isDeletingAccount}
+                />
+              </div>
+
+              {deleteAccountError && (
+                <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                  {deleteAccountError}
+                </div>
+              )}
+
+              <div className="pt-2 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteAccountModal(false)}
+                  disabled={isDeletingAccount}
+                  className="px-4 py-2 rounded-xl bg-[#F2F4F8] hover:bg-[#E5E8EF] text-xs font-semibold text-[#19191A] cursor-pointer"
+                >
+                  Отмена
+                </button>
+                <button
+                  type="submit"
+                  disabled={
+                    isDeletingAccount ||
+                    deleteConfirmWord.trim().toUpperCase() !== 'УДАЛИТЬ'
+                  }
+                  className="px-4 py-2 rounded-xl bg-[#E64646] hover:bg-[#D92D20] disabled:opacity-50 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                >
+                  {isDeletingAccount ? (
+                    <>
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <span>Удаление...</span>
+                    </>
+                  ) : (
+                    <>
+                      <Trash2 className="w-4 h-4" />
+                      <span>Удалить навсегда</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

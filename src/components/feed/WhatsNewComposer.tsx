@@ -143,7 +143,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
     return (
       <div
         onClick={() => setIsOpen(true)}
-        className="bg-white hover:bg-[#F9F9FA] border border-[#E1E3E6] rounded-xl p-3 flex items-center justify-between gap-3 cursor-pointer transition-all shadow-xs group"
+        className="bg-white/95 hover:bg-white border border-[#ECEFF4] rounded-2xl p-3 flex items-center justify-between gap-3 cursor-pointer transition-all shadow-[0_2px_10px_rgba(15,23,42,0.025)] group"
       >
         <div className="flex items-center gap-3 min-w-0">
           {profile?.avatarUrl && (
@@ -154,7 +154,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
             />
           )}
           <div className="min-w-0">
-            <div className="text-sm text-[#818C99] group-hover:text-[#19191A] transition-colors">
+            <div className="text-sm text-[#717B8C] group-hover:text-[#19191A] transition-colors">
               Что у вас нового?
             </div>
           </div>
@@ -162,7 +162,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
 
         <button
           type="button"
-          className="px-3.5 py-1.5 rounded-lg bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#2C3138] text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+          className="px-3.5 py-1.5 rounded-xl bg-[#EBF3FF]/85 hover:bg-[#EBF3FF] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
         >
           <Plus className="w-4 h-4 text-[#0077FF]" />
           <span>Запись</span>
@@ -172,7 +172,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   }
 
   return (
-    <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 space-y-3.5 shadow-xs text-[#19191A]">
+    <div className="bg-white/95 border border-[#ECEFF4] rounded-2xl p-4 space-y-3.5 shadow-[0_2px_12px_rgba(15,23,42,0.03)] text-[#19191A]">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <span className="w-6 h-6 rounded-lg bg-[#0077FF]/10 text-[#0077FF] flex items-center justify-center font-bold">
@@ -183,7 +183,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
         <button
           type="button"
           onClick={() => setIsOpen(false)}
-          className="p-1.5 rounded-lg bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#818C99] hover:text-[#19191A] cursor-pointer"
+          className="p-1.5 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#19191A] transition-colors cursor-pointer"
           title="Свернуть"
         >
           <X className="w-4 h-4" />
@@ -202,7 +202,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
         />
 
         {/* 2. Выбор папки профиля (или создание новой папки) */}
-        <div className="bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl p-3 space-y-2">
+        <div className="bg-[#F7F9FC] border border-[#ECEFF4] rounded-xl p-3 space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-semibold text-[#656565] flex items-center gap-1.5">
               <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
@@ -213,7 +213,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <select
                 value={selectedFolderId}
                 onChange={e => setSelectedFolderId(e.target.value)}
-                className="bg-white border border-[#E1E3E6] rounded-lg text-xs text-[#19191A] px-2.5 py-1.5 focus:outline-none focus:border-[#0077FF]"
+                className="bg-white border border-[#ECEFF4] rounded-xl text-xs text-[#19191A] px-2.5 py-1.5 focus:outline-none focus:border-[#0077FF]"
               >
                 <option value="">Без папки</option>
                 {myProfileFolders.map(f => (
@@ -226,7 +226,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <button
                 type="button"
                 onClick={() => setShowNewFolderInput(!showNewFolderInput)}
-                className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] text-xs font-semibold text-[#0077FF] flex items-center gap-1 cursor-pointer"
+                className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-[#EBF3FF]/70 border border-[#ECEFF4] text-xs font-semibold text-[#0077FF] flex items-center gap-1 transition-colors cursor-pointer"
                 title="Создать новую папку"
               >
                 <FolderPlus className="w-3.5 h-3.5 text-[#0077FF]" />
@@ -247,7 +247,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <button
                 type="button"
                 onClick={handleQuickCreateFolder}
-                className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
+                className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
               >
                 Создать
               </button>
@@ -256,9 +256,9 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
         </div>
 
         {/* 3. Выбор режима отображения: Карусель или Сетка */}
-        <div className="bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl p-3 space-y-2.5">
+        <div className="bg-[#F7F9FC] border border-[#ECEFF4] rounded-xl p-3 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs text-[#818C99]">
+            <span className="text-xs text-[#717B8C]">
               Вложения: <strong className="text-[#19191A]">{mediaList.length} / 9</strong>
             </span>
 
@@ -266,10 +266,10 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <button
                 type="button"
                 onClick={() => setMediaLayout('carousel')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer border transition-colors ${
                   mediaLayout === 'carousel'
                     ? 'bg-[#0077FF] border-[#0077FF] text-white'
-                    : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                    : 'bg-white border-[#ECEFF4] text-[#656565] hover:text-[#19191A]'
                 }`}
               >
                 <GalleryHorizontal className="w-3.5 h-3.5" />
@@ -279,10 +279,10 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <button
                 type="button"
                 onClick={() => setMediaLayout('grid')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer border transition-colors ${
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer border transition-colors ${
                   mediaLayout === 'grid'
                     ? 'bg-[#0077FF] border-[#0077FF] text-white'
-                    : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                    : 'bg-white border-[#ECEFF4] text-[#656565] hover:text-[#19191A]'
                 }`}
               >
                 <LayoutGrid className="w-3.5 h-3.5" />
@@ -394,7 +394,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2 rounded-[8px] bg-[#EDEFEF] hover:bg-[#E2E5E8] text-xs font-semibold text-[#2C3138] flex items-center gap-1.5 cursor-pointer transition-colors"
+                className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#EBF3FF]/70 border border-[#ECEFF4] text-xs font-semibold text-[#2C3138] flex items-center gap-1.5 cursor-pointer transition-colors"
               >
                 <Film className="w-4 h-4 text-[#0077FF] shrink-0" />
                 <span>Прикрепить фото или видео</span>
@@ -406,7 +406,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
             <button
               type="submit"
               disabled={isPublishing || (!content.trim() && mediaList.length === 0)}
-              className="px-4 py-2 rounded-[8px] bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
+              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
             >
               {isPublishing ? (
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />

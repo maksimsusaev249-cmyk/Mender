@@ -203,25 +203,27 @@ export const VideoUploadStudio: React.FC = () => {
       return next;
     });
 
-    // Extract metadata & cover frames for each selected video file individually
-    for (const item of newItems) {
-      if (!item.file) continue;
-      const meta = await extractVideoMetadataAndFrames(item.file, 5);
-      setQueueItems(prev =>
-        prev.map(q =>
-          q.queueId === item.queueId
-            ? {
-                ...q,
-                duration: meta.duration || 10,
-                extractedFrames: meta.frames,
-                selectedThumbDataUrl: meta.frames[0]?.dataUrl || '',
-                customFrameTimeSec: meta.frames[0]?.timeSec || 1,
-                isExtractingFrames: false,
-              }
-            : q
-        )
-      );
-    }
+    // Extract metadata & cover frames for all selected video files in parallel
+    await Promise.all(
+      newItems.map(async item => {
+        if (!item.file) return;
+        const meta = await extractVideoMetadataAndFrames(item.file, 4);
+        setQueueItems(prev =>
+          prev.map(q =>
+            q.queueId === item.queueId
+              ? {
+                  ...q,
+                  duration: meta.duration || 10,
+                  extractedFrames: meta.frames,
+                  selectedThumbDataUrl: meta.frames[0]?.dataUrl || '',
+                  customFrameTimeSec: meta.frames[0]?.timeSec || 1,
+                  isExtractingFrames: false,
+                }
+              : q
+          )
+        );
+      })
+    );
   };
 
   const updateQueueItem = (queueId: string, updater: (prev: UploadQueueItem) => UploadQueueItem) => {

@@ -24,6 +24,7 @@ import {
   Trash2,
   ChevronRight,
   ArrowLeft,
+  Smile,
 } from 'lucide-react';
 import { CreateGroupModal } from './CreateGroupModal';
 import { SearchModal } from '../search/SearchModal';
@@ -224,6 +225,8 @@ export const ChatList: React.FC = () => {
         <Mic className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
       ) : chat.lastMessageType === 'video' || chat.lastMessageType === 'video_circle' ? (
         <Video className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+      ) : chat.lastMessageType === 'sticker' ? (
+        <Smile className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
       ) : null;
 
     const openChatMenuAt = (chatObj: Chat, clientX: number, clientY: number) => {
@@ -251,12 +254,12 @@ export const ChatList: React.FC = () => {
             setActiveChatId(chat.chatId);
           }
         }}
-        className={`group mx-1.5 sm:mx-2 my-0.5 rounded-2xl sm:rounded-xl px-3 sm:px-2.5 py-2.5 min-h-[66px] sm:min-h-[62px] min-w-0 flex items-center gap-2.5 sm:gap-3 transition-colors cursor-pointer ${
+        className={`group mx-1.5 sm:mx-2 my-0.5 rounded-2xl px-3 sm:px-2.5 py-2.5 min-h-[64px] sm:min-h-[60px] min-w-0 flex items-center gap-2.5 sm:gap-3 transition-colors cursor-pointer ${
           isActive
-            ? 'bg-[#E5EBF1] text-[#19191A]'
+            ? 'bg-[#EBF3FF]/85 text-[#18191C]'
             : isSystemSecurityChat
-            ? 'bg-[#F7F8FA] hover:bg-[#EDEFEF]'
-            : 'hover:bg-[#F5F6F8]'
+            ? 'bg-[#F7F9FC] hover:bg-[#F3F5F8]'
+            : 'hover:bg-[#F3F5F8]'
         }`}
       >
         {/* Avatar */}
@@ -265,7 +268,7 @@ export const ChatList: React.FC = () => {
             src={chat.avatarUrl}
             name={chat.name}
             isSystemSecurity={isSystemSecurityChat}
-            className="w-12 h-12 sm:w-11 sm:h-11 rounded-full border border-[#E1E3E6]"
+            className="w-11.5 h-11.5 sm:w-10.5 sm:h-10.5 rounded-full"
           />
           {isSystemSecurityChat ? (
             <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white">
@@ -289,8 +292,8 @@ export const ChatList: React.FC = () => {
           <div className="flex items-center justify-between gap-2 mb-0.5">
             <div className="flex items-center gap-1.5 min-w-0">
               <h4
-                className={`text-[15px] sm:text-[13.5px] font-semibold truncate ${
-                  isActive ? 'text-[#0077FF]' : 'text-[#19191A]'
+                className={`text-[14.5px] sm:text-[13.5px] font-semibold truncate ${
+                  isActive ? 'text-[#0077FF]' : 'text-[#18191C]'
                 }`}
               >
                 {chat.name}
@@ -302,7 +305,7 @@ export const ChatList: React.FC = () => {
                 />
               )}
               {chat.isMuted && (
-                <VolumeX className="w-3.5 h-3.5 text-[#818C99] shrink-0" aria-label="Без звука" />
+                <VolumeX className="w-3.5 h-3.5 text-[#717B8C] shrink-0" aria-label="Без звука" />
               )}
             </div>
 
@@ -310,7 +313,7 @@ export const ChatList: React.FC = () => {
               {chat.isPinned && (
                 <Pin className="w-3 h-3 text-[#0077FF] shrink-0" aria-label="Закреплён" />
               )}
-              <span className="text-[11px] text-[#818C99] tabular-nums">
+              <span className="text-[11px] text-[#717B8C] tabular-nums">
                 {formatChatTime(chat.updatedAt)}
               </span>
             </div>
@@ -338,7 +341,7 @@ export const ChatList: React.FC = () => {
           </div>
         </div>
 
-        {/* Three-dots Chat Menu Button */}
+        {/* Three-dots Chat Menu Button (ghost, hover-revealed on desktop) */}
         <button
           type="button"
           onClick={e => {
@@ -346,7 +349,7 @@ export const ChatList: React.FC = () => {
             const rect = e.currentTarget.getBoundingClientRect();
             openChatMenuAt(chat, rect.right, rect.bottom + 6);
           }}
-          className="w-8 h-8 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E7E8] flex items-center justify-center text-[#626D7A] hover:text-[#19191A] transition-colors cursor-pointer shrink-0"
+          className="w-8 h-8 rounded-xl bg-transparent hover:bg-[#EAEFF6] md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 opacity-75 flex items-center justify-center text-[#717B8C] hover:text-[#18191C] transition-all cursor-pointer shrink-0"
           title="Действия с чатом"
           aria-label={`Действия для чата ${chat.name}`}
         >
@@ -357,37 +360,37 @@ export const ChatList: React.FC = () => {
   };
 
   return (
-    <div className="w-full min-w-0 overflow-hidden bg-white flex flex-col h-full shrink-0 select-none text-[#19191A] transition-colors duration-200">
+    <div className="w-full min-w-0 overflow-hidden bg-white flex flex-col h-full shrink-0 select-none text-[#18191C] transition-colors duration-200">
       {/* Header & Controls */}
-      <div className="px-3.5 pt-3.5 pb-2.5 border-b border-[#E1E3E6] space-y-2.5 shrink-0">
+      <div className="px-3.5 pt-3 pb-2.5 border-b border-[#ECEFF4] space-y-2.5 shrink-0">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             {showArchiveView && (
               <button
                 type="button"
                 onClick={() => setShowArchiveView(false)}
-                className="min-h-[36px] min-w-[36px] rounded-xl bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#19191A] flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                className="min-h-[36px] min-w-[36px] rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#18191C] flex items-center justify-center cursor-pointer transition-colors shrink-0"
                 title="Назад ко всем чатам"
               >
                 <ArrowLeft className="w-4 h-4 text-[#0077FF]" />
               </button>
             )}
-            <div className="flex items-baseline gap-2 min-w-0">
-              <h2 className="text-[17px] font-bold tracking-tight text-[#19191A] whitespace-nowrap">
+            <div className="flex items-baseline gap-1.5 min-w-0">
+              <h2 className="text-[16.5px] font-bold tracking-tight text-[#18191C] whitespace-nowrap">
                 {showArchiveView ? 'Архив' : 'Чаты'}
               </h2>
-              <span className="text-xs text-[#818C99] font-medium tabular-nums">
+              <span className="text-xs text-[#717B8C] font-medium tabular-nums">
                 · {showArchiveView ? archivedUnblockedChats.length : activeUnblockedChats.length}
               </span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-1 shrink-0">
             {profile?.uid && (
               <button
                 type="button"
                 onClick={() => setActiveChatId(`chat_system_security_${profile.uid}`)}
-                className="min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-[#EDEFEF] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title="Mender Безопасность"
               >
                 <ShieldCheck className="w-4 h-4" />
@@ -396,7 +399,7 @@ export const ChatList: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowWallpaperModal(true)}
-              className="min-h-[40px] min-w-[40px] p-2 rounded-xl hover:bg-[#EDEFEF] text-[#818C99] hover:text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
               title="Фоны чатов"
             >
               <Sparkles className="w-4 h-4" />
@@ -404,10 +407,10 @@ export const ChatList: React.FC = () => {
             <button
               type="button"
               onClick={() => setCreateModalType('direct')}
-              className="min-h-[40px] px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
               title="Создать чат, беседу или канал"
             >
-              <MessageSquarePlus className="w-4 h-4 shrink-0" />
+              <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
               <span>Написать</span>
             </button>
           </div>
@@ -415,19 +418,19 @@ export const ChatList: React.FC = () => {
 
         {/* Live Inline Search Input */}
         <div className="relative flex items-center">
-          <Search className="w-4 h-4 text-[#818C99] absolute left-3 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-[#717B8C] absolute left-3 pointer-events-none" />
           <input
             type="text"
             value={localQuery}
             onChange={e => setLocalQuery(e.target.value)}
-            placeholder={showArchiveView ? 'Поиск в архиве...' : 'Поиск диалогов и контактов...'}
-            className="w-full bg-[#EDEFEF] focus:bg-white border border-transparent focus:border-[#0077FF] rounded-xl py-2.5 sm:py-2 pl-9 pr-8 text-[16px] sm:text-xs text-[#19191A] placeholder-[#818C99] focus:outline-none transition-colors"
+            placeholder={showArchiveView ? 'Поиск в архиве…' : 'Поиск диалогов и контактов…'}
+            className="w-full bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-xl py-2 sm:py-1.5 pl-8.5 pr-8 text-[15px] sm:text-xs text-[#18191C] placeholder-[#828C9D] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
           />
           {localQuery && (
             <button
               type="button"
               onClick={() => setLocalQuery('')}
-              className="absolute right-2 p-1.5 rounded-md text-[#818C99] hover:text-[#19191A] cursor-pointer"
+              className="absolute right-2 p-1 rounded-md text-[#717B8C] hover:text-[#18191C] cursor-pointer"
               title="Очистить поиск"
             >
               <X className="w-3.5 h-3.5" />
@@ -435,9 +438,9 @@ export const ChatList: React.FC = () => {
           )}
         </div>
 
-        {/* Segmented Filter Tabs */}
+        {/* Clean Segmented Filter Tabs */}
         {!showArchiveView && (
-          <div className="flex bg-[#EDEFEF] p-1 rounded-xl gap-0.5">
+          <div className="flex bg-[#F3F5F8] p-0.5 rounded-xl gap-0.5">
             {(
               [
                 { id: 'all', label: 'Все' },
@@ -453,17 +456,17 @@ export const ChatList: React.FC = () => {
                   key={tab.id}
                   type="button"
                   onClick={() => setFilter(tab.id)}
-                  className={`flex-1 min-h-[34px] py-1.5 px-1 text-[11.5px] font-medium rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
+                  className={`flex-1 min-h-[32px] py-1 px-1 text-[11.5px] font-medium rounded-[10px] transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
                     isActive
-                      ? 'bg-white text-[#0077FF] font-semibold shadow-2xs'
-                      : 'text-[#626D7A] hover:text-[#19191A]'
+                      ? 'bg-white text-[#0077FF] font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
+                      : 'text-[#626D7A] hover:text-[#18191C]'
                   }`}
                 >
                   <span>{tab.label}</span>
                   {count > 0 && (
                     <span
                       className={`text-[10px] tabular-nums ${
-                        isActive ? 'text-[#0077FF]' : 'text-[#818C99]'
+                        isActive ? 'text-[#0077FF]' : 'text-[#717B8C]'
                       }`}
                     >
                       {count}
@@ -483,25 +486,25 @@ export const ChatList: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowArchiveView(true)}
-            className="w-[calc(100%-12px)] sm:w-[calc(100%-16px)] mx-1.5 sm:mx-2 mb-1.5 rounded-2xl sm:rounded-xl px-3 py-2.5 bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            className="w-[calc(100%-12px)] sm:w-[calc(100%-16px)] mx-1.5 sm:mx-2 mb-1.5 rounded-2xl px-3 py-2.5 bg-[#F7F9FC] hover:bg-[#F3F5F8] border border-[#ECEFF4] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-full bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center shrink-0">
+              <div className="w-9.5 h-9.5 rounded-full bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
                 <Archive className="w-4 h-4" />
               </div>
               <div className="min-w-0">
-                <div className="text-[13.5px] font-semibold text-[#19191A] flex items-center gap-1.5">
+                <div className="text-[13px] font-semibold text-[#18191C] flex items-center gap-1.5">
                   <span>Архив</span>
                   <span className="text-xs text-[#0077FF] tabular-nums">
                     · {archivedUnblockedChats.length}
                   </span>
                 </div>
-                <p className="text-xs text-[#818C99] truncate">
+                <p className="text-xs text-[#717B8C] truncate">
                   {archivedUnblockedChats.map(c => c.name).slice(0, 3).join(', ')}
                 </p>
               </div>
             </div>
-            <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+            <ChevronRight className="w-4 h-4 text-[#717B8C] shrink-0" />
           </button>
         )}
 

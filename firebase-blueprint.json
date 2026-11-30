@@ -167,7 +167,7 @@
         "peerUserId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "membersCount": { "type": "integer" },
         "lastMessageText": { "type": "string", "maxLength": 500 },
-        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file"] },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "lastMessageSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -233,7 +233,7 @@
         "senderAvatar": { "type": "string", "maxLength": 2000 },
         "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "chatVisibility": { "type": "string", "enum": ["public", "private"] },
-        "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file"] },
+        "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
         "mediaUrl": { "type": "string", "maxLength": 800000 },
         "mediaName": { "type": "string", "maxLength": 255 },
@@ -771,6 +771,21 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "CustomSticker": {
+      "title": "CustomSticker",
+      "description": "User-created custom sticker owned by a Mender user.",
+      "type": "object",
+      "properties": {
+        "stickerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "emojiTag": { "type": "string", "maxLength": 16 },
+        "imageUrl": { "type": "string", "minLength": 1, "maxLength": 300000 },
+        "packName": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["stickerId", "userId", "name", "emojiTag", "imageUrl", "packName", "createdAt"]
     }
   },
   "firestore": {
@@ -801,6 +816,10 @@
     "/users/{userId}/custom_wallpapers/{wallpaperId}": {
       "schema": "CustomWallpaper",
       "description": "Custom uploaded wallpapers owned by {userId}."
+    },
+    "/users/{userId}/custom_stickers/{stickerId}": {
+      "schema": "CustomSticker",
+      "description": "User-created custom stickers owned by {userId}."
     },
     "/users/{userId}/profile_folders/{folderId}": {
       "schema": "ProfileFolder",

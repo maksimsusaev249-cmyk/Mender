@@ -36,8 +36,8 @@ export const MobileNav: React.FC = () => {
         aria-label="Основная нижняя панель навигации"
         className={`md:hidden fixed bottom-0 left-0 right-0 min-h-[56px] pb-safe border-t grid grid-cols-5 items-center px-1 z-40 select-none transition-colors ${
           isDarkMode
-            ? 'bg-[#191B1F]/95 backdrop-blur-md border-[#282B32] text-[#F2F4F8]'
-            : 'bg-white/95 backdrop-blur-md border-[#E8EAED] text-[#18191C]'
+            ? 'bg-[#191B1F]/90 backdrop-blur-lg border-[#262930] text-[#F2F4F8]'
+            : 'bg-white/90 backdrop-blur-lg border-[#ECEFF4] text-[#18191C]'
         }`}
       >
         {/* 1. Чаты */}
@@ -47,7 +47,7 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'chats'
               ? 'text-[#0077FF] font-semibold'
-              : 'text-[#7B8494] hover:text-[#18191C]'
+              : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
           <MessageSquare className="w-5 h-5 mb-0.5 shrink-0" />
@@ -63,7 +63,7 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'people'
               ? 'text-[#0077FF] font-semibold'
-              : 'text-[#7B8494] hover:text-[#18191C]'
+              : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
           <UserCheck className="w-5 h-5 mb-0.5 shrink-0" />
@@ -77,8 +77,8 @@ export const MobileNav: React.FC = () => {
           aria-label="Создать"
           className="flex flex-col items-center justify-center min-h-[48px] text-[#0077FF] font-semibold cursor-pointer active:scale-95 transition-transform"
         >
-          <div className="w-9 h-9 rounded-xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center">
-            <Plus className="w-4 h-4 stroke-[2.5]" />
+          <div className="w-9 h-9 rounded-full bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center">
+            <Plus className="w-4.5 h-4.5 stroke-[2.25]" />
           </div>
         </button>
 
@@ -89,7 +89,7 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'feed'
               ? 'text-[#0077FF] font-semibold'
-              : 'text-[#7B8494] hover:text-[#18191C]'
+              : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
           <Newspaper className="w-5 h-5 mb-0.5 shrink-0" />
@@ -103,7 +103,7 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             isMenuSectionActive
               ? 'text-[#0077FF] font-semibold'
-              : 'text-[#7B8494] hover:text-[#18191C]'
+              : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
           <LayoutGrid className="w-5 h-5 mb-0.5 shrink-0" />

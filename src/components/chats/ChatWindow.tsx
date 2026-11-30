@@ -53,6 +53,7 @@ import {
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatEmojiPicker } from './ChatEmojiPicker';
+import { StickerStudioModal } from './StickerStudioModal';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
 import { Avatar } from '../common/Avatar';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
@@ -143,6 +144,8 @@ export const ChatWindow: React.FC = () => {
     getEffectiveWallpaper,
     retryOutboxMessage,
     discardOutboxMessage,
+    customStickers,
+    deleteCustomSticker,
   } = useChat();
   const { profile, blockUser, unblockUser, isUserBlocked, submitReport } = useAuth();
 
@@ -157,6 +160,7 @@ export const ChatWindow: React.FC = () => {
   } | null>(null);
   const [showAttachmentsMenu, setShowAttachmentsMenu] = useState(false);
   const [showEmojiPicker, setShowEmojiPicker] = useState(false);
+  const [showStickerStudio, setShowStickerStudio] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [newModalType, setNewModalType] = useState<'direct' | 'group' | null>(null);
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
@@ -409,24 +413,24 @@ export const ChatWindow: React.FC = () => {
           />
         )}
 
-        <div className="relative z-10 w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl p-6 shadow-xs space-y-5">
+        <div className="relative z-10 w-full max-w-md bg-white/95 backdrop-blur-md border border-[#ECEFF4] rounded-3xl p-6 shadow-sm space-y-5">
           <div className="flex items-start gap-3.5">
-            <div className="w-11 h-11 rounded-xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center shrink-0">
+            <div className="w-11 h-11 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
               <MessageSquarePlus className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-base font-bold text-[#19191A]">
+              <h3 className="text-base font-bold text-[#18191C]">
                 Выберите диалог слева
               </h3>
-              <p className="text-xs text-[#818C99] mt-1 leading-relaxed">
+              <p className="text-xs text-[#717B8C] mt-1 leading-relaxed">
                 Отправляйте сообщения, фото, видеокружочки, голосовые или начните видеозвонок.
               </p>
             </div>
           </div>
 
           {quickContacts.length > 0 && (
-            <div className="pt-3 border-t border-[#E1E3E6]">
-              <div className="text-[11px] font-semibold text-[#818C99] mb-2">
+            <div className="pt-3 border-t border-[#ECEFF4]">
+              <div className="text-[11px] font-semibold text-[#717B8C] mb-2">
                 Быстро написать контакту
               </div>
               <div className="grid grid-cols-2 gap-2">
@@ -435,18 +439,18 @@ export const ChatWindow: React.FC = () => {
                     key={person.uid}
                     type="button"
                     onClick={() => startDirectChatWithUser(person)}
-                    className="flex items-center gap-2.5 p-2 rounded-xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] text-left transition-colors cursor-pointer"
+                    className="flex items-center gap-2.5 p-2 rounded-2xl bg-[#F7F9FC] hover:bg-[#EBF3FF]/70 text-left transition-colors cursor-pointer"
                   >
                     <Avatar
                       src={person.avatarUrl}
                       name={person.displayName}
-                      className="w-8 h-8 rounded-full shrink-0 border border-[#E1E3E6]"
+                      className="w-8 h-8 rounded-full shrink-0"
                     />
                     <div className="min-w-0">
-                      <div className="text-xs font-semibold text-[#19191A] truncate">
+                      <div className="text-xs font-semibold text-[#18191C] truncate">
                         {person.displayName}
                       </div>
-                      <div className="text-[10px] text-[#818C99] truncate">
+                      <div className="text-[10px] text-[#717B8C] truncate">
                         @{person.username}
                       </div>
                     </div>
@@ -640,6 +644,30 @@ export const ChatWindow: React.FC = () => {
     await sendMessage({
       content: text,
       type: 'text',
+      replyTo: replyTarget
+        ? {
+            messageId: replyTarget.messageId,
+            senderName: replyTarget.senderName,
+            content: replyTarget.content,
+          }
+        : null,
+    });
+  };
+
+  const handleSendSticker = async (sticker: {
+    imageUrl: string;
+    name: string;
+    emojiTag?: string;
+  }) => {
+    if (blockedOtherUser || !canPostInChannel) return;
+    setShowEmojiPicker(false);
+    const replyTarget = replyingToMessage;
+    setReplyingToMessage(null);
+    const label = `${sticker.emojiTag ? `${sticker.emojiTag} ` : ''}${sticker.name}`.trim() || 'Стикер';
+    await sendMessage({
+      content: label,
+      type: 'sticker',
+      mediaUrl: sticker.imageUrl,
       replyTo: replyTarget
         ? {
             messageId: replyTarget.messageId,
@@ -935,7 +963,7 @@ export const ChatWindow: React.FC = () => {
         if (showEmojiPicker) setShowEmojiPicker(false);
         if (showAttachmentsMenu) setShowAttachmentsMenu(false);
       }}
-      className="flex-1 min-w-0 min-h-0 bg-[#EBEDF0] flex flex-col h-full relative select-none overflow-hidden"
+      className="flex-1 min-w-0 min-h-0 bg-[#F4F6FA] flex flex-col h-full relative select-none overflow-hidden"
     >
       {/* Dynamic Mender Wallpaper Layer */}
       <div className="absolute inset-0 pointer-events-none z-0 overflow-hidden">
@@ -952,7 +980,7 @@ export const ChatWindow: React.FC = () => {
             className="w-full h-full bg-no-repeat bg-cover bg-center transition-all duration-300"
             style={{
               backgroundImage: `url("${wpImageUrl}")`,
-              backgroundColor: effectiveWallpaper.backgroundColor || '#EBEDF0',
+              backgroundColor: effectiveWallpaper.backgroundColor || '#F4F6FA',
               filter: `brightness(${effectiveWallpaper.brightness}%) blur(${effectiveWallpaper.blur}px)`,
               transform: `translate(${effectiveWallpaper.posX}px, ${effectiveWallpaper.posY}px) scale(${
                 effectiveWallpaper.scale / 100
@@ -971,10 +999,10 @@ export const ChatWindow: React.FC = () => {
 
       {/* Drag & Drop Media Overlay */}
       {isDragOver && (
-        <div className="absolute inset-0 z-40 bg-[#0077FF]/15 backdrop-blur-xs border-2 border-dashed border-[#0077FF] m-3 rounded-2xl flex flex-col items-center justify-center pointer-events-none">
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl px-6 py-4 shadow-lg flex items-center gap-3">
+        <div className="absolute inset-0 z-40 bg-[#0077FF]/12 backdrop-blur-xs border-2 border-dashed border-[#0077FF] m-3 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
+          <div className="bg-white/95 border border-[#ECEFF4] rounded-2xl px-6 py-4 shadow-lg flex items-center gap-3">
             <Upload className="w-5 h-5 text-[#0077FF]" />
-            <span className="text-sm font-semibold text-[#19191A]">
+            <span className="text-sm font-semibold text-[#18191C]">
               Отпустите фото, видео или документ для отправки в чат
             </span>
           </div>
@@ -982,15 +1010,15 @@ export const ChatWindow: React.FC = () => {
       )}
 
       {/* Top Chat Header */}
-      <div className="relative z-30 h-14 bg-white border-b border-[#E1E3E6] px-2.5 md:px-5 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2 min-w-0">
+      <div className="relative z-30 h-14 bg-white/88 backdrop-blur-md border-b border-[#ECEFF4] px-2.5 md:px-5 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
             type="button"
             onClick={() => setActiveChatId(null)}
-            className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-[#EDEFEF] text-[#2C3138] hover:bg-[#E5E7E8] cursor-pointer shrink-0 flex items-center justify-center md:hidden"
+            className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#2C3138] cursor-pointer shrink-0 flex items-center justify-center md:hidden transition-colors"
             title="Назад к списку чатов"
           >
-            <ArrowLeft className="w-4 h-4 text-[#0077FF]" />
+            <ArrowLeft className="w-4.5 h-4.5 text-[#0077FF]" />
           </button>
 
           <Avatar
@@ -1004,7 +1032,7 @@ export const ChatWindow: React.FC = () => {
                 setShowInfoDrawer(true);
               }
             }}
-            className="w-9 h-9 rounded-full cursor-pointer shrink-0 border border-[#E1E3E6]"
+            className="w-9 h-9 rounded-full cursor-pointer shrink-0"
           />
 
           <div
@@ -1017,12 +1045,12 @@ export const ChatWindow: React.FC = () => {
             }}
             className="cursor-pointer min-w-0 group"
           >
-            <h3 className="text-sm font-bold text-[#19191A] group-hover:text-[#0077FF] flex items-center gap-1.5 truncate transition-colors">
+            <h3 className="text-sm font-bold text-[#18191C] group-hover:text-[#0077FF] flex items-center gap-1.5 truncate transition-colors">
               <span className="truncate">{activeChat.name}</span>
               {isSystemChat && <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
               {activeChat.isPinned && <Pin className="w-3 h-3 text-[#0077FF] shrink-0" />}
             </h3>
-            <p className="text-[11px] text-[#818C99] truncate">
+            <p className="text-[11px] text-[#717B8C] truncate">
               {activeChatTypingUsers.length > 0 ? (
                 <TypingIndicatorText
                   typingUsers={activeChatTypingUsers}
@@ -1051,7 +1079,7 @@ export const ChatWindow: React.FC = () => {
           </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-0.5 shrink-0">
           <button
             type="button"
             onClick={() => {
@@ -1064,10 +1092,10 @@ export const ChatWindow: React.FC = () => {
                 setChatSearchIndex(0);
               }
             }}
-            className={`min-h-[40px] min-w-[40px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
+            className={`min-h-[38px] min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
               isSearchingChat
-                ? 'bg-[#E5EBF1] text-[#0077FF]'
-                : 'bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#2C3138]'
+                ? 'bg-[#EBF3FF] text-[#0077FF]'
+                : 'bg-transparent hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
             }`}
             title="Поиск по сообщениям в чате"
           >
@@ -1079,18 +1107,18 @@ export const ChatWindow: React.FC = () => {
               <button
                 type="button"
                 onClick={() => startCall('audio', activeChat)}
-                className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#2C3138] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={activeChat.type === 'group' ? 'Групповой аудиозвонок' : 'Аудиозвонок'}
               >
-                <Phone className="w-4 h-4 text-[#0077FF]" />
+                <Phone className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={() => startCall('video', activeChat)}
-                className="min-h-[40px] min-w-[40px] p-2 rounded-xl bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#2C3138] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={activeChat.type === 'group' ? 'Групповой видеозвонок' : 'Видеозвонок'}
               >
-                <Video className="w-4 h-4 text-[#0077FF]" />
+                <Video className="w-4 h-4" />
               </button>
             </>
           )}
@@ -1114,10 +1142,10 @@ export const ChatWindow: React.FC = () => {
                   setShowHeaderMenu(true);
                 }
               }}
-              className={`min-h-[40px] min-w-[40px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
+              className={`min-h-[38px] min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
                 showHeaderMenu
-                  ? 'bg-[#E5EBF1] text-[#0077FF]'
-                  : 'bg-[#EDEFEF] hover:bg-[#E5E7E8] text-[#2C3138]'
+                  ? 'bg-[#EBF3FF] text-[#0077FF]'
+                  : 'bg-transparent hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
               }`}
               title="Действия с чатом"
               aria-label="Действия с чатом"
@@ -1449,9 +1477,9 @@ export const ChatWindow: React.FC = () => {
       >
         {visibleMessages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center py-12">
-            <div className="bg-white border border-[#E1E3E6] rounded-2xl px-6 py-5 max-w-sm shadow-xs">
-              <h4 className="text-sm font-bold text-[#19191A] mb-1">Сообщений пока нет</h4>
-              <p className="text-xs text-[#818C99] leading-relaxed">
+            <div className="bg-white/95 backdrop-blur-md border border-[#ECEFF4] rounded-3xl px-6 py-5 max-w-sm shadow-sm">
+              <h4 className="text-sm font-bold text-[#18191C] mb-1">Сообщений пока нет</h4>
+              <p className="text-xs text-[#717B8C] leading-relaxed">
                 Напишите первое сообщение, перетащите фото или запишите голосовое.
               </p>
             </div>
@@ -1494,7 +1522,7 @@ export const ChatWindow: React.FC = () => {
               <React.Fragment key={msg.messageId}>
                 {showDateDivider && (
                   <div className="flex justify-center py-2.5">
-                    <span className="px-3 py-1 rounded-lg bg-white/90 border border-[#E1E3E6] text-[11px] font-medium text-[#626D7A] shadow-2xs">
+                    <span className="px-3 py-1 rounded-full bg-white/75 backdrop-blur-sm text-[11px] font-medium text-[#717B8C] shadow-[0_1px_2px_rgba(15,23,42,0.04)]">
                       {formatDayLabel(msg.createdAt)}
                     </span>
                   </div>
@@ -1520,7 +1548,7 @@ export const ChatWindow: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openUserProfile(msg.senderId)}
-                            className="w-7 h-7 rounded-full overflow-hidden border border-[#E1E3E6] cursor-pointer block"
+                            className="w-7 h-7 rounded-full overflow-hidden cursor-pointer block"
                             title={msg.senderName}
                           >
                             <Avatar
@@ -1540,12 +1568,14 @@ export const ChatWindow: React.FC = () => {
                       onTouchMove={handleMessageTouchMove}
                       onTouchEnd={handleMessageTouchEnd}
                       onTouchCancel={handleMessageTouchEnd}
-                      className={`rounded-2xl px-3.5 py-2 relative cursor-context-menu ${
-                        isMe
-                          ? `bg-[#CCE4FF] text-[#000000] border border-[#B8D7FC] shadow-2xs ${
+                      className={`rounded-2xl relative cursor-context-menu ${
+                        msg.type === 'sticker'
+                          ? 'bg-transparent px-1 py-0.5'
+                          : isMe
+                          ? `px-3.5 py-2 bg-[#DCEBFF] text-[#111827] shadow-[0_1px_2px_rgba(0,119,255,0.06)] ${
                               isSameSenderAsNext ? '' : 'rounded-br-[4px]'
                             }`
-                          : `bg-white text-[#19191A] border border-[#E1E3E6] shadow-2xs ${
+                          : `px-3.5 py-2 bg-white/95 text-[#18191C] shadow-[0_1px_3px_rgba(15,23,42,0.05)] ${
                               isSameSenderAsNext ? '' : 'rounded-bl-[4px]'
                             }`
                       }`}
@@ -1732,6 +1762,22 @@ export const ChatWindow: React.FC = () => {
                         </div>
                       )}
 
+                      {/* Sticker */}
+                      {msg.type === 'sticker' && (
+                        <div className="py-0.5">
+                          <OfflineMediaImage
+                            src={msg.mediaUrl}
+                            mediaId={msg.messageId}
+                            alt={msg.content || 'Стикер'}
+                            onClick={(e, resolvedUrl) => {
+                              e.stopPropagation();
+                              if (resolvedUrl) setLightboxImageUrl(resolvedUrl);
+                            }}
+                            className="w-36 h-36 sm:w-40 sm:h-40 object-contain drop-shadow-sm cursor-pointer hover:scale-105 transition-transform select-none"
+                          />
+                        </div>
+                      )}
+
                       {/* Video */}
                       {msg.type === 'video' && (
                         <div className="space-y-1.5">
@@ -1861,7 +1907,11 @@ export const ChatWindow: React.FC = () => {
                       {/* Timestamp & Delivery Status */}
                       <div
                         className={`flex items-center gap-1 mt-1 justify-end text-[10px] tabular-nums ${
-                          isMe ? 'text-[#2A5885]' : 'text-[#818C99]'
+                          msg.type === 'sticker'
+                            ? 'bg-white/85 backdrop-blur-xs px-2 py-0.5 rounded-full w-fit ml-auto border border-[#ECEFF4] text-[#626D7A]'
+                            : isMe
+                            ? 'text-[#2A5885]'
+                            : 'text-[#818C99]'
                         }`}
                       >
                         <span>{formatTime(msg.createdAt)}</span>
@@ -2013,9 +2063,9 @@ export const ChatWindow: React.FC = () => {
       )}
 
       {/* Input Bottom Bar */}
-      <div className="w-full min-w-0 shrink-0 px-2.5 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:px-3 md:pt-3 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white border-t border-[#E1E3E6] relative z-20">
+      <div className="w-full min-w-0 shrink-0 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:px-4 md:pt-2.5 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/90 backdrop-blur-md border-t border-[#ECEFF4] relative z-20">
         {replyingToMessage && (
-          <div className="mb-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2 text-xs text-[#19191A]">
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4] flex items-center justify-between gap-2 text-xs text-[#18191C]">
             <div className="flex items-center gap-2 min-w-0">
               <Reply className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
               <div className="truncate">
@@ -2028,7 +2078,7 @@ export const ChatWindow: React.FC = () => {
             <button
               type="button"
               onClick={() => setReplyingToMessage(null)}
-              className="p-1 text-[#818C99] hover:text-[#19191A] cursor-pointer shrink-0"
+              className="p-1 text-[#717B8C] hover:text-[#18191C] cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2036,11 +2086,11 @@ export const ChatWindow: React.FC = () => {
         )}
 
         {editingMessage && (
-          <div className="mb-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2 text-xs text-[#19191A]">
+          <div className="mb-2 px-3 py-2 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4] flex items-center justify-between gap-2 text-xs text-[#18191C]">
             <div className="flex items-center gap-2 min-w-0">
               <Pencil className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
               <span className="truncate text-[#626D7A]">
-                Редактирование: <span className="text-[#19191A] font-medium">{editingMessage.content}</span>
+                Редактирование: <span className="text-[#18191C] font-medium">{editingMessage.content}</span>
               </span>
             </div>
             <button
@@ -2049,7 +2099,7 @@ export const ChatWindow: React.FC = () => {
                 setEditingMessage(null);
                 setInputText('');
               }}
-              className="p-1 text-[#818C99] hover:text-[#19191A] cursor-pointer shrink-0"
+              className="p-1 text-[#717B8C] hover:text-[#18191C] cursor-pointer shrink-0"
             >
               <X className="w-4 h-4" />
             </button>
@@ -2058,36 +2108,36 @@ export const ChatWindow: React.FC = () => {
 
         {!isMember && activeChat.visibility === 'public' ? (
           <div className="flex items-center justify-between py-1 gap-3">
-            <span className="text-xs text-[#818C99]">
+            <span className="text-xs text-[#717B8C]">
               Подпишитесь, чтобы писать сообщения в этом канале
             </span>
             <button
               type="button"
               onClick={() => joinPublicChat(activeChat)}
-              className="px-4 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
               Подписаться
             </button>
           </div>
         ) : blockedOtherUser ? (
-          <div className="flex items-center justify-between text-xs text-red-600 bg-red-50 border border-red-200 px-4 py-2 rounded-xl">
+          <div className="flex items-center justify-between text-xs text-red-600 bg-red-50 border border-red-200 px-4 py-2 rounded-2xl">
             <span>Вы заблокировали этого пользователя</span>
             {otherUser && (
               <button
                 type="button"
                 onClick={() => unblockUser(otherUser.uid)}
-                className="px-3 py-1 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 font-semibold cursor-pointer"
+                className="px-3 py-1 rounded-xl bg-red-100 hover:bg-red-200 text-red-700 font-semibold cursor-pointer"
               >
                 Разблокировать
               </button>
             )}
           </div>
         ) : !canPostInChannel ? (
-          <div className="text-center py-2 text-xs text-[#818C99]">
+          <div className="text-center py-2 text-xs text-[#717B8C]">
             Только авторы и администраторы канала могут публиковать сообщения
           </div>
         ) : isRecordingVoice ? (
-          <div className="flex items-center justify-between bg-red-50 border border-red-200 rounded-xl px-4 py-2">
+          <div className="flex items-center justify-between bg-red-50 border border-red-200 rounded-2xl px-4 py-2">
             <div className="flex items-center gap-2.5 text-red-600 text-xs font-mono tabular-nums">
               <span className="w-2.5 h-2.5 rounded-full bg-red-600 animate-ping" />
               <span>Запись голосового: 0:{recordingSeconds.toString().padStart(2, '0')}</span>
@@ -2096,14 +2146,14 @@ export const ChatWindow: React.FC = () => {
               <button
                 type="button"
                 onClick={() => stopAndSendRecording(true)}
-                className="px-3 py-1.5 rounded-lg bg-[#EDEFEF] text-[#2C3138] text-xs cursor-pointer hover:bg-[#E5E7E8]"
+                className="px-3 py-1.5 rounded-xl bg-white text-[#2C3138] text-xs cursor-pointer hover:bg-[#F3F5F8]"
               >
                 Отмена
               </button>
               <button
                 type="button"
                 onClick={() => stopAndSendRecording(false)}
-                className="px-4 py-1.5 rounded-lg bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                className="px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5" />
                 <span>Отправить</span>
@@ -2115,12 +2165,12 @@ export const ChatWindow: React.FC = () => {
             {showAttachmentsMenu && (
               <div
                 onClick={e => e.stopPropagation()}
-                className="absolute bottom-full mb-2 left-2.5 sm:left-3 bg-white border border-[#E1E3E6] rounded-2xl p-1.5 shadow-xl flex flex-col gap-1 z-30 w-60 max-w-[calc(100vw-20px)]"
+                className="absolute bottom-full mb-2 left-2.5 sm:left-4 bg-white border border-[#ECEFF4] rounded-2xl p-1.5 shadow-xl flex flex-col gap-0.5 z-30 w-60 max-w-[calc(100vw-20px)]"
               >
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#19191A] hover:bg-[#F2F3F5] transition-colors cursor-pointer"
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#18191C] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
                 >
                   <ImageIcon className="w-4 h-4 text-[#0077FF]" />
                   <span>Фото или видео</span>
@@ -2128,7 +2178,7 @@ export const ChatWindow: React.FC = () => {
                 <button
                   type="button"
                   onClick={startVoiceRecording}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#19191A] hover:bg-[#F2F3F5] transition-colors cursor-pointer"
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#18191C] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
                 >
                   <Mic className="w-4 h-4 text-[#4BB34B]" />
                   <span>Голосовое сообщение</span>
@@ -2136,7 +2186,7 @@ export const ChatWindow: React.FC = () => {
                 <button
                   type="button"
                   onClick={startVideoCircleRecording}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#19191A] hover:bg-[#F2F3F5] transition-colors cursor-pointer"
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#18191C] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
                 >
                   <Camera className="w-4 h-4 text-[#0077FF]" />
                   <span>Видеокружочек</span>
@@ -2144,10 +2194,21 @@ export const ChatWindow: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => docInputRef.current?.click()}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#19191A] hover:bg-[#F2F3F5] transition-colors cursor-pointer"
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#18191C] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
                 >
                   <FileText className="w-4 h-4 text-[#8B5CF6]" />
                   <span>Документ или файл</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAttachmentsMenu(false);
+                    setShowStickerStudio(true);
+                  }}
+                  className="flex items-center gap-3 px-3 py-2.5 rounded-xl text-xs font-medium text-[#18191C] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+                >
+                  <Sparkles className="w-4 h-4 text-[#0077FF]" />
+                  <span>Создать свой стикер</span>
                 </button>
               </div>
             )}
@@ -2160,6 +2221,13 @@ export const ChatWindow: React.FC = () => {
                     textInputRef.current?.focus();
                   }}
                   onClose={() => setShowEmojiPicker(false)}
+                  customStickers={customStickers}
+                  onSelectSticker={handleSendSticker}
+                  onOpenStickerStudio={() => {
+                    setShowEmojiPicker(false);
+                    setShowStickerStudio(true);
+                  }}
+                  onDeleteCustomSticker={deleteCustomSticker}
                 />
               </div>
             )}
@@ -2179,7 +2247,7 @@ export const ChatWindow: React.FC = () => {
               className="hidden"
             />
 
-            <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1.5 sm:gap-2">
+            <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1 sm:gap-1.5">
               <button
                 type="button"
                 onClick={e => {
@@ -2188,13 +2256,13 @@ export const ChatWindow: React.FC = () => {
                   setShowAttachmentsMenu(prev => !prev);
                 }}
                 disabled={uploadingMedia}
-                className="w-10 h-10 rounded-full text-[#818C99] hover:text-[#0077FF] hover:bg-[#F2F3F5] transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                className="w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 flex items-center justify-center"
                 title="Прикрепить фото, видео, голосовое или кружочек"
               >
                 {uploadingMedia ? (
                   <Loader2 className="w-5 h-5 animate-spin text-[#0077FF]" />
                 ) : (
-                  <Paperclip className="w-5 h-5" />
+                  <Paperclip className="w-4.5 h-4.5" />
                 )}
               </button>
 
@@ -2212,12 +2280,12 @@ export const ChatWindow: React.FC = () => {
                   onPaste={handleComposerPaste}
                   placeholder={
                     editingMessage
-                      ? 'Изменить текст сообщения...'
+                      ? 'Изменить текст сообщения…'
                       : replyingToMessage
-                      ? `Ответить ${replyingToMessage.senderName}...`
-                      : 'Написать сообщение...'
+                      ? `Ответить ${replyingToMessage.senderName}…`
+                      : 'Написать сообщение…'
                   }
-                  className="w-full min-w-0 h-10 bg-[#F2F3F5] focus:bg-white border border-[#E1E3E6] rounded-full py-2 pl-4 pr-10 text-[#19191A] placeholder-[#818C99] text-[16px] sm:text-sm focus:outline-none focus:border-[#0077FF] transition-colors"
+                  className="w-full min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 pl-4 pr-10 text-[#18191C] placeholder-[#828C9D] text-[15px] sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
                 />
                 <button
                   type="button"
@@ -2226,12 +2294,12 @@ export const ChatWindow: React.FC = () => {
                     setShowAttachmentsMenu(false);
                     setShowEmojiPicker(prev => !prev);
                   }}
-                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     showEmojiPicker
-                      ? 'text-[#0077FF] bg-[#E5EBF1]'
-                      : 'text-[#818C99] hover:text-[#0077FF]'
+                      ? 'text-[#0077FF] bg-[#EBF3FF]'
+                      : 'text-[#717B8C] hover:text-[#0077FF]'
                   }`}
-                  title="Эмодзи"
+                  title="Эмодзи и стикеры"
                 >
                   <Smile className="w-4 h-4" />
                 </button>
@@ -2240,28 +2308,28 @@ export const ChatWindow: React.FC = () => {
               <button
                 type="button"
                 onClick={startVoiceRecording}
-                className="hidden sm:flex w-10 h-10 rounded-full text-[#818C99] hover:text-[#0077FF] hover:bg-[#F2F3F5] transition-colors cursor-pointer shrink-0 items-center justify-center"
+                className="hidden sm:flex w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 items-center justify-center"
                 title="Записать голосовое сообщение"
               >
-                <Mic className="w-5 h-5" />
+                <Mic className="w-4.5 h-4.5" />
               </button>
 
               <button
                 type="button"
                 onClick={startVideoCircleRecording}
-                className="hidden sm:flex w-10 h-10 rounded-full text-[#818C99] hover:text-[#0077FF] hover:bg-[#F2F3F5] transition-colors cursor-pointer shrink-0 items-center justify-center"
+                className="hidden sm:flex w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 items-center justify-center"
                 title="Записать видеокружочек"
               >
-                <Camera className="w-5 h-5" />
+                <Camera className="w-4.5 h-4.5" />
               </button>
 
               <button
                 type="submit"
                 disabled={!inputText.trim()}
-                className="w-10 h-10 rounded-full bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-40 text-white shadow-xs transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                className="w-9.5 h-9.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-35 text-white transition-all active:scale-95 cursor-pointer shrink-0 flex items-center justify-center"
                 title={editingMessage ? 'Сохранить' : 'Отправить'}
               >
-                {editingMessage ? <Check className="w-5 h-5" /> : <Send className="w-5 h-5" />}
+                {editingMessage ? <Check className="w-4.5 h-4.5" /> : <Send className="w-4.5 h-4.5" />}
               </button>
             </form>
           </>
@@ -2635,6 +2703,13 @@ export const ChatWindow: React.FC = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {showStickerStudio && (
+        <StickerStudioModal
+          onClose={() => setShowStickerStudio(false)}
+          onStickerCreatedAndSend={handleSendSticker}
+        />
       )}
     </div>
   );

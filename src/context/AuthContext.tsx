@@ -14,6 +14,10 @@ import {
   RecaptchaVerifier,
   ConfirmationResult,
   signOut,
+  deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
 } from 'firebase/auth';
 import {
   doc,
@@ -239,6 +243,7 @@ interface AuthContextType {
   terminateSession: (sessionId: string) => Promise<void>;
   terminateAllOtherSessions: () => Promise<void>;
   logout: () => Promise<void>;
+  deleteAccount: (params?: { password?: string; pin?: string }) => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -3295,6 +3300,202 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const deleteAccount = async (params?: { password?: string; pin?: string }) => {
+    if (!firebaseUser) {
+      throw new Error('Вы не авторизованы.');
+    }
+    const uid = firebaseUser.uid;
+
+    // 1. If 2FA PIN is enabled on this account, verify PIN first
+    if (privateData?.pinHash && privateData?.pinSalt) {
+      const enteredPin = (params?.pin || '').trim();
+      if (!enteredPin) {
+        throw new Error('Введите ваш 2FA PIN-код для подтверждения удаления аккаунта.');
+      }
+      const pinValid = await verifyPinHash(enteredPin, privateData.pinSalt, privateData.pinHash);
+      if (!pinValid) {
+        throw new Error('Неверный 2FA PIN-код безопасности.');
+      }
+    }
+
+    // 2. If locally stored password hash exists and user entered password, verify it
+    if (privateData?.passwordHash && privateData?.passwordSalt && params?.password) {
+      const pwdValid = await verifyPasswordHash(
+        params.password,
+        privateData.passwordSalt,
+        privateData.passwordHash
+      );
+      if (!pwdValid && !isCloudAuthUser(uid)) {
+        throw new Error('Неверный пароль от аккаунта.');
+      }
+    }
+
+    const cleanupFirestoreAccountData = async () => {
+      if (!isCloudAuthUser(uid)) return;
+
+      // Delete user subcollections under users/{uid}
+      const userSubcollections = [
+        'activeSessions',
+        'subscriptions',
+        'memberships',
+        'wallpaper_configs',
+        'custom_wallpapers',
+        'custom_stickers',
+        'profile_folders',
+        'video_notifications',
+      ];
+      for (const subName of userSubcollections) {
+        try {
+          const snap = await getDocs(collection(db, 'users', uid, subName));
+          await Promise.all(snap.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+        } catch {
+          // ignore if subcollection is empty or unverified
+        }
+      }
+
+      // Delete blocks under users_private/{uid}/blocks
+      try {
+        const blocksSnap = await getDocs(collection(db, 'users_private', uid, 'blocks'));
+        await Promise.all(blocksSnap.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+      } catch {
+        // ignore
+      }
+
+      // Delete outgoing & incoming friend requests
+      try {
+        const [outSnap, inSnap] = await Promise.all([
+          getDocs(query(collection(db, 'friend_requests'), where('fromUid', '==', uid))),
+          getDocs(query(collection(db, 'friend_requests'), where('toUid', '==', uid))),
+        ]);
+        await Promise.all(
+          [...outSnap.docs, ...inSnap.docs].map(d => deleteDoc(d.ref).catch(() => {}))
+        );
+      } catch {
+        // ignore
+      }
+
+      // Delete user's own posts
+      try {
+        const postsSnap = await getDocs(
+          query(collection(db, 'posts'), where('authorId', '==', uid))
+        );
+        await Promise.all(postsSnap.docs.map(d => deleteDoc(d.ref).catch(() => {})));
+      } catch {
+        // ignore
+      }
+
+      // Delete users_private/{uid} and users/{uid}
+      try {
+        await deleteDoc(doc(db, 'users_private', uid));
+      } catch {
+        // ignore if doc doesn't exist
+      }
+      try {
+        await deleteDoc(doc(db, 'users', uid));
+      } catch {
+        // ignore if doc doesn't exist
+      }
+    };
+
+    // 3. If Cloud Firebase Auth session is active, reauthenticate if needed, clean Firestore, and delete Auth user
+    if (isCloudAuthUser(uid) && auth.currentUser) {
+      const currentUser = auth.currentUser;
+      const isPasswordProvider = currentUser.providerData.some(p => p.providerId === 'password');
+      const isGoogleProvider = currentUser.providerData.some(p => p.providerId === 'google.com');
+
+      if (isPasswordProvider && params?.password && currentUser.email) {
+        try {
+          const cred = EmailAuthProvider.credential(currentUser.email, params.password);
+          await reauthenticateWithCredential(currentUser, cred);
+        } catch (reauthErr: any) {
+          const code = String(reauthErr?.code || '');
+          if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+            throw new Error('Неверный текущий пароль от аккаунта.');
+          }
+        }
+      }
+
+      await cleanupFirestoreAccountData();
+
+      try {
+        await deleteUser(currentUser);
+      } catch (err: any) {
+        const code = String(err?.code || '');
+        if (code === 'auth/requires-recent-login') {
+          if (isGoogleProvider) {
+            await reauthenticateWithPopup(currentUser, googleProvider);
+            await cleanupFirestoreAccountData();
+            await deleteUser(currentUser);
+          } else if (isPasswordProvider && currentUser.email) {
+            if (!params?.password) {
+              throw new Error(
+                'Для безопасности введите ваш пароль от аккаунта, чтобы подтвердить удаление.'
+              );
+            }
+            const cred = EmailAuthProvider.credential(currentUser.email, params.password);
+            await reauthenticateWithCredential(currentUser, cred);
+            await cleanupFirestoreAccountData();
+            await deleteUser(currentUser);
+          } else {
+            throw new Error(
+              'Сессия устарела. Пожалуйста, перезайдите в аккаунт и повторите удаление.'
+            );
+          }
+        } else {
+          throw new Error(err?.message || 'Не удалось удалить учётную запись Firebase.');
+        }
+      }
+    }
+
+    // 4. Remove from local accounts registry and clear all local/offline storage keys for this UID
+    const localMap = readLocalAccountsMap();
+    let mapChanged = false;
+    for (const [key, record] of Object.entries(localMap)) {
+      if (record.uid === uid || key === (privateData?.email || '').toLowerCase()) {
+        delete localMap[key];
+        mapChanged = true;
+      }
+    }
+    if (mapChanged) {
+      writeLocalAccountsMap(localMap);
+    }
+
+    const keysToRemove = [
+      EMAIL_SESSION_STORAGE_KEY,
+      `mender_offline_profile_${uid}`,
+      `mender_offline_private_${uid}`,
+      `mender_offline_friend_requests_${uid}`,
+      `mender_chat_prefs_${uid}`,
+      getPinVerifiedStorageKey(uid),
+      getPinAttemptsStorageKey(uid),
+      getPinLockoutStorageKey(uid),
+    ];
+    keysToRemove.forEach(k => {
+      try {
+        localStorage.removeItem(k);
+        sessionStorage.removeItem(k);
+      } catch {
+        // ignore
+      }
+    });
+    sessionStorage.removeItem('mender_pin_verified');
+
+    // 5. Reset React state and sign out cleanly
+    setFirebaseUser(null);
+    setProfile(null);
+    setPrivateData(null);
+    setBlocks([]);
+    setSubscriptions([]);
+    setFriendRequests([]);
+    setUserSessions([]);
+    setIsPinVerified(false);
+    try {
+      await signOut(auth);
+    } catch {
+      // ignore
+    }
+  };
+
   const isEmailVerificationPending = Boolean(
     auth.currentUser &&
       firebaseUser?.uid === auth.currentUser.uid &&
@@ -3371,6 +3572,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         terminateSession,
         terminateAllOtherSessions,
         logout,
+        deleteAccount,
       }}
     >
       {children}
