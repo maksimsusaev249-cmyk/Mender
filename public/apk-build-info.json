@@ -5,10 +5,10 @@
   "architecture": "Capacitor 8 + Android Gradle (minSdk 24 / targetSdk 34)",
   "realApkCompiled": false,
   "gradleProjectReady": true,
-  "sizeBytes": 5812290,
-  "sizeKB": 5676,
-  "sizeMB": 5.54,
+  "sizeBytes": 5886479,
+  "sizeKB": 5749,
+  "sizeMB": 5.61,
   "maxLimitMB": 20,
   "filesBundled": 21,
-  "builtAt": "2026-11-30T18:39:58.331Z"
+  "builtAt": "2026-12-02T14:53:52.057Z"
 }
