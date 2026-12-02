@@ -64,6 +64,7 @@ import {
   sanitizeForSnapshot,
 } from '../utils/offlineSync';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
+import { getActiveApiOrigin, resolveApiUrl } from '../utils/api';
 import {
   getSecurityPreview,
   appendLocalSecurityMessage,
@@ -71,6 +72,27 @@ import {
   sendSecurityEventNotification,
   generateSecurity6Code,
 } from '../utils/securityNotifications';
+
+function readUidScopedStorageJson<T>(baseKey: string, uid: string | undefined, fallback: T): T {
+  try {
+    if (uid) {
+      const scoped = localStorage.getItem(`${baseKey}_${uid}`);
+      if (scoped !== null) return JSON.parse(scoped) as T;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeUidScopedStorageJson(baseKey: string, uid: string | undefined, value: unknown): void {
+  if (!uid) return;
+  try {
+    localStorage.setItem(`${baseKey}_${uid}`, JSON.stringify(value));
+  } catch {
+    // ignore storage errors
+  }
+}
 
 const FALLBACK_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
@@ -86,7 +108,7 @@ async function getDynamicRtcConfig(): Promise<RTCConfiguration> {
     const idToken = await auth.currentUser?.getIdToken?.();
     if (!idToken) return FALLBACK_RTC_CONFIG;
 
-    const res = await fetch('/api/turn-credentials', {
+    const res = await fetch(resolveApiUrl('/api/turn-credentials'), {
       method: 'GET',
       headers: { Authorization: `Bearer ${idToken}` },
       signal: AbortSignal.timeout(3000),
@@ -384,45 +406,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     >
   >({});
-  const [messageLikesByMe, setMessageLikesByMe] = useState<Record<string, boolean>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('mender_message_likes_me') || '{}');
-    } catch {
-      return {};
-    }
-  });
-  const [messageReactions, setMessageReactions] = useState<Record<string, string>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('mender_message_reactions') || '{}');
-    } catch {
-      return {};
-    }
-  });
-  const [deletedForMeMessageIds, setDeletedForMeMessageIds] = useState<Record<string, boolean>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('mender_deleted_msgs_for_me') || '{}');
-    } catch {
-      return {};
-    }
-  });
+  const [messageLikesByMe, setMessageLikesByMe] = useState<Record<string, boolean>>({});
+  const [messageReactions, setMessageReactions] = useState<Record<string, string>>({});
+  const [deletedForMeMessageIds, setDeletedForMeMessageIds] = useState<Record<string, boolean>>({});
 
   const [posts, setPosts] = useState<Post[]>([]);
   const [postLikesByMe, setPostLikesByMe] = useState<Record<string, boolean>>({});
   const [postComments, setPostComments] = useState<Record<string, PostComment[]>>({});
-  const [commentLikesByMe, setCommentLikesByMe] = useState<Record<string, boolean>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('mender_comment_likes_me') || '{}');
-    } catch {
-      return {};
-    }
-  });
-  const [commentLikesCount, setCommentLikesCount] = useState<Record<string, number>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem('mender_comment_likes_count') || '{}');
-    } catch {
-      return {};
-    }
-  });
+  const [commentLikesByMe, setCommentLikesByMe] = useState<Record<string, boolean>>({});
+  const [commentLikesCount, setCommentLikesCount] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    setMessageLikesByMe(readUidScopedStorageJson('mender_message_likes_me', uid, {}));
+    setMessageReactions(readUidScopedStorageJson('mender_message_reactions', uid, {}));
+    setDeletedForMeMessageIds(readUidScopedStorageJson('mender_deleted_msgs_for_me', uid, {}));
+    setCommentLikesByMe(readUidScopedStorageJson('mender_comment_likes_me', uid, {}));
+    setCommentLikesCount(readUidScopedStorageJson('mender_comment_likes_count', uid, {}));
+  }, [firebaseUser?.uid]);
 
   const [activeTab, setActiveTab] = useState<'chats' | 'feed' | 'people' | 'video' | 'music' | 'calls' | 'channels' | 'settings' | 'menu'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
@@ -453,10 +454,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const [isCheckingNetwork, setIsCheckingNetwork] = useState<boolean>(false);
   const [serverReachable, setServerReachable] = useState<boolean>(false);
-  const [remoteOrigin, setRemoteOrigin] = useState<string>(REMOTE_MENDER_ORIGIN);
+  const [remoteOrigin, setRemoteOrigin] = useState<string>(() => getActiveApiOrigin());
   const [pendingOutbox, setPendingOutbox] = useState<OfflineOutboxMessage[]>([]);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
+  const [visibilityTick, setVisibilityTick] = useState<number>(0);
   const [secChatPreview, setSecChatPreview] = useState<{
     text: string;
     updatedAtSec: number;
@@ -476,6 +478,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const groupCallUnsubsRef = useRef<(() => void)[]>([]);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const isFlushingOutboxRef = useRef<boolean>(false);
+  const syncOutboxTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const notifiedMsgKeysRef = useRef<Set<string>>(new Set());
   const isCheckingNetworkRef = useRef<boolean>(false);
   const wasOfflineRef = useRef<boolean>(
@@ -493,13 +496,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const bridge = getMenderDesktop();
       if (bridge?.checkNetworkConnection) {
         const res = await bridge.checkNetworkConnection();
-        const originUrl = res.remoteOrigin || REMOTE_MENDER_ORIGIN;
+        const originUrl = res.remoteOrigin || getActiveApiOrigin() || REMOTE_MENDER_ORIGIN;
         setRemoteOrigin(originUrl);
         setServerReachable(Boolean(res.serverReachable));
         const onlineNow = Boolean(res.online || res.serverReachable);
         setIsOnline(onlineNow);
         if (onlineNow && wasOfflineRef.current) {
-          void enableNetwork(db).catch(() => {});
+          void enableNetwork(db)
+            .then(() => syncOutboxTriggerRef.current?.())
+            .catch(() => {});
         }
         wasOfflineRef.current = !onlineNow;
         return onlineNow;
@@ -516,7 +521,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const ct = (r.headers.get('content-type') || '').toLowerCase();
           if (ct.includes('application/json')) {
             const j = (await r.json().catch(() => null)) as Record<string, any> | null;
-            if (j && j.offline === true) return false;
+            if (j && (j.offline === true || j.ok === false)) return false;
           }
           return true;
         } catch {
@@ -526,24 +531,31 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const desktopLocalOk = await tryHealthFetch('/api/desktop-network');
       if (desktopLocalOk) {
+        setRemoteOrigin(getActiveApiOrigin());
         setServerReachable(true);
         setIsOnline(true);
         if (wasOfflineRef.current) {
-          void enableNetwork(db).catch(() => {});
+          void enableNetwork(db)
+            .then(() => syncOutboxTriggerRef.current?.())
+            .catch(() => {});
         }
         wasOfflineRef.current = false;
         return true;
       }
 
-      const localApiOk = await tryHealthFetch('/api/health');
+      const activeOrigin = getActiveApiOrigin();
+      setRemoteOrigin(activeOrigin);
+      const localApiOk = await tryHealthFetch(resolveApiUrl('/api/health'));
       const remoteOk =
-        localApiOk || (await tryHealthFetch(`${REMOTE_MENDER_ORIGIN}/api/health`));
+        localApiOk || (await tryHealthFetch(`${activeOrigin}/api/health`));
       setServerReachable(remoteOk);
       const navOnline = typeof navigator !== 'undefined' ? navigator.onLine : true;
       const onlineNow = Boolean(remoteOk || navOnline);
       setIsOnline(onlineNow);
       if (onlineNow && wasOfflineRef.current) {
-        void enableNetwork(db).catch(() => {});
+        void enableNetwork(db)
+          .then(() => syncOutboxTriggerRef.current?.())
+          .catch(() => {});
       }
       wasOfflineRef.current = !onlineNow;
       return onlineNow;
@@ -558,7 +570,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const onOnline = () => {
       setIsOnline(true);
-      void checkNetworkNow();
+      void checkNetworkNow().then(online => {
+        if (online) void syncOutboxTriggerRef.current?.();
+      });
     };
     const onOffline = () => {
       wasOfflineRef.current = true;
@@ -567,17 +581,41 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void checkNetworkNow();
     };
     const onFocus = () => {
+      setVisibilityTick(t => t + 1);
+      void checkNetworkNow();
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setVisibilityTick(t => t + 1);
+      }
+    };
+    const onOriginChanged = (e: Event) => {
+      const next = (e as CustomEvent<string>).detail;
+      if (next) setRemoteOrigin(next);
       void checkNetworkNow();
     };
 
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
     window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('mender:api-origin-changed', onOriginChanged);
+
+    const desktop = getMenderDesktop();
+    const unsubNotificationClick = desktop?.onNotificationClick?.(payload => {
+      if (payload?.chatId) {
+        setActiveTab('chats');
+        setActiveChatId(payload.chatId);
+      }
+    });
 
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
       window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('mender:api-origin-changed', onOriginChanged);
+      if (typeof unsubNotificationClick === 'function') unsubNotificationClick();
       if (viewedUserFoldersUnsubRef.current) {
         viewedUserFoldersUnsubRef.current();
         viewedUserFoldersUnsubRef.current = null;
@@ -724,7 +762,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [firebaseUser?.uid]);
 
   useEffect(() => {
+    const clearAllCommentSubscriptions = () => {
+      Object.values(commentUnsubsRef.current).forEach(unsub => {
+        try {
+          unsub();
+        } catch {
+          // ignore
+        }
+      });
+      commentUnsubsRef.current = {};
+    };
+
     if (!isAuthReady || !firebaseUser || !profile) {
+      clearAllCommentSubscriptions();
       setUsersDirectory([]);
       setMemberships({});
       setOwnedChatsMap({});
@@ -735,6 +785,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setCustomWallpapers([]);
       setCustomStickers([]);
       setPosts([]);
+      setPostComments({});
       setCallHistory([]);
       return;
     }
@@ -742,6 +793,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = firebaseUser.uid;
 
     if (!hasCloudAuth) {
+      clearAllCommentSubscriptions();
       loadOfflineSnapshot<CustomSticker[]>(`custom_stickers_${uid}`).then(savedStickers => {
         if (savedStickers && savedStickers.length > 0) {
           setCustomStickers(savedStickers);
@@ -1075,6 +1127,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     return () => {
+      clearAllCommentSubscriptions();
       unsubUsers();
       unsubMem();
       unsubWpConfig();
@@ -1775,10 +1828,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [activeChat?.chatId, activeChat?.visibility, firebaseUser, profile, hasCloudAuth]);
 
-  // Automatically mark unread incoming messages as 'read' when the user views an active chat online
+  // Automatically mark unread incoming messages as 'read' when the user actively views a chat
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid || !hasCloudAuth || !isOnline || !activeChat?.chatId) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
     const chatId = activeChat.chatId;
     if (chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) return;
 
@@ -1803,7 +1857,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     batch.commit().catch(() => {
       // Ignore transient offline or permission errors when updating read status
     });
-  }, [activeChat?.chatId, firebaseUser?.uid, hasCloudAuth, isOnline, rawMessages]);
+  }, [activeChat?.chatId, firebaseUser?.uid, hasCloudAuth, isOnline, rawMessages, visibilityTick]);
 
   const watchTypingIdsKey = React.useMemo(() => {
     if (!firebaseUser || !profile || !hasCloudAuth) return '';
@@ -2803,7 +2857,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ? 'documents'
                 : 'messages';
             const fname = item.mediaFilename || `${item.type}_${item.createdAtMs}.webm`;
-            uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname);
+            uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname, 760000);
           } else if (
             item.localPreviewUrl &&
             (item.localPreviewUrl.startsWith('data:') || item.localPreviewUrl.startsWith('http'))
@@ -2885,6 +2939,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [firebaseUser, profile, hasCloudAuth, isOnline]);
 
+  useEffect(() => {
+    syncOutboxTriggerRef.current = syncOfflineOutboxNow;
+  }, [syncOfflineOutboxNow]);
+
   const retryOutboxMessage = useCallback(
     async (messageId: string) => {
       const target = pendingOutbox.find(item => item.messageId === messageId);
@@ -2938,6 +2996,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         void desktop.showNativeNotification({
           title: c.name,
           body: c.lastMessageText || 'Новое сообщение',
+          chatId: c.chatId,
         });
       }
     }
@@ -3179,14 +3238,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    // Always persist to IndexedDB outbox BEFORE starting network upload/commit so crash/close never drops a message
+    await saveToOfflineQueue();
+
     const onlineNow = typeof navigator === 'undefined' ? true : navigator.onLine;
     if (!onlineNow) {
-      await saveToOfflineQueue();
       return;
     }
-
-    // Optimistically display the message bubble in the chat window at 0ms while upload & batch commit run
-    setPendingOutbox(prev => [...prev.filter(x => x.messageId !== messageId), outboxItem]);
 
     const isAlreadyMember =
       activeChatMembers.some(m => m.userId === myUid) || Boolean(memberships[chatId]);
@@ -3214,7 +3272,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           myUid,
           folder,
           attachedName,
-          320000,
+          760000,
           precomputedImageDataUrl || undefined
         );
       }
@@ -3267,6 +3325,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         batch.commit(),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
       ]);
+      await removeOutboxMessage(messageId);
       setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
       setLastSyncedAt(Date.now());
     } catch (err: any) {
@@ -3282,6 +3341,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         await saveToOfflineQueue();
         return;
       }
+      await removeOutboxMessage(messageId);
       setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
       handleFirestoreError(err, OperationType.CREATE, `chats/${chatId}/messages/${messageId}`);
     }
@@ -3295,6 +3355,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanContent = newContent.trim().slice(0, 4000);
     if (!cleanContent) return;
 
+    const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
     const updatedList = rawMessages.map(m =>
       m.messageId === messageId ? { ...m, content: cleanContent } : m
     );
@@ -3308,10 +3369,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', messageId), {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'chats', activeChat.chatId, 'messages', messageId), {
         content: cleanContent,
         updatedAt: serverTimestamp(),
       });
+      if (isLatest) {
+        batch.update(doc(db, 'chats', activeChat.chatId), {
+          lastMessageText: cleanContent.slice(0, 500),
+          lastMessageType: msg.type,
+          lastMessageSenderId: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `chats/${activeChat.chatId}/messages/${messageId}`);
     }
@@ -3322,11 +3393,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const myUid = firebaseUser.uid;
     const nextMap = { ...deletedForMeMessageIds, [msg.messageId]: true };
     setDeletedForMeMessageIds(nextMap);
-    try {
-      localStorage.setItem('mender_deleted_msgs_for_me', JSON.stringify(nextMap));
-    } catch {
-      // ignore storage errors
-    }
+    writeUidScopedStorageJson('mender_deleted_msgs_for_me', myUid, nextMap);
     if (activeChat && hasCloudAuth) {
       try {
         const nextList = Array.from(new Set([...(msg.deletedForUserIds || []), myUid]));
@@ -3344,7 +3411,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!activeChat || !firebaseUser) return;
     const msg = messages.find(m => m.messageId === messageId);
     if (!msg) return;
+    const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
     const filteredList = rawMessages.filter(m => m.messageId !== messageId);
+    const prevMsg = filteredList[filteredList.length - 1];
     setRawMessages(filteredList);
     if (!hasCloudAuth) {
       void saveOfflineSnapshot(
@@ -3354,7 +3423,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
     try {
-      await deleteDoc(doc(db, 'chats', activeChat.chatId, 'messages', messageId));
+      const batch = writeBatch(db);
+      batch.delete(doc(db, 'chats', activeChat.chatId, 'messages', messageId));
+      if (isLatest) {
+        batch.update(doc(db, 'chats', activeChat.chatId), {
+          lastMessageText: prevMsg ? (prevMsg.content || 'Медиасообщение').slice(0, 500) : 'История очищена',
+          lastMessageType: prevMsg ? prevMsg.type : 'text',
+          lastMessageSenderId: firebaseUser.uid,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `chats/${activeChat.chatId}/messages/${messageId}`);
     }
@@ -3384,12 +3463,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       )
     );
 
-    try {
-      localStorage.setItem('mender_message_likes_me', JSON.stringify(updatedLikesMap));
-      localStorage.setItem('mender_message_reactions', JSON.stringify(updatedReactionsMap));
-    } catch {
-      // ignore storage errors
-    }
+    writeUidScopedStorageJson('mender_message_likes_me', firebaseUser?.uid, updatedLikesMap);
+    writeUidScopedStorageJson('mender_message_reactions', firebaseUser?.uid, updatedReactionsMap);
 
     if (!hasCloudAuth || !firebaseUser) return;
 
@@ -3877,7 +3952,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setPostComments(prev => ({ ...prev, [postId]: list }));
         },
         err => {
-          if (isRecoverableFirestoreWatchError(err)) return;
+          if (!auth.currentUser || isRecoverableFirestoreWatchError(err)) {
+            if (commentUnsubsRef.current[postId]) {
+              try {
+                commentUnsubsRef.current[postId]();
+              } catch {
+                // ignore
+              }
+              delete commentUnsubsRef.current[postId];
+            }
+            return;
+          }
           handleFirestoreError(err, OperationType.LIST, `posts/${postId}/comments`);
         }
       );
@@ -4001,12 +4086,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
     setCommentLikesByMe(nextLiked);
     setCommentLikesCount(nextCount);
-    try {
-      localStorage.setItem('mender_comment_likes_me', JSON.stringify(nextLiked));
-      localStorage.setItem('mender_comment_likes_count', JSON.stringify(nextCount));
-    } catch {
-      // ignore storage errors
-    }
+    writeUidScopedStorageJson('mender_comment_likes_me', firebaseUser?.uid, nextLiked);
+    writeUidScopedStorageJson('mender_comment_likes_count', firebaseUser?.uid, nextCount);
   };
 
   // WebRTC Calls

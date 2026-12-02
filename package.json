@@ -13,6 +13,7 @@
     "clean": "rm -rf dist server.js release",
     "lint": "tsc --noEmit",
     "test:security": "tsx scripts/verify-security.ts",
+    "test:sync": "tsx scripts/verify-sync.ts",
     "build:apk": "vite build && node scripts/build-apk-lite.mjs",
     "desktop:assets": "node scripts/generate-desktop-assets.mjs",
     "desktop:dev": "node scripts/generate-desktop-assets.mjs && electron .",

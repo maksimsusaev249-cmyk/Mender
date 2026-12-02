@@ -10,6 +10,8 @@ contextBridge.exposeInMainWorld('menderDesktop', {
     node: process.versions.node,
   },
   getAppInfo: () => ipcRenderer.invoke('mender:get-app-info'),
+  getRemoteOrigin: () => ipcRenderer.invoke('mender:get-remote-origin'),
+  setRemoteOrigin: origin => ipcRenderer.invoke('mender:set-remote-origin', origin),
   checkNetworkConnection: () => ipcRenderer.invoke('mender:check-network'),
   minimizeWindow: () => ipcRenderer.invoke('mender:window-minimize'),
   minimizeToTray: () => ipcRenderer.invoke('mender:window-hide-to-tray'),
@@ -23,6 +25,11 @@ contextBridge.exposeInMainWorld('menderDesktop', {
     return () => ipcRenderer.removeListener('mender:window-maximized', listener);
   },
   showNativeNotification: payload => ipcRenderer.invoke('mender:show-notification', payload),
+  onNotificationClick: callback => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('mender:notification-click', listener);
+    return () => ipcRenderer.removeListener('mender:notification-click', listener);
+  },
   saveMediaToDisk: payload => ipcRenderer.invoke('mender:save-media-to-disk', payload),
   openExternalUrl: url => ipcRenderer.invoke('mender:open-external', url),
   readStorageBackupSync: () => {

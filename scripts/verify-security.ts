@@ -232,7 +232,7 @@ async function testCustomAuthAndRecoveryApi() {
   assert.equal(healthBody.customAuthConfigured, true);
   assert.equal(healthBody.turnConfigured, true);
 
-  // B. Register new account with password + 2FA PIN
+  // B. Register new account with password + 2FA PIN + phone
   const regRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/register', {
       method: 'POST',
@@ -241,6 +241,7 @@ async function testCustomAuthAndRecoveryApi() {
         email: 'almaty@example.kz',
         displayName: 'Асет Алматы',
         username: 'aset_kz',
+        phone: '+77015551234',
         password: 'Password123',
         pin2FA: '4829',
       }),
@@ -255,7 +256,7 @@ async function testCustomAuthAndRecoveryApi() {
   assert.equal(regJwt.payload.uid, regJson.uid);
   assert.equal(regJwt.payload.claims.email_verified, true);
 
-  // Duplicate register rejected
+  // Duplicate username rejected (409)
   const dupRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/register', {
       method: 'POST',
@@ -271,6 +272,41 @@ async function testCustomAuthAndRecoveryApi() {
     deps
   );
   assert.equal(dupRes.status, 409);
+
+  // Duplicate email rejected (409)
+  const dupEmailRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'almaty@example.kz',
+        displayName: 'Clone Email',
+        username: 'aset_clone_2',
+        password: 'Password123',
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(dupEmailRes.status, 409);
+
+  // Duplicate verified phone number rejected (409)
+  const dupPhoneRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/register', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'phoneclone@example.kz',
+        displayName: 'Clone Phone',
+        username: 'aset_phone_clone',
+        phone: '+77015551234',
+        password: 'Password123',
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(dupPhoneRes.status, 409);
 
   // C. Wrong password rejected, valid @username login returns signed custom token + requires2FaPin
   const badLogin = await handleApiRequest(
@@ -297,6 +333,42 @@ async function testCustomAuthAndRecoveryApi() {
   const loginJson = (await okLogin.json()) as any;
   assert.equal(loginJson.requires2FaPin, true);
   await verifyJwtSignature(loginJson.customToken, publicKey);
+
+  // Login brute-force protection: 5 wrong password attempts locks login with HTTP 429
+  for (let i = 1; i <= 4; i++) {
+    const failRes = await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: '@aset_kz', password: `WrongPwd_${i}` }),
+      }),
+      env,
+      deps
+    );
+    assert.equal(failRes.status, 401);
+  }
+  const fifthFailRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: '@aset_kz', password: 'WrongPwd_5' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(fifthFailRes.status, 429);
+
+  // Even with right password during 30s lockout, login is blocked with 429 until unlocked/recovered
+  const lockedLoginAttempt = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: '@aset_kz', password: 'Password123' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(lockedLoginAttempt.status, 429);
 
   // D. Quick Email MUST NOT bypass password/PIN-protected accounts
   const quickBypass = await handleApiRequest(
@@ -344,7 +416,40 @@ async function testCustomAuthAndRecoveryApi() {
   );
   assert.equal(qWrongPin.status, 401);
 
-  // E. Password recovery challenge + reset
+  // E. Password recovery challenge + brute-force protection + single-use consumption
+  const bruteChallRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'aset_kz' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(bruteChallRes.status, 200);
+  const bruteChall = (await bruteChallRes.json()) as any;
+  for (let attempt = 1; attempt <= 5; attempt++) {
+    const badOtpRes = await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/recovery/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          identifier: 'aset_kz',
+          newPassword: 'NewStrongPassword99',
+          confirmPassword: 'NewStrongPassword99',
+          otpCode: '000000',
+          challengeToken: bruteChall.challengeToken,
+          pin2FA: '4829',
+          ownerConfirmInput: 'aset_kz',
+        }),
+      }),
+      env,
+      deps
+    );
+    assert.equal(badOtpRes.status, attempt < 5 ? 401 : 429);
+  }
+
+  // Request fresh recovery challenge
   const challRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
       method: 'POST',
@@ -378,7 +483,7 @@ async function testCustomAuthAndRecoveryApi() {
   );
   assert.equal(forgedReset.status, 400);
 
-  // Valid reset succeeds and login with new password works
+  // Valid reset succeeds, clears login lockout, and login with new password works
   const okReset = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/reset', {
       method: 'POST',
@@ -400,6 +505,26 @@ async function testCustomAuthAndRecoveryApi() {
   const resetJson = (await okReset.json()) as any;
   await verifyJwtSignature(resetJson.customToken, publicKey);
 
+  // Replaying the consumed recovery OTP / challengeToken MUST be rejected with 410
+  const replayReset = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        identifier: 'aset_kz',
+        newPassword: 'AnotherPassword88',
+        confirmPassword: 'AnotherPassword88',
+        otpCode: chall.otpCode,
+        challengeToken: chall.challengeToken,
+        pin2FA: '4829',
+        ownerConfirmInput: 'aset_kz',
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(replayReset.status, 410);
+
   const loginNewPwd = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/login', {
       method: 'POST',
@@ -411,7 +536,7 @@ async function testCustomAuthAndRecoveryApi() {
   );
   assert.equal(loginNewPwd.status, 200);
 
-  console.log('✅ [3/5] Firebase Custom Auth API (/login, /register, /quick-email, /recovery/*) & RS256 token verification passed');
+  console.log('✅ [3/5] Firebase Custom Auth API (/login, /register, /quick-email, /recovery/*), brute-force lockout, single-use OTP & RS256 token verification passed');
 
   // F. Dynamic TURN credentials endpoint
   const unauthTurn = await handleApiRequest(

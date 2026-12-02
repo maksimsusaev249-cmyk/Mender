@@ -47,10 +47,12 @@ import {
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
   isElectronApp,
+  REMOTE_MENDER_ORIGIN,
   startImmediateWindowsInstall,
   WINDOWS_EXE_DOWNLOAD_NAME,
   WindowsInstallProgress,
 } from '../../utils/electron';
+import { getActiveApiOrigin, normalizeApiOrigin, setActiveApiOrigin } from '../../utils/api';
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
@@ -71,6 +73,9 @@ export const SettingsView: React.FC = () => {
     profile,
     privateData,
     isCloudSession,
+    isRelayLocalSession,
+    backendHealth,
+    refreshBackendHealth,
     loginWithGoogle,
     themeMode,
     customThemeBgColor,
@@ -104,6 +109,14 @@ export const SettingsView: React.FC = () => {
     commentLikesByMe,
     commentLikesCount,
     myProfileFolders,
+    isOnline,
+    serverReachable,
+    remoteOrigin,
+    pendingOutboxCount,
+    isSyncingOutbox,
+    lastSyncedAt,
+    checkNetworkNow,
+    syncOfflineOutboxNow,
     openUserProfile,
     createProfileFolder,
     deleteProfileFolder,
@@ -127,6 +140,9 @@ export const SettingsView: React.FC = () => {
   const [installingWindows, setInstallingWindows] = useState(false);
   const [windowsDownloadProgress, setWindowsDownloadProgress] =
     useState<WindowsInstallProgress | null>(null);
+  const [serverOriginInput, setServerOriginInput] = useState<string>(() => getActiveApiOrigin());
+  const [serverOriginBusy, setServerOriginBusy] = useState(false);
+  const [serverOriginNotice, setServerOriginNotice] = useState<string | null>(null);
 
   // Навигация внутри раздела Профиль:
   // 'profile' — Моя страница (шапка профиля, стена «Что у вас нового?», папки, мои записи и понравившиеся)
@@ -1616,20 +1632,35 @@ export const SettingsView: React.FC = () => {
                         <div className="min-w-0">
                           <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
                             <Laptop className="w-4 h-4 shrink-0" />
-                            <span>Локальный профиль (ПК / Офлайн)</span>
+                            <span>
+                              {isRelayLocalSession
+                                ? 'Локальный режим (QR-вход без серверного Custom Token)'
+                                : 'Локальный профиль (ПК / Офлайн)'}
+                            </span>
                           </div>
                           <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
-                            Все чаты, медиа и настройки сохраняются локально на этом компьютере без интернета. Для облачной синхронизации с Android и Web подключите Google-аккаунт.
+                            {isRelayLocalSession
+                              ? 'На сервере не настроен FIREBASE_SERVICE_ACCOUNT_JSON, поэтому QR-вход открыл локальную копию профиля. Для мгновенной синхронизации чатов с Web и телефоном войдите в облако (Google / Email+пароль) или укажите сервер с настроенным Firebase Admin.'
+                              : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
                           </p>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => loginWithGoogle().catch(() => {})}
-                          className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                        >
-                          <Shield className="w-3.5 h-3.5 shrink-0" />
-                          <span>Подключить Google (синхронизация с Android и Web)</span>
-                        </button>
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => loginWithGoogle().catch(() => {})}
+                            className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                          >
+                            <Shield className="w-3.5 h-3.5 shrink-0" />
+                            <span>Подключить Google</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSettingsSubTab('sessions')}
+                            className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer"
+                          >
+                            Сервер и синхронизация
+                          </button>
+                        </div>
                       </div>
                     )}
 
@@ -2312,14 +2343,175 @@ export const SettingsView: React.FC = () => {
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 4: АКТИВНЫЕ СЕАНСЫ И УСТРОЙСТВА */}
+                {/* КАТЕГОРИЯ 4: АКТИВНЫЕ СЕАНСЫ, ЕДИНЫЙ СЕРВЕР И УСТРОЙСТВА */}
                 {activeDesktopSettingsTab === 'sessions' && (
-                  <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <h2 className="text-base font-bold text-[#19191A]">
-                          Активные сеансы и устройства ({Math.max(1, userSessions.length)})
-                        </h2>
+                  <div className="space-y-4">
+                    {/* Единая система Web + Desktop: Сервер API и База Данных */}
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
+                            <Globe className="w-4 h-4 text-[#0077FF] shrink-0" />
+                            <span>Единое подключение Web + Desktop и синхронизация</span>
+                          </h2>
+                          <p className="text-xs text-[#818C99] mt-0.5">
+                            Общий backend Mender, единая база Firestore и статус очереди сообщений
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              setServerOriginBusy(true);
+                              setServerOriginNotice(null);
+                              try {
+                                await Promise.all([checkNetworkNow(), refreshBackendHealth()]);
+                                await syncOfflineOutboxNow();
+                              } finally {
+                                setServerOriginBusy(false);
+                              }
+                            }}
+                            disabled={serverOriginBusy || isSyncingOutbox}
+                            className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                          >
+                            {serverOriginBusy || isSyncingOutbox ? (
+                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>Проверить и синхронизировать</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                          <div className="text-[11px] font-semibold text-[#626D7A]">
+                            Текущая среда и авторизация
+                          </div>
+                          <div className="font-bold text-[#19191A]">
+                            {isElectronApp() ? 'Windows Desktop (Electron)' : 'Web-версия / PWA'} ·{' '}
+                            {isCloudSession ? (
+                              <span className="text-[#2E7D32]">Облачная сессия активна</span>
+                            ) : isRelayLocalSession ? (
+                              <span className="text-amber-600">Локальный режим (QR без токена)</span>
+                            ) : (
+                              <span className="text-amber-600">Локальный профиль ПК</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#626D7A] truncate">
+                            API-сервер: <span className="font-mono">{remoteOrigin || backendHealth.origin}</span>
+                          </div>
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                          <div className="text-[11px] font-semibold text-[#626D7A]">
+                            База данных и очередь сообщений
+                          </div>
+                          <div className="font-bold text-[#19191A]">
+                            {backendHealth.databaseMatch ? (
+                              <span className="text-[#2E7D32]">
+                                База совпадает ({backendHealth.expectedProjectId})
+                              </span>
+                            ) : (
+                              <span className="text-[#E64646]">
+                                Несовпадение проекта: {backendHealth.firebaseProjectId} ≠{' '}
+                                {backendHealth.expectedProjectId}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#626D7A] truncate">
+                            Сеть: {isOnline ? (serverReachable ? 'Онлайн · API доступен' : 'Онлайн · прямая БД') : 'Офлайн'} · В очереди: {pendingOutboxCount}
+                            {lastSyncedAt
+                              ? ` · Синхр.: ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="space-y-2 pt-1">
+                        <label className="block text-[11px] font-semibold text-[#5C6470]">
+                          Адрес общего сервера Mender (API origin) для синхронизации Desktop и Web:
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="url"
+                            value={serverOriginInput}
+                            onChange={e => setServerOriginInput(e.target.value)}
+                            placeholder={REMOTE_MENDER_ORIGIN}
+                            className="v7-input font-mono text-xs flex-1"
+                          />
+                          <div className="flex items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              disabled={serverOriginBusy}
+                              onClick={async () => {
+                                const normalized = normalizeApiOrigin(serverOriginInput);
+                                if (!normalized) {
+                                  setServerOriginNotice(
+                                    'Укажите корректный URL сервера (например, https://mender-sigma.vercel.app или http://localhost:3000)'
+                                  );
+                                  return;
+                                }
+                                setServerOriginBusy(true);
+                                setServerOriginNotice(null);
+                                try {
+                                  const applied = await setActiveApiOrigin(normalized);
+                                  setServerOriginInput(applied);
+                                  const [, health] = await Promise.all([
+                                    checkNetworkNow(),
+                                    refreshBackendHealth(),
+                                  ]);
+                                  setServerOriginNotice(
+                                    health.reachable
+                                      ? `Подключено к ${applied} (Firebase: ${health.firebaseProjectId}, Custom Token API: ${
+                                          health.customAuthConfigured ? 'активен' : 'не задан'
+                                        })`
+                                      : `Адрес ${applied} сохранён, но сервер сейчас не отвечает.`
+                                  );
+                                } finally {
+                                  setServerOriginBusy(false);
+                                }
+                              }}
+                              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                            >
+                              Сохранить сервер
+                            </button>
+                            <button
+                              type="button"
+                              disabled={serverOriginBusy}
+                              onClick={async () => {
+                                setServerOriginBusy(true);
+                                setServerOriginNotice(null);
+                                try {
+                                  const applied = await setActiveApiOrigin(null);
+                                  setServerOriginInput(applied);
+                                  await Promise.all([checkNetworkNow(), refreshBackendHealth()]);
+                                  setServerOriginNotice(`Восстановлен адрес по умолчанию: ${applied}`);
+                                } finally {
+                                  setServerOriginBusy(false);
+                                }
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold cursor-pointer"
+                            >
+                              По умолчанию
+                            </button>
+                          </div>
+                        </div>
+                        {serverOriginNotice && (
+                          <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
+                            {serverOriginNotice}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A]">
+                            Активные сеансы и устройства ({Math.max(1, userSessions.length)})
+                          </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
                           Все подключённые устройства, браузеры и IP-адреса вашего аккаунта
                         </p>
@@ -2446,6 +2638,7 @@ export const SettingsView: React.FC = () => {
                       })}
                     </div>
                   </div>
+                </div>
                 )}
 
                 {/* КАТЕГОРИЯ 5: ПРИВАТНОСТЬ, УВЕДОМЛЕНИЯ И ЧЁРНЫЙ СПИСОК */}

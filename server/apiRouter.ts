@@ -569,8 +569,10 @@ export async function handleApiRequest(
   if (pathname === '/api/health' && request.method === 'GET') {
     let customAuthConfigured = false;
     let authConfigIssue: string | undefined;
+    let saTargets = getFirebaseProjectTargets(env);
     try {
-      resolveServiceAccount(env);
+      const sa = resolveServiceAccount(env);
+      saTargets = getFirebaseProjectTargets(env, sa);
       customAuthConfigured = true;
     } catch (err: any) {
       customAuthConfigured = false;
@@ -584,6 +586,8 @@ export async function handleApiRequest(
       ok: true,
       service: 'mender-api',
       version: '7.6.0',
+      firebaseProjectId: saTargets.projectId,
+      firestoreDatabaseId: saTargets.databaseId,
       customAuthConfigured,
       qrRelayAvailable: true,
       ...(authConfigIssue ? { authConfigIssue } : {}),
@@ -719,6 +723,56 @@ export async function handleApiRequest(
         );
       }
 
+      const lockoutDocPath = `auth_login_lockouts/${uid}`;
+      const lockoutDoc = await db.getDoc(lockoutDocPath).catch(() => null);
+      const nowMs = Date.now();
+      const lockedUntilMs = Number(lockoutDoc?.lockedUntilMs || 0);
+      if (lockedUntilMs > nowMs) {
+        const retrySec = Math.ceil((lockedUntilMs - nowMs) / 1000);
+        return jsonResponse(
+          {
+            error: `Слишком много неверных попыток входа! Подождите ${retrySec} сек. или воспользуйтесь восстановлением доступа.`,
+            code: 'TOO_MANY_LOGIN_ATTEMPTS',
+            retryAfterSeconds: retrySec,
+          },
+          429
+        );
+      }
+
+      const recordFailedLoginServer = async () => {
+        const prevAttempts =
+          lockedUntilMs > 0 && lockedUntilMs <= nowMs ? 0 : Number(lockoutDoc?.attempts || 0);
+        const nextAttempts = prevAttempts + 1;
+        const nextLockUntil = nextAttempts >= 5 ? nowMs + 30_000 : 0;
+        await db
+          .setDoc(lockoutDocPath, {
+            uid,
+            attempts: nextAttempts,
+            lockedUntilMs: nextLockUntil,
+            updatedAtMs: nowMs,
+          })
+          .catch(() => {});
+        if (nextAttempts >= 5) {
+          return jsonResponse(
+            {
+              error: 'Слишком много неверных попыток пароля (5 из 5). Вход временно заблокирован на 30 секунд.',
+              code: 'TOO_MANY_LOGIN_ATTEMPTS',
+              attemptsLeft: 0,
+              retryAfterSeconds: 30,
+            },
+            429
+          );
+        }
+        return jsonResponse(
+          {
+            error: 'Неверный пароль от аккаунта!',
+            code: 'INVALID_PASSWORD',
+            attemptsLeft: Math.max(0, 5 - nextAttempts),
+          },
+          401
+        );
+      };
+
       if (privDoc?.passwordHash && privDoc?.passwordSalt) {
         const valid = await verifyPasswordHashServer(
           rawPassword,
@@ -726,7 +780,7 @@ export async function handleApiRequest(
           String(privDoc.passwordHash)
         );
         if (!valid) {
-          return jsonResponse({ error: 'Неверный пароль от аккаунта!', code: 'INVALID_PASSWORD' }, 401);
+          return await recordFailedLoginServer();
         }
       } else if (privDoc?.pinHash && privDoc?.pinSalt) {
         const digitsOnly = rawPassword.replace(/\D/g, '');
@@ -734,7 +788,7 @@ export async function handleApiRequest(
           digitsOnly.length >= 4 &&
           (await verifyPinHashServer(digitsOnly, String(privDoc.pinSalt), String(privDoc.pinHash)));
         if (!matchesLegacyPin) {
-          return jsonResponse({ error: 'Неверный пароль от аккаунта!', code: 'INVALID_PASSWORD' }, 401);
+          return await recordFailedLoginServer();
         }
         const pwdSalt = generateSaltHex(16);
         const pwdHash = await hashPasswordServer(rawPassword, pwdSalt);
@@ -761,6 +815,17 @@ export async function handleApiRequest(
         );
       }
 
+      if (lockoutDoc) {
+        await db
+          .setDoc(lockoutDocPath, {
+            uid,
+            attempts: 0,
+            lockedUntilMs: 0,
+            updatedAtMs: nowMs,
+          })
+          .catch(() => {});
+      }
+
       await db.setDoc(
         `users/${uid}`,
         { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
@@ -778,7 +843,7 @@ export async function handleApiRequest(
         email: privDoc?.email || normalizedEmail,
         displayName: pubDoc.displayName,
         photoURL: pubDoc.avatarUrl,
-        requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled),
+        requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled !== false),
       });
     }
 
@@ -809,6 +874,8 @@ export async function handleApiRequest(
       const rawUsernameInput = toLatinSlug(String(body.username || ''));
       const password = String(body.password || '');
       const cleanPin = String(body.pin2FA || '').replace(/\D/g, '');
+      const rawPhone = String(body.phone || '').trim();
+      const cleanPhone = rawPhone ? rawPhone.replace(/[^\d+]/g, '').slice(0, 32) : '';
 
       if (!cleanName) {
         return jsonResponse({ error: 'Введите ваше имя' }, 400);
@@ -870,6 +937,18 @@ export async function handleApiRequest(
         );
       }
 
+      if (cleanPhone.length >= 7) {
+        const dupPhones = await db.runStructuredQuery('users_private', 'phone', 'EQUAL', cleanPhone, 2);
+        if (dupPhones.length > 0) {
+          return jsonResponse(
+            {
+              error: `Номер телефона ${cleanPhone} уже привязан к существующему аккаунту. Войдите в свой аккаунт.`,
+            },
+            409
+          );
+        }
+      }
+
       const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
         cleanName
       )}&background=0077FF&color=fff&bold=true`;
@@ -898,7 +977,7 @@ export async function handleApiRequest(
       const privateDoc = {
         uid,
         email: normalizedEmail.slice(0, 254),
-        phone: '',
+        phone: cleanPhone,
         pinHash,
         pinSalt,
         passwordHash,
@@ -1094,6 +1173,19 @@ export async function handleApiRequest(
         getRecoverySecret(env, sa)
       );
 
+      // Persist single-use OTP challenge state with attempt counter (max 5 attempts)
+      await db
+        .setDoc(`auth_recovery_challenges/${uid}`, {
+          uid,
+          otpHash,
+          expiresAtMs: expiresAt,
+          attempts: 0,
+          maxAttempts: 5,
+          consumed: false,
+          createdAtMs: Date.now(),
+        })
+        .catch(() => {});
+
       const uname = String(pubDoc.username || 'user');
       const maskedHint =
         uname.length > 2
@@ -1159,9 +1251,68 @@ export async function handleApiRequest(
         return jsonResponse({ error: 'Аккаунт не найден или не соответствует запросу восстановления!' }, 404);
       }
 
+      const challengeDocPath = `auth_recovery_challenges/${uid}`;
+      const challengeState = await db.getDoc(challengeDocPath).catch(() => null);
+      if (challengeState) {
+        if (challengeState.consumed || challengeState.otpHash !== tokenData.otpHash) {
+          return jsonResponse(
+            {
+              error: 'Этот одноразовый 6-значный код уже был использован или заменён новым. Запросите код заново.',
+              code: 'OTP_ALREADY_USED',
+            },
+            410
+          );
+        }
+        const usedAttempts = Number(challengeState.attempts || 0);
+        const maxAttempts = Number(challengeState.maxAttempts || 5);
+        if (usedAttempts >= maxAttempts) {
+          return jsonResponse(
+            {
+              error: 'Превышен лимит попыток ввода кода восстановления (5 из 5). Код аннулирован, запросите новый.',
+              code: 'RECOVERY_OTP_LOCKED',
+            },
+            429
+          );
+        }
+      }
+
+      const recordFailedRecoveryAttemptServer = async (errMsg: string) => {
+        if (challengeState) {
+          const nextAttempts = Number(challengeState.attempts || 0) + 1;
+          const maxAttempts = Number(challengeState.maxAttempts || 5);
+          const locked = nextAttempts >= maxAttempts;
+          await db
+            .setDoc(challengeDocPath, {
+              ...challengeState,
+              attempts: nextAttempts,
+              consumed: locked ? true : Boolean(challengeState.consumed),
+              updatedAtMs: Date.now(),
+            })
+            .catch(() => {});
+          if (locked) {
+            return jsonResponse(
+              {
+                error: `${errMsg} Превышен лимит попыток (5 из 5) — одноразовый код аннулирован.`,
+                code: 'RECOVERY_OTP_LOCKED',
+                attemptsLeft: 0,
+              },
+              429
+            );
+          }
+          return jsonResponse(
+            {
+              error: errMsg,
+              attemptsLeft: Math.max(0, maxAttempts - nextAttempts),
+            },
+            401
+          );
+        }
+        return jsonResponse({ error: errMsg }, 401);
+      };
+
       const submittedHash = await sha256Hex(`${uid}:${otpCode}`);
       if (!otpCode || !constantTimeEqual(submittedHash, tokenData.otpHash)) {
-        return jsonResponse({ error: 'Неверный 6-значный код безопасности!' }, 401);
+        return await recordFailedRecoveryAttemptServer('Неверный 6-значный код безопасности!');
       }
 
       if (
@@ -1169,12 +1320,16 @@ export async function handleApiRequest(
         (ownerConfirmInput !== String(pubDoc.username || '').toLowerCase() &&
           ownerConfirmInput !== String(privDoc?.email || '').toLowerCase())
       ) {
-        return jsonResponse({ error: 'Неверно указан контрольный @username или почта владельца!' }, 401);
+        return await recordFailedRecoveryAttemptServer(
+          'Неверно указан контрольный @username или почта владельца!'
+        );
       }
 
       if (privDoc?.pinHash && privDoc?.pinSalt) {
         if (pin2FA.length < 4) {
-          return jsonResponse({ error: 'На аккаунте включён 2FA PIN-код — введите ваш PIN!' }, 401);
+          return await recordFailedRecoveryAttemptServer(
+            'На аккаунте включён 2FA PIN-код — введите ваш PIN!'
+          );
         }
         const pinOk = await verifyPinHashServer(
           pin2FA,
@@ -1182,7 +1337,7 @@ export async function handleApiRequest(
           String(privDoc.pinHash)
         );
         if (!pinOk) {
-          return jsonResponse({ error: 'Неверный 2FA PIN-код владельца!' }, 401);
+          return await recordFailedRecoveryAttemptServer('Неверный 2FA PIN-код владельца!');
         }
       }
 
@@ -1224,6 +1379,22 @@ export async function handleApiRequest(
           { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
           ['status', 'updatedAt']
         ),
+        db
+          .setDoc(challengeDocPath, {
+            uid,
+            otpHash: tokenData.otpHash,
+            consumed: true,
+            consumedAtMs: Date.now(),
+          })
+          .catch(() => {}),
+        db
+          .setDoc(`auth_login_lockouts/${uid}`, {
+            uid,
+            attempts: 0,
+            lockedUntilMs: 0,
+            updatedAtMs: Date.now(),
+          })
+          .catch(() => {}),
       ]);
 
       const customToken = await mintToken(sa, uid, {

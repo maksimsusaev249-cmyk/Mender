@@ -24,6 +24,7 @@ export const DesktopTitleBar: React.FC = () => {
   const {
     firebaseUser,
     isCloudSession,
+    isRelayLocalSession,
     needsOnboarding,
     isPinVerified,
     themeMode,
@@ -111,16 +112,23 @@ export const DesktopTitleBar: React.FC = () => {
           ) : isSignedIn && !isCloudSession ? (
             <button
               type="button"
-              onClick={() => void checkNetworkNow()}
-              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] text-[11px] font-medium cursor-pointer transition-colors"
+              onClick={() => {
+                setActiveTab('settings');
+                window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'sessions' }));
+              }}
+              className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-amber-600 hover:text-[#0077FF] hover:bg-[#F3F5F8] text-[11px] font-medium cursor-pointer transition-colors"
               title={
-                serverReachable
-                  ? `Сеть найдена (${remoteHost}). Открыт локальный профиль ПК.`
-                  : 'Локальный профиль ПК.'
+                isRelayLocalSession
+                  ? `QR-вход без серверного Custom Token (${remoteHost}). Нажмите, чтобы открыть настройки подключения и синхронизации.`
+                  : serverReachable
+                  ? `Сеть найдена (${remoteHost}), открыт локальный профиль ПК. Нажмите для настройки синхронизации.`
+                  : 'Локальный профиль ПК. Нажмите для настройки подключения.'
               }
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-[#0077FF] shrink-0" />
-              <span className="hidden lg:inline">Локальный ПК</span>
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+              <span className="hidden lg:inline">
+                {isRelayLocalSession ? 'Локальный (QR)' : 'Локальный ПК'}
+              </span>
             </button>
           ) : isSyncingOutbox || pendingOutboxCount > 0 ? (
             <button

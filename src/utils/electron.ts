@@ -7,6 +7,8 @@ export interface DesktopNetworkCheckResult {
   latencyMs?: number;
   statusCode?: number;
   customAuthConfigured?: boolean;
+  firebaseProjectId?: string;
+  firestoreDatabaseId?: string;
   error?: string;
 }
 
@@ -27,7 +29,10 @@ export interface MenderDesktopBridge {
     userDataPath: string;
     isPackaged: boolean;
     remoteOrigin?: string;
+    localOrigin?: string;
   }>;
+  getRemoteOrigin?: () => Promise<string>;
+  setRemoteOrigin?: (origin: string) => Promise<DesktopNetworkCheckResult>;
   checkNetworkConnection?: () => Promise<DesktopNetworkCheckResult>;
   minimizeWindow?: () => Promise<void>;
   minimizeToTray?: () => Promise<void>;
@@ -39,8 +44,10 @@ export interface MenderDesktopBridge {
   showNativeNotification?: (payload: {
     title: string;
     body: string;
+    chatId?: string;
     silent?: boolean;
   }) => Promise<boolean>;
+  onNotificationClick?: (cb: (payload: { chatId?: string }) => void) => () => void;
   saveMediaToDisk?: (payload: {
     filename: string;
     bytes?: number[] | Uint8Array;

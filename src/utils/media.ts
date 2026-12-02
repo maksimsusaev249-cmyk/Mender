@@ -585,7 +585,7 @@ export async function uploadMediaFile(
   uid: string,
   folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents',
   filename = 'media',
-  maxDataUrlChars = 320000,
+  maxDataUrlChars = 760000,
   precomputedDataUrl?: string
 ): Promise<string> {
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -604,8 +604,8 @@ export async function uploadMediaFile(
       return await compressImageToDataUrl(fileOrBlob, 1080, 0.78, maxDataUrlChars);
     }
 
-    // For video, audio, or document: if small enough to fit directly in Firestore, store as Data URL
-    if (fileOrBlob.size <= 240 * 1024) {
+    // For video, audio, or document: if compact enough to fit Firestore's 800K char field limit, store as Data URL so all synced devices (Web/Desktop/Android) can play it
+    if (fileOrBlob.size <= 540 * 1024) {
       try {
         const directDataUrl = await blobToDataUrl(fileOrBlob);
         if (directDataUrl.length <= maxDataUrlChars) {

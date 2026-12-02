@@ -81,7 +81,11 @@ export function isTargetIdCollisionError(error: unknown): boolean {
 
 export function isRecoverableFirestoreWatchError(error: unknown): boolean {
   const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  const isUnauthTeardown =
+    !auth.currentUser &&
+    (msg.includes('missing or insufficient permissions') || msg.includes('permission-denied'));
   return (
+    isUnauthTeardown ||
     msg.includes('target id already exists') ||
     msg.includes('the client is offline') ||
     msg.includes('unavailable') ||

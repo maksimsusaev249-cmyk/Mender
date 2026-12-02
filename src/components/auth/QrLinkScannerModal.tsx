@@ -676,6 +676,12 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
                   </div>
                 </>
               )}
+              {confirmResult?.authMode === 'session_relay' && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11.5px] text-left leading-relaxed">
+                  <strong>Локальный режим без облачного токена:</strong> на подключённом сервере не задан{' '}
+                  <code>FIREBASE_SERVICE_ACCOUNT_JSON</code>, поэтому ПК получил данные профиля локально. Для полной синхронизации чатов войдите на ПК через Google / Email+пароль или настройте ключ сервера.
+                </div>
+              )}
               <button
                 type="button"
                 onClick={onClose}

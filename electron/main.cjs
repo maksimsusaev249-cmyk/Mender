@@ -20,9 +20,10 @@ const https = require('node:https');
 const APP_ID = 'app.mender.desktop';
 const PREFERRED_PORTS = [47831, 47832, 47833, 47834, 47835, 0];
 const DEFAULT_REMOTE_ORIGIN = 'https://mender-sigma.vercel.app';
-const REMOTE_API_ORIGIN = (process.env.MENDER_API_ORIGIN || DEFAULT_REMOTE_ORIGIN)
+const ENV_REMOTE_ORIGIN = (process.env.MENDER_API_ORIGIN || DEFAULT_REMOTE_ORIGIN)
   .trim()
   .replace(/\/+$/, '');
+let currentRemoteOrigin = ENV_REMOTE_ORIGIN;
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -73,6 +74,52 @@ function getWindowStateFile() {
 
 function getDesktopKvFile() {
   return path.join(app.getPath('userData'), 'mender-desktop-kv.json');
+}
+
+function getDesktopConfigFile() {
+  return path.join(app.getPath('userData'), 'mender-desktop-config.json');
+}
+
+function normalizeRemoteOrigin(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return '';
+    }
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
+function loadDesktopConfigOrigin() {
+  try {
+    const file = getDesktopConfigFile();
+    if (!fs.existsSync(file)) return ENV_REMOTE_ORIGIN;
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const saved = normalizeRemoteOrigin(parsed?.remoteApiOrigin);
+    return saved || ENV_REMOTE_ORIGIN;
+  } catch {
+    return ENV_REMOTE_ORIGIN;
+  }
+}
+
+function saveDesktopConfigOrigin(nextOrigin) {
+  const normalized = normalizeRemoteOrigin(nextOrigin) || DEFAULT_REMOTE_ORIGIN;
+  currentRemoteOrigin = normalized;
+  try {
+    fs.writeFileSync(
+      getDesktopConfigFile(),
+      JSON.stringify({ remoteApiOrigin: normalized }),
+      'utf8'
+    );
+  } catch {
+    // ignore config write errors
+  }
+  return normalized;
 }
 
 const DESKTOP_PARTITION = 'persist:mender';
@@ -216,26 +263,35 @@ function httpGetProbe(targetUrlStr, timeoutMs = 5000) {
   });
 }
 
-async function probeRemoteNetwork(remoteOrigin = REMOTE_API_ORIGIN) {
-  const healthUrl = `${remoteOrigin}/api/health`;
+async function probeRemoteNetwork(remoteOrigin = currentRemoteOrigin) {
+  const targetOrigin = normalizeRemoteOrigin(remoteOrigin) || DEFAULT_REMOTE_ORIGIN;
+  const healthUrl = `${targetOrigin}/api/health`;
   const primary = await httpGetProbe(healthUrl, 5000);
   if (primary.ok) {
     return {
       online: true,
       serverReachable: true,
-      remoteOrigin,
+      remoteOrigin: targetOrigin,
       latencyMs: primary.latencyMs,
       statusCode: primary.statusCode,
       customAuthConfigured: Boolean(primary.json?.customAuthConfigured),
+      firebaseProjectId:
+        typeof primary.json?.firebaseProjectId === 'string'
+          ? primary.json.firebaseProjectId
+          : undefined,
+      firestoreDatabaseId:
+        typeof primary.json?.firestoreDatabaseId === 'string'
+          ? primary.json.firestoreDatabaseId
+          : undefined,
     };
   }
 
-  // Fallback check against Firebase endpoint in case internet works even if Vercel is temporarily slow
+  // Fallback check against Firebase endpoint in case internet works even if backend origin is temporarily slow
   const fbProbe = await httpGetProbe('https://firestore.googleapis.com/', 4000);
   return {
     online: Boolean(fbProbe.statusCode > 0),
     serverReachable: false,
-    remoteOrigin,
+    remoteOrigin: targetOrigin,
     latencyMs: primary.latencyMs,
     statusCode: primary.statusCode,
     error: primary.error || 'SERVER_UNREACHABLE',
@@ -264,7 +320,8 @@ function proxyRemoteApi(req, res, remoteOrigin) {
     }
     res.end(
       JSON.stringify({
-        error: 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED',
+        error: 'NETWORK_UNREACHABLE',
+        reason: reason || 'NETWORK_UNREACHABLE',
         offlineFallback: true,
         networkError: true,
         remoteOrigin,
@@ -318,11 +375,10 @@ function proxyRemoteApi(req, res, remoteOrigin) {
 }
 
 function startLocalDistServer(distDir) {
-  const remoteApiOrigin = REMOTE_API_ORIGIN;
-
   const handleRequest = async (req, res) => {
     const rawUrl = req.url || '/';
     const cleanUrlPath = decodeURIComponent(rawUrl.split('?')[0] || '/');
+    const remoteApiOrigin = currentRemoteOrigin;
 
     if (cleanUrlPath === '/api/desktop-network') {
       const status = await probeRemoteNetwork(remoteApiOrigin);
@@ -353,7 +409,7 @@ function startLocalDistServer(distDir) {
       res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(
         JSON.stringify({
-          error: 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED',
+          error: 'NETWORK_UNREACHABLE',
           offlineFallback: true,
         })
       );
@@ -643,7 +699,7 @@ async function createMainWindow() {
       url.includes('firebaseapp.com/__/auth') ||
       url.includes('web.app/__/auth') ||
       url.startsWith('http://localhost:') ||
-      url.startsWith(REMOTE_API_ORIGIN)
+      url.startsWith(currentRemoteOrigin)
     ) {
       return {
         action: 'allow',
@@ -733,11 +789,19 @@ ipcMain.handle('mender:get-app-info', () => ({
   arch: process.arch,
   userDataPath: app.getPath('userData'),
   isPackaged: app.isPackaged,
-  remoteOrigin: REMOTE_API_ORIGIN,
+  remoteOrigin: currentRemoteOrigin,
+  localOrigin: boundLocalOrigin,
 }));
 
+ipcMain.handle('mender:get-remote-origin', () => currentRemoteOrigin);
+
+ipcMain.handle('mender:set-remote-origin', async (_event, nextOrigin) => {
+  const saved = saveDesktopConfigOrigin(nextOrigin);
+  return probeRemoteNetwork(saved);
+});
+
 ipcMain.handle('mender:check-network', async () => {
-  return probeRemoteNetwork(REMOTE_API_ORIGIN);
+  return probeRemoteNetwork(currentRemoteOrigin);
 });
 
 ipcMain.handle('mender:window-minimize', () => {
@@ -781,6 +845,7 @@ ipcMain.handle('mender:window-is-maximized', () => {
 ipcMain.handle('mender:show-notification', (_event, payload) => {
   if (!Notification.isSupported()) return false;
   try {
+    const targetChatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
     const note = new Notification({
       title: String(payload?.title || 'Mender').slice(0, 100),
       body: String(payload?.body || '').slice(0, 300),
@@ -788,10 +853,13 @@ ipcMain.handle('mender:show-notification', (_event, payload) => {
       silent: Boolean(payload?.silent),
     });
     note.on('click', () => {
-      if (mainWindow) {
+      if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore();
         mainWindow.show();
         mainWindow.focus();
+        if (targetChatId) {
+          mainWindow.webContents.send('mender:notification-click', { chatId: targetChatId });
+        }
       }
     });
     note.show();
@@ -867,6 +935,7 @@ ipcMain.handle('mender:kv-sync-all', (_event, payload) => {
 });
 
 app.whenReady().then(async () => {
+  currentRemoteOrigin = loadDesktopConfigOrigin();
   configurePermissionsAndScreenCapture();
   createTray();
   await createMainWindow();

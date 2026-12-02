@@ -54,6 +54,7 @@ export const AuthScreen: React.FC = () => {
     confirmPhoneOtp,
     completeOnboardingProfile,
     verifySessionPin,
+    resetPinWithReauth,
     createQrLoginSession,
     pollQrLoginStatus,
     verifyQrLoginCode,
@@ -136,6 +137,9 @@ export const AuthScreen: React.FC = () => {
 
   // PIN verification state
   const [pinAttempt, setPinAttempt] = useState('');
+  const [isResettingForgotPin, setIsResettingForgotPin] = useState(false);
+  const [forgotPinOwnerConfirm, setForgotPinOwnerConfirm] = useState('');
+  const [forgotPinPasswordConfirm, setForgotPinPasswordConfirm] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -508,6 +512,18 @@ export const AuthScreen: React.FC = () => {
               </button>
               <button
                 type="button"
+                onClick={() => {
+                  setLocalError(null);
+                  setIsResettingForgotPin(prev => !prev);
+                }}
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-[#0077FF] hover:bg-[#E5F1FF]/60 transition-colors cursor-pointer"
+              >
+                {isResettingForgotPin
+                  ? 'Скрыть сброс защитного 6-кода'
+                  : 'Забыли 6-код? Сбросить защиту и войти'}
+              </button>
+              <button
+                type="button"
                 onClick={logout}
                 className="v7-btn-danger justify-center"
               >
@@ -516,6 +532,64 @@ export const AuthScreen: React.FC = () => {
               </button>
             </div>
           </form>
+
+          {isResettingForgotPin && (
+            <div className="mt-3 p-3.5 rounded-2xl bg-[#F7F9FC] border border-[#DCE4F0] space-y-2.5">
+              <div className="text-xs font-bold text-[#19191A]">
+                Сброс забытого 6-кода (для владельца аккаунта)
+              </div>
+              <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                Чтобы отключить забытый 6-код и войти в аккаунт, подтвердите ваш{' '}
+                <span className="font-semibold text-[#19191A]">
+                  @{profile?.username || 'username'}
+                </span>{' '}
+                (или почту аккаунта) либо пароль от аккаунта:
+              </p>
+              <input
+                type="text"
+                value={forgotPinOwnerConfirm}
+                onChange={e => setForgotPinOwnerConfirm(e.target.value)}
+                placeholder={`Введите @${profile?.username || 'username'} или Email`}
+                className="v7-input text-xs"
+              />
+              {privateData?.passwordHash && (
+                <input
+                  type="password"
+                  value={forgotPinPasswordConfirm}
+                  onChange={e => setForgotPinPasswordConfirm(e.target.value)}
+                  placeholder="Пароль от аккаунта (необязательно, если ввели @username)"
+                  className="v7-input text-xs"
+                />
+              )}
+              <button
+                type="button"
+                disabled={
+                  isLoading ||
+                  (!forgotPinOwnerConfirm.trim() && !forgotPinPasswordConfirm.trim())
+                }
+                onClick={async () => {
+                  setLocalError(null);
+                  setIsLoading(true);
+                  try {
+                    await resetPinWithReauth(undefined, {
+                      confirmIdentifier: forgotPinOwnerConfirm,
+                      accountPassword: forgotPinPasswordConfirm,
+                    });
+                    setIsResettingForgotPin(false);
+                    setForgotPinOwnerConfirm('');
+                    setForgotPinPasswordConfirm('');
+                  } catch (err: any) {
+                    setLocalError(err?.message || 'Не удалось сбросить защитный 6-код');
+                  } finally {
+                    setIsLoading(false);
+                  }
+                }}
+                className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066DD] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+              >
+                Отключить забытый 6-код и войти
+              </button>
+            </div>
+          )}
         </div>
       </div>
     );
