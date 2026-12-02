@@ -38,6 +38,12 @@ import {
   CheckCircle2,
   Loader2,
   Mail,
+  Shield,
+  KeyRound,
+  Copy,
+  AlertTriangle,
+  Smartphone,
+  Check,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -69,6 +75,10 @@ const MainMessenger: React.FC = () => {
     isEmailVerificationPending,
     resendVerificationEmail,
     refreshEmailVerification,
+    newlyIssuedRecoveryCodes,
+    dismissNewlyIssuedRecoveryCodes,
+    pendingRecoveryRequests,
+    respondToRecoveryRequest,
   } = useAuth();
   const {
     activeTab,
@@ -115,6 +125,43 @@ const MainMessenger: React.FC = () => {
 
   const [verifyingEmailBannerBusy, setVerifyingEmailBannerBusy] = useState(false);
   const [emailBannerNotice, setEmailBannerNotice] = useState<string | null>(null);
+  const [recoveryRespondBusyId, setRecoveryRespondBusyId] = useState<string | null>(null);
+  const [recoveryRespondError, setRecoveryRespondError] = useState<string | null>(null);
+  const [copiedRecoveryCodesDone, setCopiedRecoveryCodesDone] = useState(false);
+  const [confirmedSavedRecoveryCodes, setConfirmedSavedRecoveryCodes] = useState(false);
+
+  const handleDownloadRecoveryCodesTxt = (codes: string[]) => {
+    const content = [
+      'Mender — Одноразовые резервные коды восстановления пароля',
+      `Аккаунт: @${profile?.username || 'mender_user'}`,
+      `Создано: ${new Date().toLocaleString('ru-RU')}`,
+      '',
+      'Каждый код можно использовать ТОЛЬКО ОДИН РАЗ на экране «Забыли пароль?».',
+      'Не передавайте эти коды посторонним.',
+      '',
+      ...codes.map((c, idx) => `${idx + 1}. ${c}`),
+      '',
+    ].join('\n');
+    try {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `mender-recovery-codes-${profile?.username || 'account'}.txt`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      setConfirmedSavedRecoveryCodes(true);
+    } catch {
+      // ignore download failure
+    }
+  };
+
+  useEffect(() => {
+    setCopiedRecoveryCodesDone(false);
+    setConfirmedSavedRecoveryCodes(false);
+  }, [newlyIssuedRecoveryCodes]);
 
   useEffect(() => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
@@ -660,6 +707,198 @@ const MainMessenger: React.FC = () => {
           </div>
         </div>
       )}
+        </div>
+      )}
+
+      {/* Глобальное окно подтверждения восстановления пароля на доверенном устройстве */}
+      {firebaseUser && isPinVerified && !needsOnboarding && pendingRecoveryRequests.length > 0 && (() => {
+        const req = pendingRecoveryRequests[0];
+        const expiresText = new Date(req.expiresAtMs).toLocaleTimeString('ru-RU', {
+          hour: '2-digit',
+          minute: '2-digit',
+        });
+        return (
+          <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+              <div className="px-5 py-4 bg-gradient-to-r from-[#0077FF] to-[#005FCC] text-white flex items-center gap-3">
+                <div className="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+                  <Shield className="w-5 h-5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold leading-snug">
+                    Запрос на восстановление пароля
+                  </h3>
+                  <p className="text-[11px] text-white/85">
+                    Требуется подтверждение на доверенном устройстве (до {expiresText})
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-5 space-y-3.5 text-sm text-[#19191A]">
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                  <div className="text-[11px] text-[#818C99] font-medium">Устройство, запрашивающее сброс:</div>
+                  <div className="text-xs font-bold flex items-center gap-2 text-[#19191A]">
+                    <Smartphone className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span className="break-words">{req.requesterDevice || 'Новое устройство Mender'}</span>
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#FFF8E1] border border-[#FFE082] text-xs text-[#6D4C00] flex items-start gap-2 leading-relaxed">
+                  <AlertTriangle className="w-4 h-4 text-[#F57C00] shrink-0 mt-0.5" />
+                  <span>
+                    Подтверждайте запрос <strong>только если вы сами</strong> сейчас сбрасываете пароль на другом устройстве. После смены пароля все остальные сеансы будут автоматически завершены.
+                  </span>
+                </div>
+
+                {recoveryRespondError && (
+                  <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                    {recoveryRespondError}
+                  </div>
+                )}
+
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={recoveryRespondBusyId === req.challengeId}
+                    onClick={async () => {
+                      setRecoveryRespondError(null);
+                      setRecoveryRespondBusyId(req.challengeId);
+                      try {
+                        await respondToRecoveryRequest(req.challengeId, 'approve');
+                      } catch (err: any) {
+                        setRecoveryRespondError(err?.message || 'Не удалось подтвердить запрос');
+                      } finally {
+                        setRecoveryRespondBusyId(null);
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#0077FF] hover:bg-[#0066E0] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    {recoveryRespondBusyId === req.challengeId ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Check className="w-4 h-4" />
+                    )}
+                    <span>Подтвердить восстановление</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={recoveryRespondBusyId === req.challengeId}
+                    onClick={async () => {
+                      setRecoveryRespondError(null);
+                      setRecoveryRespondBusyId(req.challengeId);
+                      try {
+                        await respondToRecoveryRequest(req.challengeId, 'reject');
+                      } catch (err: any) {
+                        setRecoveryRespondError(err?.message || 'Не удалось отклонить запрос');
+                      } finally {
+                        setRecoveryRespondBusyId(null);
+                      }
+                    }}
+                    className="flex-1 py-2.5 px-4 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD8D8] disabled:opacity-60 text-[#C62828] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                    <span>Отклонить — это не я</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Одноразовое окно выдачи новых резервных кодов MND-XXXX-XXXX */}
+      {firebaseUser && isPinVerified && !needsOnboarding && newlyIssuedRecoveryCodes.length > 0 && (
+        <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+            <div className="px-5 py-4 bg-[#19191A] text-white flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-[#0077FF] flex items-center justify-center shrink-0">
+                <KeyRound className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold">
+                  Ваши одноразовые коды восстановления
+                </h3>
+                <p className="text-[11px] text-white/75">
+                  Показываются только один раз — в базе хранятся только их криптографические хеши
+                </p>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3.5 text-sm text-[#19191A]">
+              <div className="p-3 rounded-xl bg-[#FFF8E1] border border-[#FFE082] text-xs text-[#6D4C00] leading-relaxed">
+                Сохраните эти 5 кодов формата <strong>MND-XXXX-XXXX</strong> в надёжном месте. Каждый код одноразовый и позволит восстановить доступ, если вы забудете пароль и потеряете доступ к доверенному устройству.
+              </div>
+
+              <div className="grid grid-cols-1 gap-2">
+                {newlyIssuedRecoveryCodes.map((code, idx) => (
+                  <div
+                    key={code}
+                    className="flex items-center justify-between px-3.5 py-2.5 rounded-xl bg-[#F0F7FF] border border-[#CFE2FF]"
+                  >
+                    <span className="text-[11px] font-bold text-[#6B7A8C]">#{idx + 1}</span>
+                    <span className="font-mono font-extrabold text-sm tracking-widest text-[#005FCC] select-all">
+                      {code}
+                    </span>
+                    <span className="text-[10px] font-semibold text-[#2E7D32] bg-[#E8F9E8] px-2 py-0.5 rounded-md">
+                      1 раз
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(newlyIssuedRecoveryCodes.join('\n'));
+                      setCopiedRecoveryCodesDone(true);
+                      setConfirmedSavedRecoveryCodes(true);
+                    } catch {
+                      setConfirmedSavedRecoveryCodes(true);
+                    }
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#EDEFEF] hover:bg-[#E2E5E8] text-[#19191A] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  {copiedRecoveryCodesDone ? (
+                    <Check className="w-4 h-4 text-[#2E7D32]" />
+                  ) : (
+                    <Copy className="w-4 h-4 text-[#0077FF]" />
+                  )}
+                  <span>{copiedRecoveryCodesDone ? 'Скопировано' : 'Копировать все'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => handleDownloadRecoveryCodesTxt(newlyIssuedRecoveryCodes)}
+                  className="py-2.5 px-3 rounded-xl bg-[#EDEFEF] hover:bg-[#E2E5E8] text-[#19191A] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-4 h-4 text-[#0077FF]" />
+                  <span>Скачать .txt</span>
+                </button>
+              </div>
+
+              <label className="flex items-center gap-2 text-xs text-[#3B4E66] cursor-pointer select-none pt-1">
+                <input
+                  type="checkbox"
+                  checked={confirmedSavedRecoveryCodes}
+                  onChange={e => setConfirmedSavedRecoveryCodes(e.target.checked)}
+                  className="w-4 h-4 rounded accent-[#0077FF]"
+                />
+                <span>Я сохранил резервные коды в надёжном месте</span>
+              </label>
+
+              <button
+                type="button"
+                disabled={!confirmedSavedRecoveryCodes}
+                onClick={dismissNewlyIssuedRecoveryCodes}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#0077FF] hover:bg-[#0066E0] disabled:opacity-45 text-white text-xs font-bold cursor-pointer transition"
+              >
+                Я сохранил коды — закрыть окно
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -43,6 +43,7 @@ import {
   CheckCircle2,
   HelpCircle,
   QrCode,
+  Copy,
 } from 'lucide-react';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
@@ -93,6 +94,7 @@ export const SettingsView: React.FC = () => {
     resetPinWithReauth,
     toggleTwoFactorPin,
     lockSessionWithPin,
+    regenerateRecoveryCodes,
     unblockUser,
     logout,
     deleteAccount,
@@ -261,6 +263,13 @@ export const SettingsView: React.FC = () => {
   const [twoFactorToggleBusy, setTwoFactorToggleBusy] = useState(false);
   const [qr6CodeBusy, setQr6CodeBusy] = useState(false);
   const [qr6CodeSavedMessage, setQr6CodeSavedMessage] = useState<string | null>(null);
+
+  // Резервные коды восстановления MND-XXXX-XXXX
+  const [recoveryCodesPwdInput, setRecoveryCodesPwdInput] = useState('');
+  const [recoveryCodesPinInput, setRecoveryCodesPinInput] = useState('');
+  const [recoveryCodesBusy, setRecoveryCodesBusy] = useState(false);
+  const [recoveryCodesError, setRecoveryCodesError] = useState<string | null>(null);
+  const [recoveryCodesSuccess, setRecoveryCodesSuccess] = useState<string | null>(null);
 
   // New Post / Video Composer inside Profile
   const [postContent, setPostContent] = useState('');
@@ -507,6 +516,36 @@ export const SettingsView: React.FC = () => {
       setTimeout(() => setPinSavedMessage(null), 4000);
     } catch (err: any) {
       setPinErrorMessage(err?.message || 'Ошибка сохранения PIN-кода');
+    }
+  };
+
+  const handleRegenerateRecoveryCodes = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRecoveryCodesError(null);
+    setRecoveryCodesSuccess(null);
+    if (privateData?.passwordHash && !recoveryCodesPwdInput.trim()) {
+      setRecoveryCodesError('Введите текущий пароль для перевыпуска резервных кодов');
+      return;
+    }
+    if (!privateData?.passwordHash && privateData?.pinHash && recoveryCodesPinInput.trim().length < 4) {
+      setRecoveryCodesError('Введите текущий 2FA PIN-код для перевыпуска резервных кодов');
+      return;
+    }
+    setRecoveryCodesBusy(true);
+    try {
+      await regenerateRecoveryCodes({
+        currentPassword: recoveryCodesPwdInput.trim() || undefined,
+        pin2FA: recoveryCodesPinInput.trim() || undefined,
+      });
+      setRecoveryCodesPwdInput('');
+      setRecoveryCodesPinInput('');
+      setRecoveryCodesSuccess(
+        'Выпущено 5 новых одноразовых кодов MND-XXXX-XXXX. Старые коды аннулированы.'
+      );
+    } catch (err: any) {
+      setRecoveryCodesError(err?.message || 'Не удалось перевыпустить резервные коды');
+    } finally {
+      setRecoveryCodesBusy(false);
     }
   };
 
@@ -2338,6 +2377,122 @@ export const SettingsView: React.FC = () => {
                             </button>
                           )}
                         </div>
+                      </form>
+                    </div>
+
+                    {/* Резервные коды восстановления MND-XXXX-XXXX */}
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3.5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
+                            <KeyRound className="w-4 h-4 text-[#0077FF] shrink-0" />
+                            <span>Резервные коды восстановления (MND-XXXX-XXXX)</span>
+                          </h2>
+                          <p className="text-xs text-[#818C99] mt-0.5 leading-relaxed">
+                            Одноразовые индивидуальные коды хранятся только в хешированном виде (PBKDF2-SHA256). Подходят для сброса забытого пароля на экране «Забыли пароль?».
+                          </p>
+                        </div>
+                        {(() => {
+                          const codes = privateData?.recoveryCodes || [];
+                          const activeCount = codes.filter(c => !c.used && Boolean(c.codeHash)).length;
+                          return (
+                            <span
+                              className={`text-[11px] font-bold px-2.5 py-1 rounded-xl shrink-0 ${
+                                activeCount > 0
+                                  ? 'bg-[#E8F9E8] text-[#2E7D32] border border-[#C8E6C9]'
+                                  : 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]'
+                              }`}
+                            >
+                              Активных: {activeCount} из {codes.length || 5}
+                            </span>
+                          );
+                        })()}
+                      </div>
+
+                      {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0 ? (
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          {privateData.recoveryCodes.map((rec, idx) => (
+                            <div
+                              key={rec.id || idx}
+                              className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs ${
+                                rec.used
+                                  ? 'bg-[#F7F8FA] border-[#E1E3E6] text-[#99A2AD]'
+                                  : 'bg-[#F0F7FF] border-[#CFE2FF] text-[#19191A]'
+                              }`}
+                            >
+                              <span
+                                className={`font-mono font-bold tracking-wide ${
+                                  rec.used ? 'line-through' : ''
+                                }`}
+                              >
+                                {rec.hint || `MND-****-**#${idx + 1}`}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
+                                  rec.used
+                                    ? 'bg-[#E5EBF1] text-[#818C99]'
+                                    : 'bg-[#0077FF]/10 text-[#0077FF]'
+                                }`}
+                              >
+                                {rec.used ? 'Использован' : 'Активен'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="p-3 rounded-xl bg-[#FFF8E1] border border-[#FFE082] text-xs text-[#6D4C00]">
+                          Для этого аккаунта резервные коды ещё не выпущены. Выпустите набор из 5 одноразовых кодов ниже и сохраните их в надёжном месте.
+                        </div>
+                      )}
+
+                      <form onSubmit={handleRegenerateRecoveryCodes} className="space-y-2.5 pt-2 border-t border-[#ECEEF2]">
+                        {privateData?.passwordHash ? (
+                          <input
+                            type="password"
+                            value={recoveryCodesPwdInput}
+                            onChange={e => setRecoveryCodesPwdInput(e.target.value)}
+                            placeholder="Текущий пароль для подтверждения выпуска кодов *"
+                            className="v7-input"
+                          />
+                        ) : privateData?.pinHash ? (
+                          <input
+                            type="password"
+                            inputMode="numeric"
+                            maxLength={8}
+                            value={recoveryCodesPinInput}
+                            onChange={e => setRecoveryCodesPinInput(e.target.value.replace(/\D/g, ''))}
+                            placeholder="Текущий 2FA PIN-код для подтверждения *"
+                            className="v7-input font-mono"
+                          />
+                        ) : null}
+
+                        {recoveryCodesError && (
+                          <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                            {recoveryCodesError}
+                          </div>
+                        )}
+                        {recoveryCodesSuccess && (
+                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                            {recoveryCodesSuccess}
+                          </div>
+                        )}
+
+                        <button
+                          type="submit"
+                          disabled={recoveryCodesBusy}
+                          className="v7-btn-secondary w-full justify-center"
+                        >
+                          {recoveryCodesBusy ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
+                          ) : (
+                            <Copy className="w-4 h-4 text-[#0077FF]" />
+                          )}
+                          <span>
+                            {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0
+                              ? 'Сгенерировать новые 5 кодов (старые станут недействительны)'
+                              : 'Выпустить 5 резервных кодов восстановления'}
+                          </span>
+                        </button>
                       </form>
                     </div>
                   </div>

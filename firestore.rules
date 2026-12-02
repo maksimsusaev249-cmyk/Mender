@@ -96,6 +96,8 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'uid', 'email', 'phone', 'pinHash', 'pinSalt',
         'passwordHash', 'passwordSalt',
+        'recoveryCodes', 'recoveryCodesUpdatedAtMs',
+        'sessionsRevokedBeforeMs', 'latestRecoverySessionId',
         'darkMode', 'notificationsEnabled', 'soundEnabled', 'twoFactorEnabled',
         'qr6CodeEnabled',
         'createdAt', 'updatedAt'
@@ -108,6 +110,10 @@ service cloud.firestore {
       && data.pinSalt is string && data.pinSalt.size() <= 64
       && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
       && (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64))
+      && (!('recoveryCodes' in data) || (data.recoveryCodes is list && data.recoveryCodes.size() <= 10 && (data.recoveryCodes.size() == 0 || data.recoveryCodes[0] is map)))
+      && (!('recoveryCodesUpdatedAtMs' in data) || (data.recoveryCodesUpdatedAtMs is int && data.recoveryCodesUpdatedAtMs >= 0))
+      && (!('sessionsRevokedBeforeMs' in data) || (data.sessionsRevokedBeforeMs is int && data.sessionsRevokedBeforeMs >= 0))
+      && (!('latestRecoverySessionId' in data) || (data.latestRecoverySessionId is string && data.latestRecoverySessionId.size() <= 128))
       && data.darkMode is bool
       && data.notificationsEnabled is bool
       && data.soundEnabled is bool
@@ -491,6 +497,36 @@ service cloud.firestore {
       && data.status is string && data.status.size() <= 20 && data.status in ['active', 'terminated']
       && (!('isCurrent' in data) || data.isCurrent is bool)
       && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
+      && (!('createdAt' in data) || data.createdAt is timestamp)
+      && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
+    function isValidRecoveryRequest(data) {
+      return data.keys().hasAll([
+        'requestId', 'userId', 'status', 'deviceName', 'username', 'expiresAtMs', 'createdAtMs'
+      ])
+      && data.keys().hasOnly([
+        'requestId', 'userId', 'uid', 'status', 'deviceName', 'requesterDevice', 'username',
+        'eligibleSessionIds', 'expiresAtMs', 'createdAtMs', 'updatedAtMs', 'respondedAtMs',
+        'approvedSessionId', 'approvedDevice', 'approvedAtMs', 'rejectedAtMs', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.requestId)
+      && isValidId(data.userId)
+      && isOwner(data.userId)
+      && (!('uid' in data) || isOwner(data.uid))
+      && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'approved', 'rejected', 'consumed', 'expired', 'locked']
+      && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 160
+      && (!('requesterDevice' in data) || (data.requesterDevice is string && data.requesterDevice.size() <= 160))
+      && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+      && (!('eligibleSessionIds' in data) || (data.eligibleSessionIds is list && data.eligibleSessionIds.size() <= 100))
+      && data.expiresAtMs is int && data.expiresAtMs > 0
+      && data.createdAtMs is int && data.createdAtMs > 0
+      && (!('updatedAtMs' in data) || data.updatedAtMs is int)
+      && (!('respondedAtMs' in data) || data.respondedAtMs is int)
+      && (!('approvedSessionId' in data) || (data.approvedSessionId is string && data.approvedSessionId.size() <= 128))
+      && (!('approvedDevice' in data) || (data.approvedDevice is string && data.approvedDevice.size() <= 160))
+      && (!('approvedAtMs' in data) || data.approvedAtMs is int)
+      && (!('rejectedAtMs' in data) || data.rejectedAtMs is int)
       && (!('createdAt' in data) || data.createdAt is timestamp)
       && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -991,6 +1027,35 @@ service cloud.firestore {
           && isOwner(userId);
       }
 
+      match /recoveryRequests/{requestId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(requestId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().userId);
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(requestId)
+          && isOwner(userId)
+          && isValidRecoveryRequest(incoming())
+          && incoming().requestId == requestId
+          && incoming().userId == userId;
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(requestId)
+          && isOwner(userId)
+          && isValidRecoveryRequest(incoming())
+          && incoming().requestId == existing().requestId
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'approvedSessionId', 'approvedDevice', 'approvedAtMs', 'rejectedAtMs', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(requestId)
+          && isOwner(userId);
+      }
+
       match /video_notifications/{notificationId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(notificationId) && isOwner(userId);
         allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().recipientId);
@@ -1047,7 +1112,10 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'pinHash', 'pinSalt', 'passwordHash', 'passwordSalt', 'twoFactorEnabled', 'qr6CodeEnabled', 'updatedAt'
+            'pinHash', 'pinSalt', 'passwordHash', 'passwordSalt',
+            'recoveryCodes', 'recoveryCodesUpdatedAtMs',
+            'sessionsRevokedBeforeMs', 'latestRecoverySessionId',
+            'twoFactorEnabled', 'qr6CodeEnabled', 'updatedAt'
           ])
           ||
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1904,6 +1972,18 @@ service cloud.firestore {
     }
 
     match /qr_link_sessions/{sessionId} {
+      allow read, write: if false;
+    }
+
+    match /auth_recovery_challenges/{challengeId} {
+      allow read, write: if false;
+    }
+
+    match /auth_recovery_lockouts/{userId} {
+      allow read, write: if false;
+    }
+
+    match /auth_login_lockouts/{userId} {
       allow read, write: if false;
     }
   }

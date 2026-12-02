@@ -79,6 +79,38 @@ export interface UserPublic {
   updatedAt?: any;
 }
 
+export interface RecoveryCodeRecord {
+  id: string;
+  codeHash: string;
+  salt: string;
+  tag: string;
+  hint: string;
+  used: boolean;
+  createdAtMs: number;
+  usedAtMs?: number;
+}
+
+export interface PasswordRecoveryRequestDoc {
+  requestId: string;
+  userId: string;
+  uid?: string;
+  status: 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired' | 'locked';
+  deviceName: string;
+  requesterDevice?: string;
+  username: string;
+  eligibleSessionIds?: string[];
+  expiresAtMs: number;
+  createdAtMs: number;
+  updatedAtMs?: number;
+  respondedAtMs?: number;
+  approvedSessionId?: string;
+  approvedDevice?: string;
+  approvedAtMs?: number;
+  rejectedAtMs?: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
 export interface UserPrivate {
   uid: string;
   email: string;
@@ -87,6 +119,10 @@ export interface UserPrivate {
   pinSalt: string;
   passwordHash?: string;
   passwordSalt?: string;
+  recoveryCodes?: RecoveryCodeRecord[];
+  recoveryCodesUpdatedAtMs?: number;
+  sessionsRevokedBeforeMs?: number;
+  latestRecoverySessionId?: string;
   darkMode: boolean;
   notificationsEnabled: boolean;
   soundEnabled: boolean;

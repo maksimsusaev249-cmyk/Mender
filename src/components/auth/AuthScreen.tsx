@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { useAuth, QrLinkSessionChallenge } from '../../context/AuthContext';
+import { useAuth, QrLinkSessionChallenge, RecoveryChallengeInfo } from '../../context/AuthContext';
+import { normalizeRecoveryCodeInput, isValidRecoveryCodeFormat } from '../../utils/crypto';
 import {
   Shield,
   Phone,
@@ -27,6 +28,9 @@ import {
   Laptop,
   Loader2,
   Smartphone,
+  User,
+  Mail,
+  XCircle,
 } from 'lucide-react';
 
 export const AuthScreen: React.FC = () => {
@@ -47,6 +51,8 @@ export const AuthScreen: React.FC = () => {
     clearAuthError,
     loginWithEmailAccount,
     requestPasswordRecoveryChallenge,
+    pollPasswordRecoveryStatus,
+    verifyRecoveryCodeStep,
     resetForgottenPassword,
     registerWithEmailAccount,
     loginWithGoogle,
@@ -63,31 +69,38 @@ export const AuthScreen: React.FC = () => {
   } = useAuth();
 
   // Начальный экран при входе:
-  // 'login' — сразу открываем удобную форму входа (по @юзеру, имени или почте)
+  // 'login' — форма входа (по @юзеру, имени или почте)
   // 'register' — форма регистрации нового аккаунта
+  // 'forgot_password' — выделенный защищённый экран «Забыли пароль?»
   // 'choice' — все способы входа
   // 'phone' — вход по номеру телефона (SMS)
   // 'qr' — привязка настольного приложения к мобильному через QR-код
-  const [entryScreen, setEntryScreen] = useState<'choice' | 'login' | 'register' | 'phone' | 'qr'>(
-    'login'
-  );
+  const [entryScreen, setEntryScreen] = useState<
+    'choice' | 'login' | 'register' | 'phone' | 'qr' | 'forgot_password'
+  >('login');
   const [loginIdentifier, setLoginIdentifier] = useState('');
   const [emailInput, setEmailInput] = useState('');
   const [passwordInput, setPasswordInput] = useState('');
-  const [isResettingPassword, setIsResettingPassword] = useState(false);
-  const [recoveryChallenge, setRecoveryChallenge] = useState<{
-    uid: string;
-    maskedHint: string;
-    requires2FaPin: boolean;
-    requiresEmailOrUsernameCheck: string;
-    otpCode: string;
-    expiresAt: number;
-  } | null>(null);
-  const [recoveryOtpInput, setRecoveryOtpInput] = useState('');
-  const [recoveryOwnerConfirmInput, setRecoveryOwnerConfirmInput] = useState('');
-  const [recoveryPin2FAInput, setRecoveryPin2FAInput] = useState('');
-  const [resetNewPassword, setResetNewPassword] = useState('');
-  const [resetConfirmPassword, setResetConfirmPassword] = useState('');
+
+  // Dedicated Forgot Password flow state (strictly following diagram steps)
+  const [forgotStep, setForgotStep] = useState<
+    'username' | 'secondary' | 'choose_method' | 'verify_identity' | 'new_password' | 'denied'
+  >('username');
+  const [forgotUsername, setForgotUsername] = useState('');
+  const [forgotSecondaryValue, setForgotSecondaryValue] = useState('');
+  const [forgotChallenge, setForgotChallenge] = useState<RecoveryChallengeInfo | null>(null);
+  const [forgotMethod, setForgotMethod] = useState<'trusted_device' | 'recovery_code'>('trusted_device');
+  const [forgotRecoveryCodeInput, setForgotRecoveryCodeInput] = useState('');
+  const [forgotTrustedStatus, setForgotTrustedStatus] = useState<
+    'pending' | 'approved' | 'rejected' | 'expired' | 'locked'
+  >('pending');
+  const [forgotApprovedLabel, setForgotApprovedLabel] = useState('');
+  const [forgotDeniedReason, setForgotDeniedReason] = useState('');
+  const [forgotDeniedCanRetryMethod, setForgotDeniedCanRetryMethod] = useState(false);
+  const [forgotAttemptsLeft, setForgotAttemptsLeft] = useState(5);
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [forgotVerifyBusy, setForgotVerifyBusy] = useState(false);
   const [emailNameInput, setEmailNameInput] = useState('');
   const [registerUsernameInput, setRegisterUsernameInput] = useState('');
   const [emailPinInput, setEmailPinInput] = useState('');
@@ -157,6 +170,75 @@ export const AuthScreen: React.FC = () => {
         }
       : null;
   }, [qrChallenge, qrStatus]);
+
+  // Poll trusted-device approval while waiting on Forgot Password identity verification step
+  useEffect(() => {
+    if (
+      entryScreen !== 'forgot_password' ||
+      forgotStep !== 'verify_identity' ||
+      forgotMethod !== 'trusted_device' ||
+      !forgotChallenge ||
+      forgotTrustedStatus !== 'pending' ||
+      forgotChallenge.authMode === 'local'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await pollPasswordRecoveryStatus(
+          forgotChallenge.challengeId,
+          forgotChallenge.recoverySecret
+        );
+        if (cancelled) return;
+        if (res.status === 'approved') {
+          setForgotTrustedStatus('approved');
+          setForgotApprovedLabel(
+            res.approvedDevice
+              ? `Подтверждено доверенным устройством: ${res.approvedDevice}`
+              : 'Подтверждено доверенным устройством'
+          );
+          setForgotStep('new_password');
+          resetMessages();
+        } else if (res.status === 'rejected') {
+          setForgotTrustedStatus('rejected');
+          setForgotDeniedReason(
+            'Владелец аккаунта отклонил запрос восстановления на доверенном устройстве.'
+          );
+          setForgotDeniedCanRetryMethod(false);
+          setForgotStep('denied');
+          resetMessages();
+        } else if (res.status === 'expired') {
+          setForgotTrustedStatus('expired');
+          setForgotDeniedReason(
+            'Срок действия запроса восстановления истёк (5 минут). Повторите процедуру заново.'
+          );
+          setForgotDeniedCanRetryMethod(false);
+          setForgotStep('denied');
+          resetMessages();
+        } else if (res.status === 'locked') {
+          setForgotTrustedStatus('locked');
+          setForgotDeniedReason(
+            'Превышен лимит попыток подбора кода. Восстановление заблокировано на 15 минут.'
+          );
+          setForgotDeniedCanRetryMethod(false);
+          setForgotStep('denied');
+          resetMessages();
+        } else if (typeof res.attemptsLeft === 'number') {
+          setForgotAttemptsLeft(res.attemptsLeft);
+        }
+      } catch {
+        // non-fatal poll failure
+      }
+    };
+
+    const timer = window.setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [entryScreen, forgotStep, forgotMethod, forgotChallenge, forgotTrustedStatus]);
 
   const cancelCurrentActiveQrSession = async () => {
     const cur = activeQrSessionRef.current;
@@ -750,23 +832,164 @@ export const AuthScreen: React.FC = () => {
     );
   }
 
-  // Case 3: Unauthenticated user — Вход по @юзеру / имени / почте и Защищённый сброс пароля
-  const handleStartRecoveryChallenge = async () => {
+  // Case 3: Unauthenticated user — Вход и выделенный экран «Забыли пароль?»
+  const openForgotPasswordScreen = (prefillIdentifier?: string) => {
     resetMessages();
-    if (!loginIdentifier.trim()) {
-      setLocalError('Сначала введите ваш @юзернейм, имя или почту');
+    const raw = String(prefillIdentifier || '').trim();
+    if (raw.includes('@') && !raw.startsWith('@')) {
+      setForgotUsername('');
+      setForgotSecondaryValue(raw);
+      setForgotStep('username');
+    } else if (raw) {
+      setForgotUsername(raw.replace(/^@/, ''));
+      setForgotSecondaryValue('');
+      setForgotStep('username');
+    } else {
+      setForgotUsername('');
+      setForgotSecondaryValue('');
+      setForgotStep('username');
+    }
+    setForgotChallenge(null);
+    setForgotRecoveryCodeInput('');
+    setForgotTrustedStatus('pending');
+    setForgotApprovedLabel('');
+    setForgotDeniedReason('');
+    setForgotDeniedCanRetryMethod(false);
+    setForgotAttemptsLeft(5);
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setEntryScreen('forgot_password');
+  };
+
+  const handleForgotUsernameSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    const cleanU = forgotUsername.trim().replace(/^@/, '').toLowerCase();
+    if (!/^[a-z0-9_]{3,40}$/.test(cleanU)) {
+      setLocalError('Введите корректный @никнейм (минимум 3 латинских символа, цифры или _)');
+      return;
+    }
+    setForgotUsername(cleanU);
+    setForgotStep('secondary');
+  };
+
+  const handleForgotSecondarySubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    const cleanU = forgotUsername.trim().replace(/^@/, '').toLowerCase();
+    const secondaryVal = forgotSecondaryValue.trim();
+    if (!cleanU || !secondaryVal) {
+      setLocalError(
+        'Укажите имя профиля или привязанную почту. Восстановление только по одному имени или никнейму запрещено.'
+      );
       return;
     }
     setIsLoading(true);
     try {
-      const challenge = await requestPasswordRecoveryChallenge(loginIdentifier.trim());
-      setRecoveryChallenge(challenge);
-      setIsResettingPassword(true);
-      setRecoveryOtpInput('');
-      setRecoveryOwnerConfirmInput('');
-      setRecoveryPin2FAInput('');
+      const info = await requestPasswordRecoveryChallenge({
+        username: cleanU,
+        secondaryValue: secondaryVal,
+      });
+      setForgotChallenge(info);
+      setForgotTrustedStatus('pending');
+      setForgotAttemptsLeft(5);
+      setForgotRecoveryCodeInput('');
+      setForgotDeniedReason('');
+      setForgotMethod(info.hasTrustedDevices ? 'trusted_device' : 'recovery_code');
+      setForgotStep('choose_method');
     } catch (err: any) {
-      setLocalError(err?.message || 'Не удалось запросить защитный код');
+      setLocalError(err?.message || 'Не удалось найти аккаунт с таким @никнеймом и именем/почтой');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleChooseRecoveryMethod = (method: 'trusted_device' | 'recovery_code') => {
+    resetMessages();
+    setForgotMethod(method);
+    setForgotStep('verify_identity');
+  };
+
+  const handleVerifyRecoveryCodeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    if (!forgotChallenge) return;
+    const normalized = normalizeRecoveryCodeInput(forgotRecoveryCodeInput);
+    if (!isValidRecoveryCodeFormat(normalized)) {
+      setLocalError('Введите резервный код формата MND-XXXX-XXXX');
+      return;
+    }
+    setForgotVerifyBusy(true);
+    try {
+      const res = await verifyRecoveryCodeStep({
+        challengeId: forgotChallenge.challengeId,
+        recoverySecret: forgotChallenge.recoverySecret,
+        recoveryCode: normalized,
+      });
+      setForgotRecoveryCodeInput(normalized);
+      setForgotApprovedLabel(`Подтверждено: одноразовый резервный код (${res.codeHint})`);
+      setForgotStep('new_password');
+    } catch (err: any) {
+      const msg = String(err?.message || 'Неверный резервный код');
+      const match = msg.match(/Осталось попыток:\s*(\d+)/);
+      if (match) {
+        setForgotAttemptsLeft(Number(match[1]));
+      }
+      if (
+        msg.includes('заблокирован') ||
+        msg.includes('Лимит 5 попыток') ||
+        msg.includes('истёк') ||
+        msg.includes('отклонён')
+      ) {
+        setForgotAttemptsLeft(0);
+        setForgotDeniedReason(msg);
+        setForgotDeniedCanRetryMethod(false);
+        setForgotStep('denied');
+        resetMessages();
+      } else {
+        setLocalError(msg);
+      }
+    } finally {
+      setForgotVerifyBusy(false);
+    }
+  };
+
+  const handleCompleteForgotReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    resetMessages();
+    if (!forgotChallenge) return;
+    if (forgotNewPassword.length < 8) {
+      setLocalError('Пароль должен содержать минимум 8 символов (буквы и цифры)');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setLocalError('Новый пароль и подтверждение не совпадают!');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      await resetForgottenPassword({
+        challengeId: forgotChallenge.challengeId,
+        recoverySecret: forgotChallenge.recoverySecret,
+        username: forgotUsername.trim(),
+        secondaryValue: forgotSecondaryValue.trim(),
+        newPassword: forgotNewPassword,
+        confirmPassword: forgotConfirmPassword,
+        recoveryCode:
+          forgotMethod === 'recovery_code' && forgotRecoveryCodeInput
+            ? normalizeRecoveryCodeInput(forgotRecoveryCodeInput)
+            : undefined,
+      });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Не удалось установить новый пароль');
+      if (msg.includes('заблокирован') || msg.includes('использован') || msg.includes('истёк')) {
+        setForgotDeniedReason(msg);
+        setForgotDeniedCanRetryMethod(false);
+        setForgotStep('denied');
+        resetMessages();
+      } else {
+        setLocalError(msg);
+      }
     } finally {
       setIsLoading(false);
     }
@@ -790,38 +1013,6 @@ export const AuthScreen: React.FC = () => {
       setLocalError('Введите ваш @юзернейм, имя или почту');
       return;
     }
-    if (isResettingPassword) {
-      if (!recoveryChallenge) {
-        await handleStartRecoveryChallenge();
-        return;
-      }
-      if (resetNewPassword.length < 8) {
-        setLocalError('Слабый пароль! Новый пароль должен содержать минимум 8 символов (буквы и цифры)');
-        return;
-      }
-      if (resetNewPassword !== resetConfirmPassword) {
-        setLocalError('Новый пароль и подтверждение не совпадают!');
-        return;
-      }
-      setIsLoading(true);
-      try {
-        await resetForgottenPassword({
-          identifier: loginIdentifier.trim(),
-          newPassword: resetNewPassword,
-          confirmPassword: resetConfirmPassword,
-          otpCode: recoveryOtpInput.trim(),
-          expectedOtpCode: recoveryChallenge.otpCode,
-          otpExpiresAt: recoveryChallenge.expiresAt,
-          pin2FA: recoveryPin2FAInput.trim(),
-          ownerConfirmInput: recoveryOwnerConfirmInput.trim(),
-        });
-      } catch (err: any) {
-        setLocalError(err?.message || 'Ошибка проверки безопасности при смене пароля');
-      } finally {
-        setIsLoading(false);
-      }
-      return;
-    }
     if (!passwordInput) {
       setLocalError('Введите пароль от аккаунта');
       return;
@@ -832,17 +1023,10 @@ export const AuthScreen: React.FC = () => {
     } catch (err: any) {
       if (err?.message === 'MAX_PASSWORD_ATTEMPTS_REACHED') {
         setPasswordInput('');
-        try {
-          const challenge = await requestPasswordRecoveryChallenge(loginIdentifier.trim());
-          setRecoveryChallenge(challenge);
-          setIsResettingPassword(true);
-          setLocalError(
-            'Использовано 5 из 5 попыток! Пройдите защитную проверку и задайте новый пароль.'
-          );
-        } catch (chErr: any) {
-          setIsResettingPassword(true);
-          setLocalError(chErr?.message || 'Пройдите проверку безопасности для смены пароля.');
-        }
+        openForgotPasswordScreen(loginIdentifier.trim());
+        setLocalError(
+          'Использовано 5 из 5 попыток входа! Используйте безопасное восстановление пароля.'
+        );
       } else {
         setLocalError(err?.message || 'Ошибка входа');
       }
@@ -1044,201 +1228,33 @@ export const AuthScreen: React.FC = () => {
               </div>
             </div>
 
-            {!isResettingPassword ? (
-              <div>
-                <div className="flex items-center justify-between mb-1.5">
-                  <label className="block text-xs font-semibold text-[#19191A]">
-                    Пароль
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (loginIdentifier.trim()) {
-                        handleStartRecoveryChallenge();
-                      } else {
-                        resetMessages();
-                        setIsResettingPassword(true);
-                      }
-                    }}
-                    className="text-xs font-semibold text-[#0077FF] hover:underline cursor-pointer"
-                  >
-                    Забыли пароль?
-                  </button>
-                </div>
-                <input
-                  type="password"
-                  value={passwordInput}
-                  onChange={e => setPasswordInput(e.target.value)}
-                  placeholder=""
-                  className="v7-input"
-                  required
-                />
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-semibold text-[#19191A]">
+                  Пароль
+                </label>
+                <button
+                  type="button"
+                  onClick={() => openForgotPasswordScreen(loginIdentifier.trim())}
+                  className="text-xs font-semibold text-[#0077FF] hover:underline cursor-pointer"
+                >
+                  Забыли пароль?
+                </button>
               </div>
-            ) : (
-              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-[#0077FF]" />
-                    <span className="text-xs font-bold text-[#19191A]">
-                      Защищённое восстановление пароля
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      resetMessages();
-                      setIsResettingPassword(false);
-                      setRecoveryChallenge(null);
-                    }}
-                    className="text-xs font-semibold text-[#0077FF] hover:underline cursor-pointer"
-                  >
-                    Вспомнил пароль
-                  </button>
-                </div>
-
-                {!recoveryChallenge ? (
-                  <div className="space-y-2">
-                    <p className="text-xs text-[#626D7A]">
-                      Для защиты аккаунта от чужого сброса пароля сначала получите одноразовый 6-значный код безопасности.
-                    </p>
-                    <button
-                      type="button"
-                      onClick={handleStartRecoveryChallenge}
-                      disabled={isLoading || !loginIdentifier.trim()}
-                      className="v7-btn text-xs py-2 justify-center"
-                    >
-                      <KeyRound className="w-4 h-4 shrink-0" />
-                      <span>Получить 6-значный защитный код</span>
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    {/* Одноразовый 6-значный код безопасности (3 минуты, макс. 3 попытки) */}
-                    <div className="p-2.5 rounded-lg bg-[#E5F1FF] border border-[#B8D9FF] text-xs text-[#19191A] flex items-center justify-between">
-                      <span>Одноразовый код безопасности (3 мин):</span>
-                      <span className="font-mono font-extrabold text-sm text-[#0077FF] tracking-widest">
-                        {recoveryChallenge.otpCode}
-                      </span>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#19191A] mb-1">
-                        1. Введите 6-значный код безопасности *
-                      </label>
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        maxLength={6}
-                        value={recoveryOtpInput}
-                        onChange={e => setRecoveryOtpInput(e.target.value.replace(/\D/g, ''))}
-                        placeholder=""
-                        className="v7-input font-mono tracking-widest"
-                        required
-                      />
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#19191A] mb-1">
-                        2. Подтвердите точный @username владельца ({recoveryChallenge.maskedHint}) *
-                      </label>
-                      <input
-                        type="text"
-                        value={recoveryOwnerConfirmInput}
-                        onChange={e => setRecoveryOwnerConfirmInput(e.target.value)}
-                        placeholder=""
-                        className="v7-input"
-                        required
-                      />
-                    </div>
-
-                    {recoveryChallenge.requires2FaPin && (
-                      <div>
-                        <label className="block text-xs font-semibold text-[#19191A] mb-1">
-                          3. Введите ваш 2FA PIN-код безопасности (4–8 цифр) *
-                        </label>
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={8}
-                          value={recoveryPin2FAInput}
-                          onChange={e => setRecoveryPin2FAInput(e.target.value.replace(/\D/g, ''))}
-                          placeholder=""
-                          className="v7-input font-mono"
-                          required
-                        />
-                      </div>
-                    )}
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#19191A] mb-1">
-                        Новый пароль (от 8 символов, буквы + цифры) *
-                      </label>
-                      <input
-                        type="password"
-                        value={resetNewPassword}
-                        onChange={e => setResetNewPassword(e.target.value)}
-                        placeholder=""
-                        className="v7-input"
-                        required
-                      />
-                      {/* Индикатор сложности пароля (4 уровня) */}
-                      <div className="mt-1.5 space-y-1">
-                        <div className="grid grid-cols-4 gap-1">
-                          {[1, 2, 3, 4].map(level => {
-                            const score = getPasswordStrengthScore(resetNewPassword);
-                            const active = score >= level;
-                            const color =
-                              score <= 1
-                                ? 'bg-[#E64646]'
-                                : score <= 2
-                                ? 'bg-[#FFA000]'
-                                : 'bg-[#4BB34B]';
-                            return (
-                              <div
-                                key={level}
-                                className={`h-1 rounded-full transition-colors ${
-                                  active ? color : 'bg-[#DCE1E6]'
-                                }`}
-                              />
-                            );
-                          })}
-                        </div>
-                        <div className="text-[11px] text-[#626D7A]">
-                          Защита: минимум 8 символов, обязательно буквы и цифры, до 3 попыток проверки кода.
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-[#19191A] mb-1">
-                        Подтвердите новый пароль *
-                      </label>
-                      <input
-                        type="password"
-                        value={resetConfirmPassword}
-                        onChange={e => setResetConfirmPassword(e.target.value)}
-                        placeholder=""
-                        className="v7-input"
-                        required
-                      />
-                    </div>
-                  </>
-                )}
-              </div>
-            )}
+              <input
+                type="password"
+                value={passwordInput}
+                onChange={e => setPasswordInput(e.target.value)}
+                placeholder=""
+                className="v7-input"
+                required
+              />
+            </div>
 
             <div className="v7-btn-list pt-1">
               <button type="submit" disabled={isLoading} className="v7-btn justify-center py-2.5">
                 <LogIn className="w-4 h-4 shrink-0" />
-                <span>
-                  {isLoading
-                    ? 'Проверка защиты...'
-                    : isResettingPassword
-                    ? recoveryChallenge
-                      ? 'Подтвердить код, сменить пароль и войти'
-                      : 'Запросить защитный код восстановления'
-                    : 'Войти в Mender'}
-                </span>
+                <span>{isLoading ? 'Проверка входа...' : 'Войти в Mender'}</span>
               </button>
 
               <button
@@ -1706,6 +1722,462 @@ export const AuthScreen: React.FC = () => {
                 <span>Отменить и войти по паролю</span>
               </button>
             </div>
+          </div>
+        )}
+
+        {/* ЭКРАН 5: ВЫДЕЛЕННОЕ БЕЗОПАСНОЕ ВОССТАНОВЛЕНИЕ ПАРОЛЯ («ЗАБЫЛИ ПАРОЛЬ?») */}
+        {entryScreen === 'forgot_password' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-sm font-bold text-[#19191A]">
+                <ShieldCheck className="w-4 h-4 text-[#0077FF]" />
+                <span>Забыли пароль?</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  resetMessages();
+                  setEntryScreen('login');
+                }}
+                className="text-xs text-[#0077FF] hover:underline flex items-center gap-1 cursor-pointer font-semibold"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Ко входу</span>
+              </button>
+            </div>
+
+            {/* Пошаговый индикатор по сценарию восстановления */}
+            <div className="grid grid-cols-5 gap-1">
+              {[
+                { key: 'username', label: '1. Никнейм' },
+                { key: 'secondary', label: '2. Имя / почта' },
+                { key: 'choose_method', label: '3. Способ' },
+                { key: 'verify_identity', label: '4. Проверка' },
+                { key: 'new_password', label: '5. Пароль' },
+              ].map((item, idx) => {
+                const order = ['username', 'secondary', 'choose_method', 'verify_identity', 'new_password'];
+                const curIdx = forgotStep === 'denied' ? 3 : order.indexOf(forgotStep);
+                const isDoneOrActive = idx <= curIdx;
+                return (
+                  <div key={item.key} className="space-y-1 text-center">
+                    <div
+                      className={`h-1 rounded-full transition-colors ${
+                        forgotStep === 'denied' && idx === 3
+                          ? 'bg-[#E64646]'
+                          : isDoneOrActive
+                          ? 'bg-[#0077FF]'
+                          : 'bg-[#DCE1E6]'
+                      }`}
+                    />
+                    <div
+                      className={`text-[10px] font-semibold truncate ${
+                        forgotStep === 'denied' && idx === 3
+                          ? 'text-[#E64646]'
+                          : isDoneOrActive
+                          ? 'text-[#0077FF]'
+                          : 'text-[#818C99]'
+                      }`}
+                    >
+                      {item.label}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {/* ПУНКТ 1: Ввести никнейм */}
+            {forgotStep === 'username' && (
+              <form onSubmit={handleForgotUsernameSubmit} className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[#E5F1FF] border border-[#DCE1E6] text-[11px] text-[#2A5885] leading-relaxed">
+                  Шаг 1 из 5 — <strong>Ввести никнейм</strong>. Для защиты от чужих сбросов восстановить аккаунт только по имени или никнейму нельзя.
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#19191A] mb-1.5">
+                    Введите никнейм (@username) *
+                  </label>
+                  <div className="relative">
+                    <AtSign className="w-4 h-4 text-[#818C99] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={forgotUsername}
+                      onChange={e => setForgotUsername(e.target.value.replace(/^@/, ''))}
+                      placeholder="например, maxim_dev"
+                      className="v7-input pl-9 font-mono"
+                      autoFocus
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="v7-btn-list pt-1">
+                  <button type="submit" className="v7-btn justify-center py-2.5">
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                    <span>Далее: указать имя или почту</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* ПУНКТ 2: Указать имя или почту */}
+            {forgotStep === 'secondary' && (
+              <form onSubmit={handleForgotSecondarySubmit} className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#E1E3E6] flex items-center justify-between text-xs">
+                  <div className="min-w-0 truncate">
+                    <span className="text-[#626D7A]">Никнейм: </span>
+                    <span className="font-bold font-mono text-[#19191A]">@{forgotUsername}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetMessages();
+                      setForgotStep('username');
+                    }}
+                    className="text-[11px] font-semibold text-[#0077FF] hover:underline shrink-0 cursor-pointer ml-2"
+                  >
+                    Изменить
+                  </button>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#E5F1FF] border border-[#DCE1E6] text-[11px] text-[#2A5885] leading-relaxed">
+                  Шаг 2 из 5 — <strong>Указать имя или почту</strong>, привязанную к аккаунту <strong>@{forgotUsername}</strong>.
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#19191A] mb-1.5">
+                    Имя профиля или привязанная почта *
+                  </label>
+                  <div className="relative">
+                    {forgotSecondaryValue.includes('@') ? (
+                      <Mail className="w-4 h-4 text-[#818C99] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    ) : (
+                      <User className="w-4 h-4 text-[#818C99] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
+                    <input
+                      type="text"
+                      value={forgotSecondaryValue}
+                      onChange={e => setForgotSecondaryValue(e.target.value)}
+                      placeholder="name@example.com или Максим"
+                      className="v7-input pl-9"
+                      autoFocus
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div className="v7-btn-list pt-1">
+                  <button type="submit" disabled={isLoading} className="v7-btn justify-center py-2.5">
+                    <ArrowRight className="w-4 h-4 shrink-0" />
+                    <span>{isLoading ? 'Поиск аккаунта...' : 'Далее: выбрать способ подтверждения'}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* ПУНКТ 3: Выбрать способ подтверждения (Доверенное устройство / Резервный код MND) */}
+            {forgotStep === 'choose_method' && forgotChallenge && (
+              <div className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#E1E3E6] flex items-center justify-between text-xs">
+                  <div className="min-w-0 truncate">
+                    <span className="font-bold text-[#19191A]">@{forgotUsername}</span>
+                    <span className="text-[#626D7A] ml-1.5">({forgotSecondaryValue})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetMessages();
+                      setForgotStep('secondary');
+                      setForgotChallenge(null);
+                    }}
+                    className="text-[11px] font-semibold text-[#0077FF] hover:underline shrink-0 cursor-pointer ml-2"
+                  >
+                    Изменить
+                  </button>
+                </div>
+
+                <div className="text-xs font-bold text-[#19191A]">
+                  Выберите способ подтверждения личности:
+                </div>
+
+                <div className="space-y-2.5">
+                  <button
+                    type="button"
+                    onClick={() => handleChooseRecoveryMethod('trusted_device')}
+                    className="w-full p-3.5 rounded-2xl bg-[#F7F9FC] hover:bg-[#E5F1FF] border border-[#E1E3E6] text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                      <Smartphone className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-[#19191A]">Доверенное устройство</div>
+                      <div className="text-[11px] text-[#626D7A] mt-0.5">
+                        {forgotChallenge.hasTrustedDevices
+                          ? `Подтвердить на одном из активных устройств (${forgotChallenge.trustedDevicesCount})`
+                          : 'Сейчас нет активных доверенных устройств'}
+                      </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => handleChooseRecoveryMethod('recovery_code')}
+                    className="w-full p-3.5 rounded-2xl bg-[#F7F9FC] hover:bg-[#E5F1FF] border border-[#E1E3E6] text-left flex items-center gap-3 cursor-pointer transition-colors"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                      <KeyRound className="w-5 h-5" />
+                    </div>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-[#19191A]">Резервный код MND</div>
+                      <div className="text-[11px] text-[#626D7A] mt-0.5">
+                        Одноразовый код MND-XXXX-XXXX (доступно: {forgotChallenge.unusedRecoveryCodesCount})
+                      </div>
+                    </div>
+                    <ArrowRight className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* ПУНКТ 4: Проверка личности */}
+            {forgotStep === 'verify_identity' && forgotChallenge && (
+              <div className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#E1E3E6] flex items-center justify-between text-xs">
+                  <span className="font-semibold text-[#19191A]">
+                    Проверка личности:{' '}
+                    <span className="text-[#0077FF]">
+                      {forgotMethod === 'trusted_device'
+                        ? 'Доверенное устройство'
+                        : 'Резервный код MND'}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetMessages();
+                      setForgotStep('choose_method');
+                    }}
+                    className="text-[11px] font-semibold text-[#0077FF] hover:underline shrink-0 cursor-pointer ml-2"
+                  >
+                    Другой способ
+                  </button>
+                </div>
+
+                {forgotMethod === 'trusted_device' ? (
+                  <div className="p-4 rounded-2xl bg-[#F7F9FC] border border-[#E1E3E6] text-center space-y-3">
+                    {forgotChallenge.hasTrustedDevices ? (
+                      <>
+                        <div className="w-12 h-12 rounded-2xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                          <Loader2 className="w-6 h-6 animate-spin" />
+                        </div>
+                        <div className="space-y-1">
+                          <div className="text-xs font-bold text-[#19191A]">
+                            Ожидаем подтверждения личности ({forgotChallenge.trustedDevicesCount} устр.)
+                          </div>
+                          <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                            Откройте Mender на телефоне или компьютере, где вы уже вошли в этот аккаунт, и нажмите <strong>«Подтвердить восстановление»</strong>.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleChooseRecoveryMethod('recovery_code')}
+                          className="text-xs font-semibold text-[#0077FF] hover:underline cursor-pointer"
+                        >
+                          Использовать резервный код MND-XXXX-XXXX
+                        </button>
+                      </>
+                    ) : (
+                      <div className="space-y-2.5">
+                        <div className="text-xs font-bold text-[#19191A]">
+                          Нет активных доверенных устройств
+                        </div>
+                        <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                          Сейчас к этому аккаунту не привязано ни одного активного доверенного сеанса. Используйте резервный код MND-XXXX-XXXX.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => handleChooseRecoveryMethod('recovery_code')}
+                          className="v7-btn justify-center text-xs py-2"
+                        >
+                          <KeyRound className="w-4 h-4 shrink-0" />
+                          <span>Перейти к вводу кода MND</span>
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <form onSubmit={handleVerifyRecoveryCodeSubmit} className="space-y-3">
+                    <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#E1E3E6] space-y-2">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-[#626D7A]">
+                          Активных кодов:{' '}
+                          <strong className="text-[#19191A]">
+                            {forgotChallenge.unusedRecoveryCodesCount}
+                          </strong>
+                        </span>
+                        <span className="text-[#626D7A]">
+                          Осталось попыток:{' '}
+                          <strong className={forgotAttemptsLeft <= 2 ? 'text-[#E64646]' : 'text-[#19191A]'}>
+                            {forgotAttemptsLeft} из 5
+                          </strong>
+                        </span>
+                      </div>
+
+                      <label className="block text-xs font-semibold text-[#19191A]">
+                        Индивидуальный резервный код MND-XXXX-XXXX *
+                      </label>
+                      <input
+                        type="text"
+                        value={forgotRecoveryCodeInput}
+                        onChange={e =>
+                          setForgotRecoveryCodeInput(normalizeRecoveryCodeInput(e.target.value))
+                        }
+                        placeholder="MND-XXXX-XXXX"
+                        maxLength={13}
+                        className="v7-input font-mono tracking-wider text-center font-bold uppercase"
+                        autoFocus
+                        required
+                      />
+                      <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                        Одноразовый код хранится только в хешированном виде и будет аннулирован сразу после установки нового пароля.
+                      </p>
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={forgotVerifyBusy || !forgotRecoveryCodeInput.trim()}
+                      className="v7-btn justify-center py-2.5"
+                    >
+                      <ShieldCheck className="w-4 h-4 shrink-0" />
+                      <span>
+                        {forgotVerifyBusy ? 'Проверка личности...' : 'Подтвердить личность'}
+                      </span>
+                    </button>
+                  </form>
+                )}
+              </div>
+            )}
+
+            {/* ПУНКТ 5 (ДА): Создать новый пароль -> Аннулировать код -> Войти в Mender */}
+            {forgotStep === 'new_password' && forgotChallenge && (
+              <form onSubmit={handleCompleteForgotReset} className="space-y-3.5">
+                <div className="p-3 rounded-xl bg-[#E8F8E8] border border-[#4BB34B]/40 text-[#2E7D32] text-xs font-semibold flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span>{forgotApprovedLabel || 'Подтверждение успешно — создайте новый пароль'}</span>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#19191A] mb-1">
+                    Создать новый пароль (минимум 8 символов, буквы и цифры) *
+                  </label>
+                  <input
+                    type="password"
+                    value={forgotNewPassword}
+                    onChange={e => setForgotNewPassword(e.target.value)}
+                    placeholder="Придумайте надёжный пароль"
+                    className="v7-input"
+                    autoFocus
+                    required
+                  />
+                  <div className="mt-1.5 grid grid-cols-4 gap-1">
+                    {[1, 2, 3, 4].map(level => {
+                      const score = getPasswordStrengthScore(forgotNewPassword);
+                      const active = score >= level;
+                      const color =
+                        score <= 1
+                          ? 'bg-[#E64646]'
+                          : score <= 2
+                          ? 'bg-[#FFA000]'
+                          : 'bg-[#4BB34B]';
+                      return (
+                        <div
+                          key={level}
+                          className={`h-1 rounded-full transition-colors ${
+                            active ? color : 'bg-[#DCE1E6]'
+                          }`}
+                        />
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-[#19191A] mb-1">
+                    Повторите новый пароль *
+                  </label>
+                  <input
+                    type="password"
+                    value={forgotConfirmPassword}
+                    onChange={e => setForgotConfirmPassword(e.target.value)}
+                    placeholder="Повторите новый пароль"
+                    className="v7-input"
+                    required
+                  />
+                </div>
+
+                <div className="p-2.5 rounded-xl bg-[#F7F9FC] border border-[#E1E3E6] text-[11px] text-[#626D7A] leading-relaxed">
+                  После сохранения нового пароля использованный код будет аннулирован, прочие активные сеансы отозваны, а вы сразу войдёте в Mender.
+                </div>
+
+                <button type="submit" disabled={isLoading} className="v7-btn justify-center py-2.5">
+                  <Lock className="w-4 h-4 shrink-0" />
+                  <span>{isLoading ? 'Сохранение и вход...' : 'Установить пароль и войти в Mender'}</span>
+                </button>
+              </form>
+            )}
+
+            {/* ПУНКТ 5 (НЕТ): Отказать в восстановлении */}
+            {forgotStep === 'denied' && (
+              <div className="space-y-3.5">
+                <div className="p-4 rounded-2xl bg-[#FFEAEA] border border-[#E64646]/35 text-center space-y-2.5">
+                  <div className="w-11 h-11 rounded-2xl bg-[#E64646]/15 text-[#E64646] flex items-center justify-center mx-auto">
+                    <XCircle className="w-6 h-6" />
+                  </div>
+                  <div className="text-sm font-bold text-[#C62828]">
+                    Отказано в восстановлении
+                  </div>
+                  <p className="text-xs text-[#8E2424] leading-relaxed">
+                    {forgotDeniedReason ||
+                      'Подтверждение личности не пройдено. Доступ к смене пароля заблокирован.'}
+                  </p>
+                </div>
+
+                <div className="v7-btn-list">
+                  {forgotDeniedCanRetryMethod && forgotChallenge && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        resetMessages();
+                        setForgotStep('choose_method');
+                      }}
+                      className="v7-btn justify-center py-2.5"
+                    >
+                      <KeyRound className="w-4 h-4 shrink-0" />
+                      <span>Выбрать другой способ подтверждения</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => openForgotPasswordScreen(forgotUsername)}
+                    className="v7-btn-secondary justify-center"
+                  >
+                    <RefreshCw className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span>Начать восстановление заново</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      resetMessages();
+                      setEntryScreen('login');
+                    }}
+                    className="v7-btn-secondary justify-center"
+                  >
+                    <ArrowLeft className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span>Вернуться ко входу</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
 

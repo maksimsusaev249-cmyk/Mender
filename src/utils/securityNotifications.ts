@@ -326,11 +326,41 @@ export async function sendSecurityEventNotification(
     | { type: 'qr6_toggled'; enabled: boolean }
     | { type: 'sessions_terminated' }
     | { type: 'suspicious_reported'; reportedDevice?: string }
+    | { type: 'password_recovered'; methodLabel: string; revokedCount: number }
+    | { type: 'recovery_codes_regenerated'; count: number }
     | { type: 'audit'; summary: SecurityStatusSummary }
 ): Promise<Message | null> {
   if (!uid) return null;
   const nowStr = formatNowMSK();
   const device = getDeviceDetailsString();
+
+  if (event.type === 'password_recovered') {
+    return sendSecurityBotMessage({
+      uid,
+      messageIdPrefix: 'msg_rec_done',
+      lastPreviewText: `🛡️ Пароль восстановлен • отозвано сеансов: ${event.revokedCount}`,
+      content:
+        `🛡️ Пароль аккаунта успешно восстановлен и обновлён\n\n` +
+        `• Способ подтверждения: ${event.methodLabel}\n` +
+        `• Новое устройство: ${device}\n` +
+        `• Отозвано прежних активных сеансов: ${event.revokedCount}\n` +
+        `• Время: ${nowStr}\n\n` +
+        `Все остальные сеансы завершены, использованный резервный код (если применялся) аннулирован.`,
+    });
+  }
+
+  if (event.type === 'recovery_codes_regenerated') {
+    return sendSecurityBotMessage({
+      uid,
+      messageIdPrefix: 'msg_rc',
+      lastPreviewText: `🔑 Выпущены новые резервные коды (${event.count} шт.)`,
+      content:
+        `🔑 Выпущен новый набор резервных кодов восстановления (${event.count} шт.)\n\n` +
+        `• Устройство: ${device}\n` +
+        `• Время: ${nowStr}\n` +
+        `• Все предыдущие резервные коды полностью аннулированы.`,
+    });
+  }
 
   if (event.type === 'qr_6code') {
     return sendSecurityBotMessage({

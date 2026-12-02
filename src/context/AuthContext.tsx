@@ -53,6 +53,8 @@ import {
   PrivacyLevel,
   UserStatus,
   UserSessionDoc,
+  RecoveryCodeRecord,
+  PasswordRecoveryRequestDoc,
 } from '../types';
 import {
   generateSalt,
@@ -62,6 +64,10 @@ import {
   verifyPasswordHash,
   deriveUidFromEmail,
   sanitizeId,
+  generateUniqueRecoveryCodesClient,
+  findMatchingRecoveryCodeClient,
+  normalizeRecoveryCodeInput,
+  isValidRecoveryCodeFormat,
 } from '../utils/crypto';
 import { uploadMediaFile } from '../utils/media';
 import {
@@ -221,6 +227,37 @@ export interface BackendHealthStatus {
   error?: string;
 }
 
+export interface RecoveryChallengeInfo {
+  challengeId: string;
+  recoverySecret: string;
+  challengeToken: string;
+  expiresAt: number;
+  ttlSeconds: number;
+  hasTrustedDevices: boolean;
+  trustedDevicesCount: number;
+  hasRecoveryCodes: boolean;
+  unusedRecoveryCodesCount: number;
+  authMode: 'firebase_custom_token' | 'session_relay' | 'local';
+}
+
+export interface RecoveryStatusResult {
+  status: 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired' | 'locked';
+  expiresAt?: number;
+  attemptsLeft?: number;
+  verifiedMethod?: 'trusted_device' | 'recovery_code';
+  approvedDevice?: string;
+}
+
+export interface PendingRecoveryRequestItem {
+  challengeId: string;
+  uid: string;
+  requesterDevice: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  status: string;
+  source: 'firestore' | 'server' | 'local';
+}
+
 interface AuthContextType {
   firebaseUser: SessionUser | FirebaseUser | null;
   profile: UserPublic | null;
@@ -293,24 +330,34 @@ interface AuthContextType {
       confirmUsername?: string;
     }
   ) => Promise<void>;
-  requestPasswordRecoveryChallenge: (identifier: string) => Promise<{
-    uid: string;
-    maskedHint: string;
-    requires2FaPin: boolean;
-    requiresEmailOrUsernameCheck: string;
-    otpCode: string;
-    expiresAt: number;
-  }>;
+  newlyIssuedRecoveryCodes: string[];
+  dismissNewlyIssuedRecoveryCodes: () => void;
+  regenerateRecoveryCodes: (params?: { currentPassword?: string; pin2FA?: string }) => Promise<string[]>;
+  pendingRecoveryRequests: PendingRecoveryRequestItem[];
+  respondToRecoveryRequest: (challengeId: string, decision: 'approve' | 'reject') => Promise<void>;
+  requestPasswordRecoveryChallenge: (params: {
+    username: string;
+    email?: string;
+    displayName?: string;
+    secondaryValue?: string;
+  }) => Promise<RecoveryChallengeInfo>;
+  pollPasswordRecoveryStatus: (challengeId: string, recoverySecret: string) => Promise<RecoveryStatusResult>;
+  verifyRecoveryCodeStep: (params: {
+    challengeId: string;
+    recoverySecret: string;
+    recoveryCode: string;
+  }) => Promise<{ verifiedMethod: 'recovery_code'; codeHint: string }>;
   resetForgottenPassword: (params: {
-    identifier: string;
+    challengeId: string;
+    recoverySecret: string;
+    username: string;
+    email?: string;
+    displayName?: string;
+    secondaryValue?: string;
     newPassword: string;
     confirmPassword: string;
-    otpCode: string;
-    expectedOtpCode: string;
-    otpExpiresAt: number;
-    pin2FA?: string;
-    ownerConfirmInput?: string;
-  }) => Promise<void>;
+    recoveryCode?: string;
+  }) => Promise<{ revokedSessionsCount: number; remainingRecoveryCodesCount: number }>;
   setupOrChangePin: (newPin: string, currentPin?: string) => Promise<void>;
   verifySessionPin: (pin: string) => Promise<boolean>;
   resetPinWithReauth: (
@@ -369,8 +416,33 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [firebaseUser, setFirebaseUser] = useState<SessionUser | FirebaseUser | null>(null);
-  const recoveryChallengeTokensRef = React.useRef<Map<string, string>>(new Map());
+  const recoverySessionStateRef = React.useRef<
+    Map<
+      string,
+      {
+        uid: string;
+        username: string;
+        email: string;
+        recoverySecret: string;
+        challengeToken: string;
+        mode: 'firebase_custom_token' | 'session_relay' | 'local';
+      }
+    >
+  >(new Map());
+  const sessionCreatedAtMsRef = React.useRef<number>((() => {
+    try {
+      const stored = Number(localStorage.getItem('mender_current_session_created_at_ms') || '0');
+      if (stored > 0) return stored;
+      const now = Date.now();
+      localStorage.setItem('mender_current_session_created_at_ms', String(now));
+      return now;
+    } catch {
+      return Date.now();
+    }
+  })());
   const googlePopupInFlightRef = React.useRef<boolean>(false);
+  const [newlyIssuedRecoveryCodes, setNewlyIssuedRecoveryCodes] = useState<string[]>([]);
+  const [pendingRecoveryRequests, setPendingRecoveryRequests] = useState<PendingRecoveryRequestItem[]>([]);
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
   const [blocks, setBlocks] = useState<UserBlock[]>([]);
@@ -382,6 +454,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!sid) {
       sid = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       localStorage.setItem('mender_current_session_id', sid);
+      try {
+        localStorage.setItem('mender_current_session_created_at_ms', String(Date.now()));
+      } catch {
+        // ignore
+      }
     }
     return sid;
   });
@@ -938,6 +1015,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           snap => {
             if (snap.exists()) {
               const data = snap.data() as UserPrivate;
+              const revokedBefore = Number(data.sessionsRevokedBeforeMs || 0);
+              if (
+                revokedBefore > sessionCreatedAtMsRef.current &&
+                currentSessionId !== data.latestRecoverySessionId &&
+                !snap.metadata.fromCache
+              ) {
+                setAuthError(
+                  'Пароль аккаунта был восстановлен с другого устройства — этот сеанс завершён для безопасности.'
+                );
+                void logout();
+                return;
+              }
               setPrivateData(data);
               try {
                 localStorage.setItem(offlinePrivateKey, JSON.stringify(data));
@@ -1146,6 +1235,50 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       `users/${uid}/activeSessions`
     );
 
+    // Watch trusted-device password recovery requests targeted at this account
+    const recReqQuery = query(
+      collection(db, 'users', uid, 'recoveryRequests'),
+      where('userId', '==', uid),
+      where('status', '==', 'pending')
+    );
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          recReqQuery,
+          snap => {
+            const nowMs = Date.now();
+            const activeReqs: PendingRecoveryRequestItem[] = snap.docs
+              .map(d => d.data() as PasswordRecoveryRequestDoc)
+              .filter(r => r.status === 'pending' && Number(r.expiresAtMs || 0) > nowMs)
+              .filter(
+                r =>
+                  !Array.isArray(r.eligibleSessionIds) ||
+                  r.eligibleSessionIds.length === 0 ||
+                  r.eligibleSessionIds.includes(currentSessionId)
+              )
+              .map(r => ({
+                challengeId: r.requestId,
+                uid: r.uid || r.userId || uid,
+                requesterDevice: r.requesterDevice || r.deviceName || 'Новое устройство',
+                createdAtMs: Number(r.createdAtMs || nowMs),
+                expiresAtMs: Number(r.expiresAtMs || nowMs + 300_000),
+                status: r.status,
+                source: 'firestore' as const,
+              }));
+            setPendingRecoveryRequests(prev => {
+              const serverOnly = prev.filter(p => p.source !== 'firestore' && p.expiresAtMs > nowMs);
+              const byId = new Map<string, PendingRecoveryRequestItem>();
+              serverOnly.forEach(item => byId.set(item.challengeId, item));
+              activeReqs.forEach(item => byId.set(item.challengeId, item));
+              return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+            });
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      `users/${uid}/recoveryRequests`
+    );
+
     return () => {
       disposed = true;
       retryTimers.forEach(t => window.clearTimeout(t));
@@ -1159,6 +1292,106 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       activeUnsubs.clear();
     };
   }, [firebaseUser?.uid, currentSessionId]);
+
+  // Background relay sync (recovery codes + trusted session IDs) & trusted-device recovery polling
+  useEffect(() => {
+    if (!firebaseUser || !profile || !privateData) return;
+    if (!isCloudAuthUser(firebaseUser.uid) || !auth.currentUser) return;
+
+    let cancelled = false;
+    const syncAndPoll = async () => {
+      try {
+        const curUser = auth.currentUser;
+        if (!curUser || cancelled) return;
+        const idToken = await curUser.getIdToken();
+        if (!idToken || cancelled) return;
+
+        const syncRes = await fetch(resolveApiUrl('/api/auth/recovery-codes/sync'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            username: profile.username,
+            email: privateData.email,
+            displayName: profile.displayName,
+            avatarUrl: profile.avatarUrl,
+            recoveryCodes: privateData.recoveryCodes || [],
+            activeSessionIds: Array.from(
+              new Set([currentSessionId, ...userSessions.map(s => s.sessionId).filter(Boolean)])
+            ),
+          }),
+        }).catch(() => null);
+
+        if (syncRes && syncRes.ok) {
+          const syncData = (await syncRes.json().catch(() => null)) as {
+            sessionsRevokedBeforeMs?: number;
+            latestRecoverySessionId?: string;
+          } | null;
+          if (
+            syncData &&
+            Number(syncData.sessionsRevokedBeforeMs || 0) > sessionCreatedAtMsRef.current &&
+            currentSessionId !== syncData.latestRecoverySessionId
+          ) {
+            setAuthError(
+              'Пароль аккаунта был восстановлен с другого устройства — этот сеанс завершён.'
+            );
+            void logout();
+            return;
+          }
+        }
+
+        const pendingRes = await fetch(
+          resolveApiUrl(`/api/auth/recovery/pending?sessionId=${encodeURIComponent(currentSessionId)}`),
+          {
+            headers: { Authorization: `Bearer ${idToken}` },
+          }
+        ).catch(() => null);
+
+        if (pendingRes && pendingRes.ok && !cancelled) {
+          const pendingJson = (await pendingRes.json().catch(() => null)) as {
+            requests?: Array<{
+              challengeId: string;
+              uid: string;
+              requesterDevice: string;
+              createdAtMs: number;
+              expiresAtMs: number;
+              status: string;
+            }>;
+          } | null;
+          if (pendingJson && Array.isArray(pendingJson.requests)) {
+            const nowMs = Date.now();
+            setPendingRecoveryRequests(prev => {
+              const firestoreOnly = prev.filter(p => p.source === 'firestore' && p.expiresAtMs > nowMs);
+              const byId = new Map<string, PendingRecoveryRequestItem>();
+              pendingJson.requests!.forEach(r =>
+                byId.set(r.challengeId, { ...r, source: 'server' })
+              );
+              firestoreOnly.forEach(r => byId.set(r.challengeId, r));
+              return Array.from(byId.values()).sort((a, b) => b.createdAtMs - a.createdAtMs);
+            });
+          }
+        }
+      } catch {
+        // non-fatal background poll
+      }
+    };
+
+    void syncAndPoll();
+    const timer = window.setInterval(syncAndPoll, 6000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [
+    firebaseUser?.uid,
+    profile?.username,
+    privateData?.email,
+    privateData?.recoveryCodesUpdatedAtMs,
+    currentSessionId,
+    userSessions.length,
+  ]);
 
   /**
    * Вход в существующий аккаунт по:
@@ -1306,12 +1539,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return { uid, normalizedEmail, pubDoc, privDoc };
   };
 
+  const markSessionCreatedNow = () => {
+    const nowMs = Date.now();
+    sessionCreatedAtMsRef.current = nowMs;
+    try {
+      localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
+    } catch {
+      // ignore
+    }
+  };
+
   const persistDirectSessionUser = (
     sessionUser: SessionUser,
     requires2FaPin: boolean,
     publicProfileDoc?: UserPublic | null,
     privateProfileDoc?: UserPrivate | null
   ) => {
+    markSessionCreatedNow();
     try {
       localStorage.setItem(EMAIL_SESSION_STORAGE_KEY, JSON.stringify(sessionUser));
       if (publicProfileDoc) {
@@ -1451,6 +1695,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
       }
 
+      markSessionCreatedNow();
       const cred = await signInWithCustomToken(auth, data.customToken);
       setFirebaseUser(cred.user);
       sendSystemLoginSecurityNotification(data.uid).catch(() => {});
@@ -1464,6 +1709,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (looksLikeRealEmail) {
       try {
         const cred = await signInWithEmailAndPassword(auth, lowered, rawPassword);
+        markSessionCreatedNow();
         localStorage.setItem(getPinAttemptsStorageKey(attemptScope), '0');
         localStorage.removeItem(getPinLockoutStorageKey(attemptScope));
         localStorage.setItem(getPinAttemptsStorageKey(cred.user.uid), '0');
@@ -1661,6 +1907,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         error?: string;
         customToken?: string;
         uid?: string;
+        recoveryCodes?: string[];
       };
 
       if (responseStatus < 200 || responseStatus >= 300 || !data.customToken || !data.uid) {
@@ -1669,6 +1916,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         throw new Error(msg);
       }
 
+      if (Array.isArray(data.recoveryCodes) && data.recoveryCodes.length > 0) {
+        setNewlyIssuedRecoveryCodes(data.recoveryCodes);
+      }
+      sessionCreatedAtMsRef.current = Date.now();
+      try {
+        localStorage.setItem('mender_current_session_created_at_ms', String(sessionCreatedAtMsRef.current));
+      } catch {
+        // ignore
+      }
       setIsPinVerified(true);
       sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
       const cred = await signInWithCustomToken(auth, data.customToken);
@@ -1738,6 +1994,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const passwordHash = await hashPassword(password, passwordSalt);
         const pinSalt = cleanPin ? generateSalt(16) : '';
         const pinHash = cleanPin ? await hashPin(cleanPin, pinSalt) : '';
+        const { plaintextCodes: recoveryPlaintext, records: recoveryCodeRecords } =
+          await generateUniqueRecoveryCodesClient(5);
         const nowMs = Date.now();
         const nowTs = { seconds: Math.floor(nowMs / 1000) };
 
@@ -1764,6 +2022,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           pinSalt,
           passwordHash,
           passwordSalt,
+          recoveryCodes: recoveryCodeRecords,
+          recoveryCodesUpdatedAtMs: nowMs,
           darkMode: false,
           notificationsEnabled: true,
           soundEnabled: true,
@@ -1780,6 +2040,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         setProfile(publicDoc);
         setPrivateData(privateDoc);
+        setNewlyIssuedRecoveryCodes(recoveryPlaintext);
+        sessionCreatedAtMsRef.current = nowMs;
+        try {
+          localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
+        } catch {
+          // ignore
+        }
         setIsPinVerified(true);
         sessionStorage.setItem(getPinVerifiedStorageKey(fbUid), 'true');
 
@@ -1880,6 +2147,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const passwordHash = await hashPassword(password, passwordSalt);
       const pinSalt = cleanPin ? generateSalt(16) : '';
       const pinHash = cleanPin ? await hashPin(cleanPin, pinSalt) : '';
+      const { plaintextCodes: localRecoveryPlaintext, records: localRecoveryRecords } =
+        await generateUniqueRecoveryCodesClient(5);
       const nowMs = Date.now();
       const nowTs = { seconds: Math.floor(nowMs / 1000) };
 
@@ -1907,6 +2176,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pinSalt,
         passwordHash,
         passwordSalt,
+        recoveryCodes: localRecoveryRecords,
+        recoveryCodesUpdatedAtMs: nowMs,
         darkMode: false,
         notificationsEnabled: true,
         soundEnabled: true,
@@ -1936,6 +2207,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         });
         await batch.commit();
+      }
+
+      setNewlyIssuedRecoveryCodes(localRecoveryPlaintext);
+      sessionCreatedAtMsRef.current = nowMs;
+      try {
+        localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
+      } catch {
+        // ignore
       }
 
       persistDirectSessionUser(
@@ -2166,6 +2445,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const cred = await signInWithPopup(auth, googleProvider);
       if (cred?.user) {
+        markSessionCreatedNow();
         setIsPinVerified(false);
         sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
         setFirebaseUser(cred.user);
@@ -2595,174 +2875,209 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  /**
-   * Шаг 1 защиты «Забыли пароль»:
-   * Проверяет блокировку от перебора, находит аккаунт, формирует криптографический 6-значный код (OTP)
-   * со сроком действия 3 минуты и определяет, требуется ли 2FA PIN-код или подтверждение точного @username/почты.
-   */
-  const requestPasswordRecoveryChallenge = async (rawIdentifier: string) => {
+  const dismissNewlyIssuedRecoveryCodes = () => {
+    setNewlyIssuedRecoveryCodes([]);
+  };
+
+  const regenerateRecoveryCodes = async (params?: {
+    currentPassword?: string;
+    pin2FA?: string;
+  }): Promise<string[]> => {
+    if (!firebaseUser || !privateData) {
+      throw new Error('Вы не авторизованы в аккаунте');
+    }
     setAuthError(null);
-    const trimmed = rawIdentifier.trim();
-    if (!trimmed) {
-      const msg = 'Введите ваш @юзернейм, имя или почту';
-      setAuthError(msg);
-      throw new Error(msg);
+    const uid = firebaseUser.uid;
+    const currentPassword = String(params?.currentPassword || '');
+    const cleanPin = String(params?.pin2FA || '').replace(/\D/g, '');
+
+    if (privateData.passwordHash && privateData.passwordSalt) {
+      if (!currentPassword) {
+        throw new Error('Введите текущий пароль для перевыпуска резервных кодов');
+      }
+      const pwdOk = await verifyPasswordHash(
+        currentPassword,
+        privateData.passwordSalt,
+        privateData.passwordHash
+      );
+      if (!pwdOk) {
+        throw new Error('Неверный текущий пароль!');
+      }
+    } else if (privateData.pinHash && privateData.pinSalt) {
+      if (cleanPin.length < 4) {
+        throw new Error('Введите текущий 2FA PIN-код');
+      }
+      const pinOk = await verifyPinHash(cleanPin, privateData.pinSalt, privateData.pinHash);
+      if (!pinOk) {
+        throw new Error('Неверный 2FA PIN-код!');
+      }
     }
 
-    const recoveryScope = sanitizeId(`rec_${trimmed.toLowerCase()}`);
-    const recoveryLockKey = `mender_recovery_lock_${recoveryScope}`;
-    const lockUntil = Number(localStorage.getItem(recoveryLockKey) || '0');
-    if (lockUntil > Date.now()) {
-      const sec = Math.ceil((lockUntil - Date.now()) / 1000);
-      const msg = `Слишком много неверных попыток восстановления! Подождите ${sec} сек.`;
+    if (isCloudAuthUser(uid) && auth.currentUser && backendHealth.customAuthConfigured) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        const res = await fetch(resolveApiUrl('/api/auth/recovery-codes/regenerate'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ currentPassword, pin2FA: cleanPin }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          error?: string;
+          recoveryCodes?: string[];
+        };
+        if (res.ok && Array.isArray(data.recoveryCodes) && data.recoveryCodes.length > 0) {
+          setNewlyIssuedRecoveryCodes(data.recoveryCodes);
+          sendSecurityEventNotification(uid, {
+            type: 'recovery_codes_regenerated',
+            count: data.recoveryCodes.length,
+          }).catch(() => {});
+          return data.recoveryCodes;
+        }
+        if (res.status === 400 || res.status === 401) {
+          throw new Error(data.error || 'Неверные учётные данные');
+        }
+      } catch (err: any) {
+        if (err?.message && (err.message.includes('Неверный') || err.message.includes('Введите'))) {
+          throw err;
+        }
+      }
+    }
+
+    // Client / Firestore direct generation
+    const { plaintextCodes, records } = await generateUniqueRecoveryCodesClient(5);
+    const nowMs = Date.now();
+    const updatedPriv: UserPrivate = {
+      ...privateData,
+      recoveryCodes: records,
+      recoveryCodesUpdatedAtMs: nowMs,
+      updatedAt: { seconds: Math.floor(nowMs / 1000) },
+    };
+    setPrivateData(updatedPriv);
+
+    const localAccounts = readLocalAccountsMap();
+    if (localAccounts[uid]) {
+      localAccounts[uid] = {
+        ...localAccounts[uid],
+        privateDoc: {
+          ...localAccounts[uid].privateDoc,
+          recoveryCodes: records,
+          recoveryCodesUpdatedAtMs: nowMs,
+          updatedAtMs: nowMs,
+        },
+      };
+      writeLocalAccountsMap(localAccounts);
+    }
+    try {
+      localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(updatedPriv));
+    } catch {
+      // ignore
+    }
+
+    if (isCloudAuthUser(uid)) {
+      await updateDoc(doc(db, 'users_private', uid), {
+        recoveryCodes: records,
+        recoveryCodesUpdatedAtMs: nowMs,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    sendSecurityEventNotification(uid, {
+      type: 'recovery_codes_regenerated',
+      count: plaintextCodes.length,
+    }).catch(() => {});
+    setNewlyIssuedRecoveryCodes(plaintextCodes);
+    return plaintextCodes;
+  };
+
+  const respondToRecoveryRequest = async (
+    challengeId: string,
+    decision: 'approve' | 'reject'
+  ): Promise<void> => {
+    if (!firebaseUser) return;
+    const uid = firebaseUser.uid;
+    const deviceName = getDeviceDetailsString();
+
+    if (isCloudAuthUser(uid) && auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken();
+      const res = await fetch(resolveApiUrl('/api/auth/recovery/device-respond'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          challengeId,
+          decision,
+          sessionId: currentSessionId,
+          deviceName,
+        }),
+      }).catch(() => null);
+
+      const data = res ? ((await res.json().catch(() => ({}))) as { error?: string }) : {};
+      if (res && !res.ok && !shouldUseDirectFirestoreFallback(res.status, data)) {
+        throw new Error(data.error || 'Не удалось отправить ответ устройства');
+      }
+
+      // Also update Firestore recoveryRequests directly in case server operated in relay/limited mode
+      await updateDoc(doc(db, 'users', uid, 'recoveryRequests', challengeId), {
+        status: decision === 'approve' ? 'approved' : 'rejected',
+        respondedAtMs: Date.now(),
+        updatedAtMs: Date.now(),
+      }).catch(() => {});
+    }
+
+    setPendingRecoveryRequests(prev => prev.filter(r => r.challengeId !== challengeId));
+  };
+
+  /**
+   * Шаг 1–2 восстановления пароля:
+   * Требует @никнейм и (привязанную почту ИЛИ имя профиля). Восстановление только по одному имени или никнейму запрещено.
+   */
+  const requestPasswordRecoveryChallenge = async (params: {
+    username: string;
+    email?: string;
+    displayName?: string;
+    secondaryValue?: string;
+  }): Promise<RecoveryChallengeInfo> => {
+    setAuthError(null);
+    const cleanUsername = String(params.username || '').trim().replace(/^@/, '').toLowerCase();
+    const rawSecondary = String(params.secondaryValue || '').trim();
+    const cleanEmail = String(
+      params.email || (rawSecondary.includes('@') ? rawSecondary : '')
+    )
+      .trim()
+      .toLowerCase();
+    const cleanDisplayName = String(
+      params.displayName || (!rawSecondary.includes('@') ? rawSecondary : '')
+    )
+      .trim()
+      .toLowerCase();
+
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+    const nameOk = cleanDisplayName.length >= 2 && cleanDisplayName.length <= 80;
+
+    if (!/^[a-z0-9_]{3,40}$/.test(cleanUsername) || (!emailOk && !nameOk)) {
+      const msg =
+        'Укажите @никнейм и имя профиля или привязанную почту. Восстановление только по имени или никнейму запрещено.';
       setAuthError(msg);
       throw new Error(msg);
     }
 
     let response: Response | null = null;
-    let data: {
-      error?: string;
-      code?: string;
-      uid?: string;
-      maskedHint?: string;
-      requires2FaPin?: boolean;
-      requiresEmailOrUsernameCheck?: string;
-      otpCode?: string;
-      expiresAt?: number;
-      challengeToken?: string;
-    } = {};
-
+    let data: Record<string, any> = {};
     try {
       response = await fetch(resolveApiUrl('/api/auth/recovery/challenge'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: trimmed }),
-      });
-      data = await response.json().catch(() => ({}));
-    } catch {
-      response = null;
-    }
-
-    if (!shouldUseDirectFirestoreFallback(response ? response.status : 503, data)) {
-      if (!response || !response.ok || !data.uid || !data.challengeToken || !data.otpCode || !data.expiresAt) {
-        const msg = data.error || 'Аккаунт с таким @юзернеймом, именем или почтой не найден!';
-        setAuthError(msg);
-        throw new Error(msg);
-      }
-
-      recoveryChallengeTokensRef.current.set(trimmed.toLowerCase(), data.challengeToken);
-      recoveryChallengeTokensRef.current.set(data.uid, data.challengeToken);
-
-      return {
-        uid: data.uid,
-        maskedHint: data.maskedHint || '@user',
-        requires2FaPin: Boolean(data.requires2FaPin),
-        requiresEmailOrUsernameCheck: data.requiresEmailOrUsernameCheck || '',
-        otpCode: data.otpCode,
-        expiresAt: data.expiresAt,
-      };
-    }
-
-    // Direct Firestore fallback for Password Recovery Step 1
-    const found = await findAccountByIdentifierClient(trimmed);
-    if (!found.pubDoc || !found.privDoc) {
-      const msg = 'Аккаунт с таким @юзернеймом, именем или почтой не найден!';
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-
-    const otpArr = new Uint32Array(1);
-    crypto.getRandomValues(otpArr);
-    const otpCode = String(100000 + (otpArr[0] % 900000));
-    const expiresAt = Date.now() + 3 * 60_000;
-
-    await sendSystemLoginSecurityNotification(found.uid, otpCode).catch(() => {});
-
-    const rawUsername = found.pubDoc.username || '';
-    const maskedHint =
-      rawUsername.length > 2
-        ? `@${rawUsername[0]}***${rawUsername.slice(-1)}`
-        : `@${rawUsername || 'user'}`;
-
-    const directToken = JSON.stringify({ uid: found.uid, otpCode, expiresAt });
-    recoveryChallengeTokensRef.current.set(trimmed.toLowerCase(), directToken);
-    recoveryChallengeTokensRef.current.set(found.uid, directToken);
-
-    return {
-      uid: found.uid,
-      maskedHint,
-      requires2FaPin: Boolean(found.privDoc.pinHash && found.privDoc.pinSalt),
-      requiresEmailOrUsernameCheck: rawUsername || found.privDoc.email || '',
-      otpCode,
-      expiresAt,
-    };
-  };
-
-  /**
-   * Шаг 2 защиты «Забыли пароль» (серверная проверка HMAC challengeToken, 2FA PIN и смена пароля):
-   */
-  const resetForgottenPassword = async (params: {
-    identifier: string;
-    newPassword: string;
-    confirmPassword: string;
-    otpCode: string;
-    expectedOtpCode: string;
-    otpExpiresAt: number;
-    pin2FA?: string;
-    ownerConfirmInput?: string;
-  }) => {
-    setAuthError(null);
-    const trimmed = params.identifier.trim();
-    const recoveryScope = sanitizeId(`rec_${trimmed.toLowerCase()}`);
-    const recoveryLockKey = `mender_recovery_lock_${recoveryScope}`;
-    const recoveryAttemptsKey = `mender_recovery_attempts_${recoveryScope}`;
-
-    const lockUntil = Number(localStorage.getItem(recoveryLockKey) || '0');
-    if (lockUntil > Date.now()) {
-      const sec = Math.ceil((lockUntil - Date.now()) / 1000);
-      const msg = `Защита от взлома: восстановление заблокировано на ${sec} сек.`;
-      setAuthError(msg);
-      throw new Error(msg);
-    }
-
-    const challengeToken = recoveryChallengeTokensRef.current.get(trimmed.toLowerCase()) || '';
-
-    const registerRecoveryFailure = (baseMessage: string): never => {
-      const prev = Number(localStorage.getItem(recoveryAttemptsKey) || '0') + 1;
-      localStorage.setItem(recoveryAttemptsKey, String(prev));
-      if (prev >= 3) {
-        localStorage.setItem(recoveryLockKey, String(Date.now() + 60_000));
-        localStorage.setItem(recoveryAttemptsKey, '0');
-        const lockMsg = `${baseMessage} Превышен лимит (3 попытки) — восстановление заблокировано на 60 секунд.`;
-        setAuthError(lockMsg);
-        throw new Error(lockMsg);
-      }
-      const left = 3 - prev;
-      const errMsg = `${baseMessage} (Осталось попыток проверки: ${left} из 3)`;
-      setAuthError(errMsg);
-      throw new Error(errMsg);
-    };
-
-    let response: Response | null = null;
-    let data: {
-      error?: string;
-      code?: string;
-      customToken?: string;
-      uid?: string;
-    } = {};
-
-    try {
-      response = await fetch(resolveApiUrl('/api/auth/recovery/reset'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          identifier: trimmed,
-          newPassword: params.newPassword,
-          confirmPassword: params.confirmPassword,
-          otpCode: params.otpCode,
-          challengeToken,
-          pin2FA: params.pin2FA,
-          ownerConfirmInput: params.ownerConfirmInput,
+          username: cleanUsername,
+          email: emailOk ? cleanEmail : undefined,
+          displayName: !emailOk && nameOk ? cleanDisplayName : undefined,
+          secondaryValue: rawSecondary || undefined,
+          deviceName: getDeviceDetailsString(),
         }),
       });
       data = await response.json().catch(() => ({}));
@@ -2771,142 +3086,408 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (!shouldUseDirectFirestoreFallback(response ? response.status : 503, data)) {
-      if (!response || !response.ok || !data.customToken || !data.uid) {
-        if (response?.status === 401) {
-          registerRecoveryFailure(data.error || 'Ошибка проверки');
-        }
-        const msg = data.error || 'Ошибка сброса пароля';
+      if (!response || !response.ok || !data.challengeId || !data.recoverySecret || !data.challengeToken) {
+        const msg =
+          data.error || 'Аккаунт с таким @никнеймом и указанным именем/почтой не найден или данные не совпадают';
         setAuthError(msg);
         throw new Error(msg);
       }
 
-      recoveryChallengeTokensRef.current.delete(trimmed.toLowerCase());
-      localStorage.setItem(recoveryAttemptsKey, '0');
-      localStorage.removeItem(recoveryLockKey);
-      localStorage.setItem(getPinAttemptsStorageKey(sanitizeId(`id_${trimmed.toLowerCase()}`)), '0');
-      localStorage.removeItem(getPinLockoutStorageKey(sanitizeId(`id_${trimmed.toLowerCase()}`)));
-      setFailedPinAttempts(0);
+      const mode = (data.authMode as RecoveryChallengeInfo['authMode']) || 'firebase_custom_token';
+      recoverySessionStateRef.current.set(String(data.challengeId), {
+        uid: '',
+        username: cleanUsername,
+        email: cleanEmail || cleanDisplayName,
+        recoverySecret: String(data.recoverySecret),
+        challengeToken: String(data.challengeToken),
+        mode,
+      });
 
-      setIsPinVerified(true);
-      sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
-      const cred = await signInWithCustomToken(auth, data.customToken);
-      setFirebaseUser(cred.user);
-      return;
+      return {
+        challengeId: String(data.challengeId),
+        recoverySecret: String(data.recoverySecret),
+        challengeToken: String(data.challengeToken),
+        expiresAt: Number(data.expiresAt || Date.now() + 300_000),
+        ttlSeconds: Number(data.ttlSeconds || 300),
+        hasTrustedDevices: Boolean(data.hasTrustedDevices),
+        trustedDevicesCount: Number(data.trustedDevicesCount || 0),
+        hasRecoveryCodes: Boolean(data.hasRecoveryCodes),
+        unusedRecoveryCodesCount: Number(data.unusedRecoveryCodesCount || 0),
+        authMode: mode,
+      };
     }
 
-    // Direct Firestore fallback for Password Recovery Step 2
-    if (Date.now() > params.otpExpiresAt) {
-      const msg = 'Срок действия 6-значного кода истёк (3 минуты). Запросите новый код!';
+    // Direct local accounts fallback (requires @username AND matching email or displayName!)
+    const localAccounts = readLocalAccountsMap();
+    const matchedLocal = Object.values(localAccounts).find(acc => {
+      if (String(acc.publicDoc.username || '').trim().toLowerCase() !== cleanUsername) return false;
+      if (emailOk) return String(acc.privateDoc.email || '').trim().toLowerCase() === cleanEmail;
+      return String(acc.publicDoc.displayName || '').trim().toLowerCase() === cleanDisplayName;
+    });
+
+    if (!matchedLocal) {
+      const msg = 'Аккаунт с таким @никнеймом и указанным именем/почтой не найден или данные не совпадают';
       setAuthError(msg);
       throw new Error(msg);
     }
 
-    if (!params.otpCode || params.otpCode.trim() !== params.expectedOtpCode) {
-      registerRecoveryFailure('Неверный 6-значный защитный код подтверждения!');
-    }
-
-    const found = await findAccountByIdentifierClient(trimmed);
-    if (!found.pubDoc || !found.privDoc) {
-      const msg = 'Аккаунт не найден';
+    const lockKey = `mender_recovery_lock_${matchedLocal.uid}`;
+    const lockUntil = Number(localStorage.getItem(lockKey) || '0');
+    if (lockUntil > Date.now()) {
+      const retrySec = Math.ceil((lockUntil - Date.now()) / 1000);
+      const msg = `Восстановление временно заблокировано от перебора. Повторите через ${retrySec} сек.`;
       setAuthError(msg);
       throw new Error(msg);
     }
 
-    const { uid, pubDoc: publicDoc, privDoc: privateDoc } = found;
-    const enteredConfirm = (params.ownerConfirmInput || '')
-      .replace(/^@/, '')
+    const challengeId = `rec_local_${generateSalt(8)}`;
+    const recoverySecret = generateSalt(16);
+    const expiresAt = Date.now() + 5 * 60_000;
+    const unusedCount = (matchedLocal.privateDoc.recoveryCodes || []).filter(c => !c.used).length;
+
+    recoverySessionStateRef.current.set(challengeId, {
+      uid: matchedLocal.uid,
+      username: cleanUsername,
+      email: matchedLocal.privateDoc.email || cleanEmail,
+      recoverySecret,
+      challengeToken: 'local',
+      mode: 'local',
+    });
+
+    return {
+      challengeId,
+      recoverySecret,
+      challengeToken: 'local',
+      expiresAt,
+      ttlSeconds: 300,
+      hasTrustedDevices: false,
+      trustedDevicesCount: 0,
+      hasRecoveryCodes: unusedCount > 0,
+      unusedRecoveryCodesCount: unusedCount,
+      authMode: 'local',
+    };
+  };
+
+  const pollPasswordRecoveryStatus = async (
+    challengeId: string,
+    recoverySecret: string
+  ): Promise<RecoveryStatusResult> => {
+    const state = recoverySessionStateRef.current.get(challengeId);
+    if (state?.mode === 'local') {
+      return { status: 'pending', attemptsLeft: 5 };
+    }
+    const res = await fetch(resolveApiUrl('/api/auth/recovery/status'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId, recoverySecret }),
+    });
+    const data = (await res.json().catch(() => ({}))) as RecoveryStatusResult & { error?: string };
+    if (!res.ok && res.status !== 410 && res.status !== 404) {
+      throw new Error(data.error || 'Ошибка проверки статуса восстановления');
+    }
+    return data;
+  };
+
+  const verifyRecoveryCodeStep = async (params: {
+    challengeId: string;
+    recoverySecret: string;
+    recoveryCode: string;
+  }): Promise<{ verifiedMethod: 'recovery_code'; codeHint: string }> => {
+    setAuthError(null);
+    const normalizedCode = normalizeRecoveryCodeInput(params.recoveryCode);
+    if (!isValidRecoveryCodeFormat(normalizedCode)) {
+      const msg = 'Введите резервный код формата MND-XXXX-XXXX';
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    const state = recoverySessionStateRef.current.get(params.challengeId);
+    if (state?.mode !== 'local') {
+      const res = await fetch(resolveApiUrl('/api/auth/recovery/verify-code'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeId: params.challengeId,
+          recoverySecret: params.recoverySecret,
+          recoveryCode: normalizedCode,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        error?: string;
+        codeHint?: string;
+      };
+      if (!res.ok) {
+        const msg = data.error || 'Неверный или использованный резервный код';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+      return {
+        verifiedMethod: 'recovery_code',
+        codeHint: data.codeHint || `MND-****-**${normalizedCode.slice(-2)}`,
+      };
+    }
+
+    // Local fallback verification
+    const localAccounts = readLocalAccountsMap();
+    const acc = localAccounts[state.uid];
+    if (!acc) throw new Error('Аккаунт не найден');
+
+    const attemptsKey = `mender_recovery_attempts_${state.uid}`;
+    const lockKey = `mender_recovery_lock_${state.uid}`;
+    const lockUntil = Number(localStorage.getItem(lockKey) || '0');
+    if (lockUntil > Date.now()) {
+      const sec = Math.ceil((lockUntil - Date.now()) / 1000);
+      const msg = `Восстановление заблокировано на ${sec} сек. из-за превышения попыток.`;
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    const matched = await findMatchingRecoveryCodeClient(
+      normalizedCode,
+      acc.privateDoc.recoveryCodes || []
+    );
+    if (!matched) {
+      const nextAttempts = Number(localStorage.getItem(attemptsKey) || '0') + 1;
+      localStorage.setItem(attemptsKey, String(nextAttempts));
+      if (nextAttempts >= 5) {
+        localStorage.setItem(lockKey, String(Date.now() + 15 * 60_000));
+        localStorage.setItem(attemptsKey, '0');
+        const lockMsg = 'Превышен лимит 5 попыток подбора кода — восстановление заблокировано на 15 минут.';
+        setAuthError(lockMsg);
+        throw new Error(lockMsg);
+      }
+      const msg = `Неверный или уже использованный резервный код! Осталось попыток: ${5 - nextAttempts}`;
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+
+    localStorage.setItem(attemptsKey, '0');
+    return { verifiedMethod: 'recovery_code', codeHint: matched.hint };
+  };
+
+  /**
+   * Финальный шаг восстановления пароля:
+   * Устанавливает новый пароль, аннулирует использованный код MND-XXXX-XXXX,
+   * отзывает все остальные сеансы кроме нового и отправляет уведомление о безопасности.
+   */
+  const resetForgottenPassword = async (params: {
+    challengeId: string;
+    recoverySecret: string;
+    username: string;
+    email?: string;
+    displayName?: string;
+    secondaryValue?: string;
+    newPassword: string;
+    confirmPassword: string;
+    recoveryCode?: string;
+  }): Promise<{ revokedSessionsCount: number; remainingRecoveryCodesCount: number }> => {
+    setAuthError(null);
+    const cleanUsername = String(params.username || '').trim().replace(/^@/, '').toLowerCase();
+    const rawSecondary = String(params.secondaryValue || '').trim();
+    const cleanEmail = String(
+      params.email || (rawSecondary.includes('@') ? rawSecondary : '')
+    )
       .trim()
       .toLowerCase();
-    const expectedUsername = (publicDoc.username || '').toLowerCase();
-    const expectedEmail = (privateDoc.email || '').toLowerCase();
-    if (
-      !enteredConfirm ||
-      (enteredConfirm !== expectedUsername && enteredConfirm !== expectedEmail)
-    ) {
-      registerRecoveryFailure(
-        'Неверное подтверждение вашего точного @username или почты!'
-      );
-    }
+    const cleanDisplayName = String(
+      params.displayName || (!rawSecondary.includes('@') ? rawSecondary : '')
+    )
+      .trim()
+      .toLowerCase();
+    const state = recoverySessionStateRef.current.get(params.challengeId);
 
-    if (privateDoc.pinHash && privateDoc.pinSalt) {
-      const cleanPin = (params.pin2FA || '').replace(/\D/g, '');
-      if (cleanPin.length < 4) {
-        const msg = 'На аккаунте включена 2FA-защита: введите ваш 2FA PIN-код безопасности!';
-        setAuthError(msg);
-        throw new Error(msg);
-      }
-      const pinOk = await verifyPinHash(cleanPin, privateDoc.pinSalt, privateDoc.pinHash);
-      if (!pinOk) {
-        registerRecoveryFailure('Неверный 2FA PIN-код безопасности!');
-      }
-    }
-
-    const strengthError = validateStrongPassword(params.newPassword, publicDoc.username);
+    const strengthError = validateStrongPassword(params.newPassword, cleanUsername);
     if (strengthError) {
       setAuthError(strengthError);
       throw new Error(strengthError);
     }
-
     if (params.newPassword !== params.confirmPassword) {
       const msg = 'Новый пароль и подтверждение пароля не совпадают!';
       setAuthError(msg);
       throw new Error(msg);
     }
 
+    const newSessionId = `sess_rec_${Date.now()}_${generateSalt(4)}`;
+    const nowMs = Date.now();
+
+    if (state?.mode !== 'local') {
+      const response = await fetch(resolveApiUrl('/api/auth/recovery/reset'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeId: params.challengeId,
+          recoverySecret: params.recoverySecret,
+          challengeToken: state?.challengeToken || '',
+          username: cleanUsername,
+          email: cleanEmail || undefined,
+          displayName: !cleanEmail && cleanDisplayName ? cleanDisplayName : undefined,
+          secondaryValue: rawSecondary || undefined,
+          newPassword: params.newPassword,
+          confirmPassword: params.confirmPassword,
+          recoveryCode: params.recoveryCode ? normalizeRecoveryCodeInput(params.recoveryCode) : undefined,
+          newSessionId,
+          deviceName: getDeviceDetailsString(),
+        }),
+      });
+      const data = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        customToken?: string;
+        uid?: string;
+        email?: string;
+        displayName?: string;
+        photoURL?: string;
+        sessionId?: string;
+        authMode?: 'firebase_custom_token' | 'session_relay';
+        revokedSessionsCount?: number;
+        remainingRecoveryCodesCount?: number;
+      };
+
+      if (!response.ok || !data.uid) {
+        const msg = data.error || 'Не удалось сбросить пароль';
+        setAuthError(msg);
+        throw new Error(msg);
+      }
+
+      const finalSessionId = data.sessionId || newSessionId;
+      sessionCreatedAtMsRef.current = nowMs;
+      try {
+        localStorage.setItem('mender_current_session_id', finalSessionId);
+        localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
+      } catch {
+        // ignore
+      }
+      setCurrentSessionId(finalSessionId);
+      recoverySessionStateRef.current.delete(params.challengeId);
+      setFailedPinAttempts(0);
+      setIsPinVerified(true);
+      sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
+
+      if (data.customToken) {
+        const cred = await signInWithCustomToken(auth, data.customToken);
+        setFirebaseUser(cred.user);
+      } else {
+        // Relay mode fallback when customToken cannot be minted without service account
+        const localAccounts = readLocalAccountsMap();
+        const localAcc = localAccounts[data.uid];
+        if (localAcc) {
+          const passwordSalt = generateSalt(16);
+          const passwordHash = await hashPassword(params.newPassword, passwordSalt);
+          localAcc.privateDoc.passwordHash = passwordHash;
+          localAcc.privateDoc.passwordSalt = passwordSalt;
+          localAcc.privateDoc.sessionsRevokedBeforeMs = nowMs;
+          localAcc.privateDoc.latestRecoverySessionId = finalSessionId;
+          if (params.recoveryCode) {
+            const matched = await findMatchingRecoveryCodeClient(
+              normalizeRecoveryCodeInput(params.recoveryCode),
+              localAcc.privateDoc.recoveryCodes || []
+            );
+            if (matched) {
+              localAcc.privateDoc.recoveryCodes = (localAcc.privateDoc.recoveryCodes || []).map(c =>
+                c.id === matched.id ? { ...c, used: true, usedAtMs: nowMs, codeHash: '', tag: '' } : c
+              );
+            }
+          }
+          writeLocalAccountsMap(localAccounts);
+          persistDirectSessionUser(
+            {
+              uid: data.uid,
+              email: data.email || localAcc.normalizedEmail,
+              displayName: data.displayName || localAcc.publicDoc.displayName,
+              photoURL: data.photoURL || localAcc.publicDoc.avatarUrl,
+              phoneNumber: localAcc.privateDoc.phone || null,
+            },
+            true,
+            localAcc.publicDoc as unknown as UserPublic,
+            localAcc.privateDoc as unknown as UserPrivate
+          );
+        }
+      }
+
+      sendSecurityEventNotification(data.uid, {
+        type: 'password_recovered',
+        methodLabel: params.recoveryCode ? 'Резервный код MND-XXXX-XXXX' : 'Доверенное устройство',
+        revokedCount: Number(data.revokedSessionsCount || 0),
+      }).catch(() => {});
+
+      return {
+        revokedSessionsCount: Number(data.revokedSessionsCount || 0),
+        remainingRecoveryCodesCount: Number(data.remainingRecoveryCodesCount || 0),
+      };
+    }
+
+    // Local-only recovery completion
+    const localAccounts = readLocalAccountsMap();
+    const acc = localAccounts[state.uid];
+    if (!acc) throw new Error('Аккаунт не найден');
+    const matchesEmail = cleanEmail && String(acc.privateDoc.email || '').trim().toLowerCase() === cleanEmail;
+    const matchesName =
+      cleanDisplayName && String(acc.publicDoc.displayName || '').trim().toLowerCase() === cleanDisplayName;
+    if (String(acc.publicDoc.username || '').toLowerCase() !== cleanUsername || (!matchesEmail && !matchesName)) {
+      throw new Error('Никнейм и имя/почта не совпадают!');
+    }
+    if (!params.recoveryCode) {
+      throw new Error('Введите одноразовый резервный код формата MND-XXXX-XXXX');
+    }
+    const matched = await findMatchingRecoveryCodeClient(
+      normalizeRecoveryCodeInput(params.recoveryCode),
+      acc.privateDoc.recoveryCodes || []
+    );
+    if (!matched) {
+      throw new Error('Неверный или уже использованный резервный код!');
+    }
+
     const passwordSalt = generateSalt(16);
     const passwordHash = await hashPassword(params.newPassword, passwordSalt);
-    const nowMs = Date.now();
-    const nowTs = { seconds: Math.floor(nowMs / 1000) };
-
-    const updatedPrivDoc: UserPrivate = {
-      ...privateDoc,
+    const updatedCodes = (acc.privateDoc.recoveryCodes || []).map(c =>
+      c.id === matched.id ? { ...c, used: true, usedAtMs: nowMs, codeHash: '', tag: '' } : c
+    );
+    acc.privateDoc = {
+      ...acc.privateDoc,
       passwordHash,
       passwordSalt,
-      updatedAt: nowTs,
+      recoveryCodes: updatedCodes,
+      sessionsRevokedBeforeMs: nowMs,
+      latestRecoverySessionId: newSessionId,
+      updatedAtMs: nowMs,
     };
+    writeLocalAccountsMap(localAccounts);
 
-    const localAccounts = readLocalAccountsMap();
-    if (localAccounts[uid]) {
-      localAccounts[uid] = {
-        ...localAccounts[uid],
-        privateDoc: {
-          ...localAccounts[uid].privateDoc,
-          passwordHash,
-          passwordSalt,
-          updatedAtMs: nowMs,
-        },
-      };
-      writeLocalAccountsMap(localAccounts);
+    sessionCreatedAtMsRef.current = nowMs;
+    try {
+      localStorage.setItem('mender_current_session_id', newSessionId);
+      localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
+    } catch {
+      // ignore
     }
-
-    if (isCloudAuthUser(uid)) {
-      await updateDoc(doc(db, 'users_private', uid), {
-        passwordHash,
-        passwordSalt,
-        updatedAt: serverTimestamp(),
-      }).catch(() => {});
-      await sendSystemLoginSecurityNotification(uid).catch(() => {});
-    }
-
-    recoveryChallengeTokensRef.current.delete(trimmed.toLowerCase());
-    localStorage.setItem(recoveryAttemptsKey, '0');
-    localStorage.removeItem(recoveryLockKey);
-    localStorage.setItem(getPinAttemptsStorageKey(sanitizeId(`id_${trimmed.toLowerCase()}`)), '0');
-    localStorage.removeItem(getPinLockoutStorageKey(sanitizeId(`id_${trimmed.toLowerCase()}`)));
+    setCurrentSessionId(newSessionId);
+    recoverySessionStateRef.current.delete(params.challengeId);
+    localStorage.setItem(`mender_recovery_attempts_${state.uid}`, '0');
+    localStorage.removeItem(`mender_recovery_lock_${state.uid}`);
     setFailedPinAttempts(0);
+
+    sendSecurityEventNotification(state.uid, {
+      type: 'password_recovered',
+      methodLabel: `Резервный код (${matched.hint})`,
+      revokedCount: 0,
+    }).catch(() => {});
 
     persistDirectSessionUser(
       {
-        uid,
-        email: privateDoc.email || null,
-        displayName: publicDoc.displayName || publicDoc.username || 'Пользователь',
-        photoURL: publicDoc.avatarUrl || null,
-        phoneNumber: privateDoc.phone || null,
+        uid: state.uid,
+        email: acc.privateDoc.email,
+        displayName: acc.publicDoc.displayName,
+        photoURL: acc.publicDoc.avatarUrl,
+        phoneNumber: acc.privateDoc.phone || null,
       },
       true,
-      publicDoc,
-      updatedPrivDoc
+      acc.publicDoc as unknown as UserPublic,
+      acc.privateDoc as unknown as UserPrivate
     );
+
+    return {
+      revokedSessionsCount: 0,
+      remainingRecoveryCodesCount: updatedCodes.filter(c => !c.used).length,
+    };
   };
 
   /**
@@ -2977,6 +3558,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setRelayLocalUid(null);
       try {
+        markSessionCreatedNow();
         const cred = await signInWithCustomToken(auth, String(data.customToken));
         setFirebaseUser(cred.user);
         sendSystemLoginSecurityNotification(targetUid).catch(() => {});
@@ -4167,12 +4749,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const uid = firebaseUser?.uid;
     const oldSessionId = currentSessionId;
     const nextSessionId = `sess_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const nowMs = Date.now();
+    sessionCreatedAtMsRef.current = nowMs;
     try {
       localStorage.setItem('mender_current_session_id', nextSessionId);
+      localStorage.setItem('mender_current_session_created_at_ms', String(nowMs));
     } catch {
       // ignore
     }
     setCurrentSessionId(nextSessionId);
+    setPendingRecoveryRequests([]);
+    setNewlyIssuedRecoveryCodes([]);
 
     if (firebaseUser && profile && isCloudAuthUser(firebaseUser.uid)) {
       try {
@@ -4472,7 +5059,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         confirmPhoneOtp,
         completeOnboardingProfile,
         changeAccountPassword,
+        newlyIssuedRecoveryCodes,
+        dismissNewlyIssuedRecoveryCodes,
+        regenerateRecoveryCodes,
+        pendingRecoveryRequests,
+        respondToRecoveryRequest,
         requestPasswordRecoveryChallenge,
+        pollPasswordRecoveryStatus,
+        verifyRecoveryCodeStep,
         resetForgottenPassword,
         setupOrChangePin,
         verifySessionPin,

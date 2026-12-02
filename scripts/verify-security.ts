@@ -104,6 +104,8 @@ class InMemoryFirestoreRest {
         const out: Record<string, any>[] = [];
         for (const [docPath, val] of store.entries()) {
           if (!docPath.startsWith(`${collectionId}/`)) continue;
+          const rest = docPath.slice(collectionId.length + 1);
+          if (rest.includes('/')) continue;
           if (!fieldPath || !op) {
             out.push(structuredClone(val));
             continue;
@@ -114,6 +116,18 @@ class InMemoryFirestoreRest {
           } else if (op === 'IN' && Array.isArray(value) && value.includes(fieldVal)) {
             out.push(structuredClone(val));
           }
+        }
+        return out;
+      },
+      async listSubcollectionDocs(parentDocPath: string, collectionId: string, limitCount = 50) {
+        const prefix = `${parentDocPath.replace(/^\/+|\/+$/g, '')}/${collectionId}/`;
+        const out: Array<{ id: string; data: Record<string, any> }> = [];
+        for (const [docPath, val] of store.entries()) {
+          if (!docPath.startsWith(prefix)) continue;
+          const id = docPath.slice(prefix.length);
+          if (!id || id.includes('/')) continue;
+          out.push({ id, data: structuredClone(val) });
+          if (out.length >= limitCount) break;
         }
         return out;
       },
@@ -255,6 +269,18 @@ async function testCustomAuthAndRecoveryApi() {
   const regJwt = await verifyJwtSignature(regJson.customToken, publicKey);
   assert.equal(regJwt.payload.uid, regJson.uid);
   assert.equal(regJwt.payload.claims.email_verified, true);
+  assert.ok(Array.isArray(regJson.recoveryCodes) && regJson.recoveryCodes.length === 5);
+  for (const rc of regJson.recoveryCodes as string[]) {
+    assert.match(rc, /^MND-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}-[23456789ABCDEFGHJKLMNPQRSTUVWXYZ]{4}$/);
+  }
+  const storedPrivAtReg = memDb.docs.get(`users_private/${regJson.uid}`);
+  assert.ok(storedPrivAtReg && Array.isArray(storedPrivAtReg.recoveryCodes) && storedPrivAtReg.recoveryCodes.length === 5);
+  assert.equal(
+    JSON.stringify(storedPrivAtReg.recoveryCodes).includes(regJson.recoveryCodes[0]),
+    false,
+    'Plaintext recovery codes must NEVER be stored in users_private'
+  );
+  assert.ok(String(storedPrivAtReg.recoveryCodes[0].codeHash || '').startsWith('pbkdf2_rc_v1$'));
 
   // Duplicate username rejected (409)
   const dupRes = await handleApiRequest(
@@ -416,52 +442,224 @@ async function testCustomAuthAndRecoveryApi() {
   );
   assert.equal(qWrongPin.status, 401);
 
-  // E. Password recovery challenge + brute-force protection + single-use consumption
-  const bruteChallRes = await handleApiRequest(
+  // E. Telegram-grade Password Recovery System:
+  //    - Forbid name-only / username-only recovery
+  //    - Require BOTH @username AND bound email
+  //    - Trusted device approval (pre-authorized session only)
+  //    - Unique single-use hashed recovery codes MND-XXXX-XXXX
+  //    - Session revocation (except new session) + security notification
+  //    - Anti-replay + 5-attempt brute-force 15-min lockout
+  const targetUid = String(regJson.uid);
+  const recDeps = {
+    ...deps,
+    verifyIdToken: async (token: string) => {
+      if (token === 'valid-id-token') return { uid: 'uid_caller_1' };
+      if (token === 'aset-owner-token') return { uid: targetUid };
+      return null;
+    },
+  };
+
+  // Seed pre-existing trusted active session & terminated session
+  memDb.docs.set(`users/${targetUid}/activeSessions/sess_trusted_phone`, {
+    sessionId: 'sess_trusted_phone',
+    userId: targetUid,
+    device: 'Android Mender Phone',
+    status: 'active',
+  });
+  memDb.docs.set(`users/${targetUid}/activeSessions/sess_terminated_old`, {
+    sessionId: 'sess_terminated_old',
+    userId: targetUid,
+    device: 'Old Lost Tablet',
+    status: 'terminated',
+  });
+
+  // 1. Forbid recovery by displayName alone, username alone, or mismatched email
+  const nameOnlyRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'aset_kz' }),
+      body: JSON.stringify({ identifier: 'Асет Алматы' }),
     }),
     env,
-    deps
+    recDeps
   );
-  assert.equal(bruteChallRes.status, 200);
-  const bruteChall = (await bruteChallRes.json()) as any;
-  for (let attempt = 1; attempt <= 5; attempt++) {
-    const badOtpRes = await handleApiRequest(
-      new Request('https://mender.pages.dev/api/auth/recovery/reset', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          identifier: 'aset_kz',
-          newPassword: 'NewStrongPassword99',
-          confirmPassword: 'NewStrongPassword99',
-          otpCode: '000000',
-          challengeToken: bruteChall.challengeToken,
-          pin2FA: '4829',
-          ownerConfirmInput: 'aset_kz',
-        }),
-      }),
-      env,
-      deps
-    );
-    assert.equal(badOtpRes.status, attempt < 5 ? 401 : 429);
-  }
+  assert.equal(nameOnlyRes.status, 400);
 
-  // Request fresh recovery challenge
+  const usernameOnlyRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(usernameOnlyRes.status, 400);
+
+  const wrongEmailRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz', email: 'wrong@example.kz' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(wrongEmailRes.status, 404);
+
+  // 1b. @username + matching displayName can start verification step, CANNOT reset without trusted device/code, and gets denied on reject
+  const nameAndUserRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz', secondaryValue: 'Асет Алматы' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(nameAndUserRes.status, 200);
+  const nameAndUserChall = (await nameAndUserRes.json()) as any;
+  const unverifiedNameReset = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: nameAndUserChall.challengeId,
+        recoverySecret: nameAndUserChall.recoverySecret,
+        challengeToken: nameAndUserChall.challengeToken,
+        username: 'aset_kz',
+        secondaryValue: 'Асет Алматы',
+        newPassword: 'HackPassword123',
+        confirmPassword: 'HackPassword123',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(unverifiedNameReset.status, 403);
+  const rejectByDevice = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/device-respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer aset-owner-token' },
+      body: JSON.stringify({
+        challengeId: nameAndUserChall.challengeId,
+        decision: 'reject',
+        sessionId: 'sess_trusted_phone',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(rejectByDevice.status, 200);
+
+  // 2. Valid @username + email creates recovery challenge without leaking any codes/secrets
   const challRes = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ identifier: 'aset_kz' }),
+      body: JSON.stringify({
+        username: '@aset_kz',
+        email: 'almaty@example.kz',
+        deviceName: 'Windows Laptop Mender',
+      }),
     }),
     env,
-    deps
+    recDeps
   );
   assert.equal(challRes.status, 200);
   const chall = (await challRes.json()) as any;
-  assert.ok(chall.challengeToken);
+  assert.ok(chall.challengeId && chall.recoverySecret && chall.challengeToken);
+  assert.equal(chall.otpCode, undefined, 'Challenge must never return plaintext OTP');
+  assert.equal(chall.recoveryCodes, undefined, 'Challenge must never return recovery codes');
+  assert.equal(chall.hasTrustedDevices, true);
+  assert.equal(chall.hasRecoveryCodes, true);
+
+  // Check pending requests feed for trusted device
+  const pendingRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/pending?sessionId=sess_trusted_phone', {
+      method: 'GET',
+      headers: { Authorization: 'Bearer aset-owner-token' },
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(pendingRes.status, 200);
+  const pendingJson = (await pendingRes.json()) as any;
+  assert.ok(pendingJson.requests.some((r: any) => r.challengeId === chall.challengeId));
+
+  // 3. Wrong recoverySecret rejected on /status
+  const badStatusRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/status', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ challengeId: chall.challengeId, recoverySecret: 'wrong_secret' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(badStatusRes.status, 403);
+
+  // 4. Hijacker / terminated session / unknown newly created session CANNOT approve trusted-device recovery
+  const hijackerApprove = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/device-respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer valid-id-token' },
+      body: JSON.stringify({
+        challengeId: chall.challengeId,
+        decision: 'approve',
+        sessionId: 'sess_trusted_phone',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(hijackerApprove.status, 403);
+
+  const terminatedSessionApprove = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/device-respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer aset-owner-token' },
+      body: JSON.stringify({
+        challengeId: chall.challengeId,
+        decision: 'approve',
+        sessionId: 'sess_terminated_old',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(terminatedSessionApprove.status, 403);
+
+  // 5. Authorized pre-existing active session approves recovery
+  const okApprove = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/device-respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer aset-owner-token' },
+      body: JSON.stringify({
+        challengeId: chall.challengeId,
+        decision: 'approve',
+        sessionId: 'sess_trusted_phone',
+        deviceName: 'Android Mender Phone',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(okApprove.status, 200);
+
+  const approvedStatus = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/recovery/status', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ challengeId: chall.challengeId, recoverySecret: chall.recoverySecret }),
+      }),
+      env,
+      recDeps
+    )
+  ).json()) as any;
+  assert.equal(approvedStatus.status, 'approved');
+  assert.equal(approvedStatus.verifiedMethod, 'trusted_device');
 
   // Tampered token rejected
   const forgedReset = await handleApiRequest(
@@ -469,62 +667,106 @@ async function testCustomAuthAndRecoveryApi() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'aset_kz',
+        challengeId: chall.challengeId,
+        recoverySecret: chall.recoverySecret,
+        challengeToken: chall.challengeToken + 'x',
+        username: 'aset_kz',
+        email: 'almaty@example.kz',
         newPassword: 'NewStrongPassword99',
         confirmPassword: 'NewStrongPassword99',
-        otpCode: chall.otpCode,
-        challengeToken: chall.challengeToken + 'x',
-        pin2FA: '4829',
-        ownerConfirmInput: 'aset_kz',
+        newSessionId: 'sess_new_laptop',
       }),
     }),
     env,
-    deps
+    recDeps
   );
-  assert.equal(forgedReset.status, 400);
+  assert.equal(forgedReset.status, 410);
 
-  // Valid reset succeeds, clears login lockout, and login with new password works
+  // Same-as-old password rejected
+  const samePwdReset = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: chall.challengeId,
+        recoverySecret: chall.recoverySecret,
+        challengeToken: chall.challengeToken,
+        username: 'aset_kz',
+        email: 'almaty@example.kz',
+        newPassword: 'Password123',
+        confirmPassword: 'Password123',
+        newSessionId: 'sess_new_laptop',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(samePwdReset.status, 400);
+
+  // Valid password reset succeeds, revokes all prior activeSessions except newSessionId, & notifies security bot
   const okReset = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'aset_kz',
+        challengeId: chall.challengeId,
+        recoverySecret: chall.recoverySecret,
+        challengeToken: chall.challengeToken,
+        username: 'aset_kz',
+        email: 'almaty@example.kz',
         newPassword: 'NewStrongPassword99',
         confirmPassword: 'NewStrongPassword99',
-        otpCode: chall.otpCode,
-        challengeToken: chall.challengeToken,
-        pin2FA: '4829',
-        ownerConfirmInput: 'aset_kz',
+        newSessionId: 'sess_new_laptop',
+        deviceName: 'Windows Laptop Mender',
       }),
     }),
     env,
-    deps
+    recDeps
   );
   assert.equal(okReset.status, 200);
   const resetJson = (await okReset.json()) as any;
+  assert.equal(resetJson.revokedSessionsCount, 1);
+  assert.equal(resetJson.sessionId, 'sess_new_laptop');
   await verifyJwtSignature(resetJson.customToken, publicKey);
 
-  // Replaying the consumed recovery OTP / challengeToken MUST be rejected with 410
+  // Verify old active session was terminated while newSessionId is active and sessionsRevokedBeforeMs was set
+  const oldTrustedSess = memDb.docs.get(`users/${targetUid}/activeSessions/sess_trusted_phone`);
+  assert.equal(oldTrustedSess?.status, 'terminated');
+  assert.equal(oldTrustedSess?.terminatedReason, 'password_recovery');
+  const newLaptopSess = memDb.docs.get(`users/${targetUid}/activeSessions/sess_new_laptop`);
+  assert.equal(newLaptopSess?.status, 'active');
+  const privAfterReset = memDb.docs.get(`users_private/${targetUid}`);
+  assert.ok(Number(privAfterReset?.sessionsRevokedBeforeMs || 0) > 0);
+  assert.equal(privAfterReset?.latestRecoverySessionId, 'sess_new_laptop');
+
+  // Verify security notification was written to Mender Безопасность chat
+  const secChatMsgs = Array.from(memDb.docs.entries()).filter(
+    ([k]) => k.startsWith(`chats/chat_system_security_${targetUid}/messages/`)
+  );
+  assert.ok(secChatMsgs.some(([, m]) => String(m.content || '').includes('Пароль аккаунта успешно изменён')));
+
+  // Replay reset with consumed challenge rejected (410)
   const replayReset = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/recovery/reset', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        identifier: 'aset_kz',
+        challengeId: chall.challengeId,
+        recoverySecret: chall.recoverySecret,
+        challengeToken: chall.challengeToken,
+        username: 'aset_kz',
+        email: 'almaty@example.kz',
         newPassword: 'AnotherPassword88',
         confirmPassword: 'AnotherPassword88',
-        otpCode: chall.otpCode,
-        challengeToken: chall.challengeToken,
-        pin2FA: '4829',
-        ownerConfirmInput: 'aset_kz',
+        newSessionId: 'sess_new_laptop',
       }),
     }),
     env,
-    deps
+    recDeps
   );
   assert.equal(replayReset.status, 410);
 
+  // Login with new password works cleanly (previous login lockout was cleared)
   const loginNewPwd = await handleApiRequest(
     new Request('https://mender.pages.dev/api/auth/login', {
       method: 'POST',
@@ -532,11 +774,141 @@ async function testCustomAuthAndRecoveryApi() {
       body: JSON.stringify({ identifier: 'aset_kz', password: 'NewStrongPassword99' }),
     }),
     env,
-    deps
+    recDeps
   );
   assert.equal(loginNewPwd.status, 200);
 
-  console.log('✅ [3/5] Firebase Custom Auth API (/login, /register, /quick-email, /recovery/*), brute-force lockout, single-use OTP & RS256 token verification passed');
+  // 6. Single-use MND-XXXX-XXXX recovery code verification + permanent invalidation + anti-reuse
+  const codeChallRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz', email: 'almaty@example.kz' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(codeChallRes.status, 200);
+  const codeChall = (await codeChallRes.json()) as any;
+  const firstBackupCode = String(regJson.recoveryCodes[0]);
+
+  const verifyCodeOk = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: codeChall.challengeId,
+        recoverySecret: codeChall.recoverySecret,
+        recoveryCode: firstBackupCode.toLowerCase(),
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(verifyCodeOk.status, 200);
+
+  const codeResetOk = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/reset', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: codeChall.challengeId,
+        recoverySecret: codeChall.recoverySecret,
+        challengeToken: codeChall.challengeToken,
+        username: 'aset_kz',
+        email: 'almaty@example.kz',
+        newPassword: 'UltraPassword77',
+        confirmPassword: 'UltraPassword77',
+        newSessionId: 'sess_after_backup_code',
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(codeResetOk.status, 200);
+
+  // Check backup code #0 is invalidated (`used: true`, empty hash/tag)
+  const privAfterCode = memDb.docs.get(`users_private/${targetUid}`);
+  assert.equal(privAfterCode?.recoveryCodes[0]?.used, true);
+  assert.equal(privAfterCode?.recoveryCodes[0]?.codeHash, '');
+
+  // Check sess_new_laptop was revoked when sess_after_backup_code recovered the password
+  assert.equal(memDb.docs.get(`users/${targetUid}/activeSessions/sess_new_laptop`)?.status, 'terminated');
+  assert.equal(memDb.docs.get(`users/${targetUid}/activeSessions/sess_after_backup_code`)?.status, 'active');
+
+  // Reusing the SAME backup code #0 on a new challenge MUST fail (401), then 4 more wrong attempts lock recovery (429)
+  const bruteChallRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz', email: 'almaty@example.kz' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(bruteChallRes.status, 200);
+  const bruteChall = (await bruteChallRes.json()) as any;
+
+  const reuseCodeRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/verify-code', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        challengeId: bruteChall.challengeId,
+        recoverySecret: bruteChall.recoverySecret,
+        recoveryCode: firstBackupCode,
+      }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(reuseCodeRes.status, 401);
+
+  for (let attempt = 2; attempt <= 5; attempt++) {
+    const badCodeRes = await handleApiRequest(
+      new Request('https://mender.pages.dev/api/auth/recovery/verify-code', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          challengeId: bruteChall.challengeId,
+          recoverySecret: bruteChall.recoverySecret,
+          recoveryCode: 'MND-AAAA-BBBB',
+        }),
+      }),
+      env,
+      recDeps
+    );
+    assert.equal(badCodeRes.status, attempt < 5 ? 401 : 429);
+  }
+
+  // Subsequent recovery challenge is blocked for 15 minutes (429 RECOVERY_LOCKED)
+  const lockedChallRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery/challenge', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'aset_kz', email: 'almaty@example.kz' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(lockedChallRes.status, 429);
+
+  // Test regenerating 5 fresh recovery codes from authenticated session
+  const regenRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/auth/recovery-codes/regenerate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer aset-owner-token' },
+      body: JSON.stringify({ currentPassword: 'UltraPassword77' }),
+    }),
+    env,
+    recDeps
+  );
+  assert.equal(regenRes.status, 200);
+  const regenJson = (await regenRes.json()) as any;
+  assert.equal(regenJson.recoveryCodes.length, 5);
+  assert.notEqual(regenJson.recoveryCodes[1], regJson.recoveryCodes[1]);
+
+  console.log('✅ [3/5] Firebase Custom Auth & Telegram-grade Password Recovery API (trusted device, hashed MND-XXXX-XXXX codes, session revocation, lockout & anti-replay) passed');
 
   // F. Dynamic TURN credentials endpoint
   const unauthTurn = await handleApiRequest(

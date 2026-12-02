@@ -47,6 +47,10 @@
         "pinSalt": { "type": "string", "maxLength": 64 },
         "passwordHash": { "type": "string", "maxLength": 128 },
         "passwordSalt": { "type": "string", "maxLength": 64 },
+        "recoveryCodes": { "type": "array" },
+        "recoveryCodesUpdatedAtMs": { "type": "integer" },
+        "sessionsRevokedBeforeMs": { "type": "integer" },
+        "latestRecoverySessionId": { "type": "string", "maxLength": 128 },
         "darkMode": { "type": "boolean" },
         "notificationsEnabled": { "type": "boolean" },
         "soundEnabled": { "type": "boolean" },
@@ -822,6 +826,40 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "PasswordRecoveryRequest": {
+      "title": "PasswordRecoveryRequest",
+      "description": "Trusted device confirmation prompt for password recovery.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "consumed", "expired", "locked"] },
+        "deviceName": { "type": "string", "maxLength": 160 },
+        "requesterDevice": { "type": "string", "maxLength": 160 },
+        "username": { "type": "string", "maxLength": 40 },
+        "eligibleSessionIds": { "type": "array", "items": { "type": "string" } },
+        "expiresAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "respondedAtMs": { "type": "integer" },
+        "approvedSessionId": { "type": "string", "maxLength": 128 },
+        "approvedDevice": { "type": "string", "maxLength": 160 },
+        "approvedAtMs": { "type": "integer" },
+        "rejectedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "userId",
+        "status",
+        "deviceName",
+        "username",
+        "expiresAtMs",
+        "createdAtMs"
+      ]
     }
   },
   "firestore": {
@@ -864,6 +902,10 @@
     "/users/{userId}/activeSessions/{sessionId}": {
       "schema": "UserSession",
       "description": "Active device login sessions for {userId}."
+    },
+    "/users/{userId}/recoveryRequests/{requestId}": {
+      "schema": "PasswordRecoveryRequest",
+      "description": "Trusted device confirmation requests for password recovery."
     },
     "/users/{userId}/video_notifications/{notificationId}": {
       "schema": "VideoNotification",

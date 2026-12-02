@@ -170,6 +170,125 @@ export async function verifyPinHashServer(
   return constantTimeEqual(computedLegacy, expectedHash);
 }
 
+const RECOVERY_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const RECOVERY_CODE_PBKDF2_PREFIX = 'pbkdf2_rc_v1$';
+
+export interface ServerRecoveryCodeRecord {
+  id: string;
+  codeHash: string;
+  salt: string;
+  tag: string;
+  hint: string;
+  used: boolean;
+  createdAtMs: number;
+  usedAtMs?: number;
+}
+
+export function normalizeRecoveryCodeServer(raw: string): string {
+  const upper = String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const body = upper.startsWith('MND') ? upper.slice(3) : upper;
+  const trimmed = body.slice(0, 8);
+  if (trimmed.length <= 4) {
+    return trimmed ? `MND-${trimmed}` : '';
+  }
+  return `MND-${trimmed.slice(0, 4)}-${trimmed.slice(4, 8)}`;
+}
+
+export function isValidRecoveryCodeFormatServer(code: string): boolean {
+  return /^MND-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code);
+}
+
+async function computeRecoveryCodeTagServer(code: string, salt: string): Promise<string> {
+  return sha256Hex(`${salt}:${code}:mender_rc_tag_v1`);
+}
+
+export async function hashRecoveryCodeServer(code: string, salt: string): Promise<string> {
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    textEncoder.encode(`${code}:mender_rc_pepper_v1`),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: textEncoder.encode(salt),
+      iterations: PBKDF2_ITERATIONS,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return `${RECOVERY_CODE_PBKDF2_PREFIX}${bytesToHex(new Uint8Array(derived))}`;
+}
+
+export async function verifyRecoveryCodeHashServer(
+  code: string,
+  salt: string,
+  expectedHash: string
+): Promise<boolean> {
+  if (!expectedHash || !salt || !code) return false;
+  const computed = await hashRecoveryCodeServer(code, salt);
+  return constantTimeEqual(computed, expectedHash);
+}
+
+export async function generateUniqueRecoveryCodesServer(count = 5): Promise<{
+  plaintextCodes: string[];
+  records: ServerRecoveryCodeRecord[];
+}> {
+  const uniqueSet = new Set<string>();
+  const alphabetLen = RECOVERY_CODE_ALPHABET.length;
+  while (uniqueSet.size < count) {
+    const rand = new Uint8Array(8);
+    crypto.getRandomValues(rand);
+    let chars = '';
+    for (let i = 0; i < 8; i++) {
+      chars += RECOVERY_CODE_ALPHABET[rand[i] % alphabetLen];
+    }
+    uniqueSet.add(`MND-${chars.slice(0, 4)}-${chars.slice(4, 8)}`);
+  }
+
+  const plaintextCodes = Array.from(uniqueSet);
+  const createdAtMs = Date.now();
+  const records: ServerRecoveryCodeRecord[] = await Promise.all(
+    plaintextCodes.map(async (code, idx) => {
+      const salt = generateSaltHex(16);
+      const [tag, codeHash] = await Promise.all([
+        computeRecoveryCodeTagServer(code, salt),
+        hashRecoveryCodeServer(code, salt),
+      ]);
+      return {
+        id: `rc_${createdAtMs}_${idx}_${generateSaltHex(4)}`,
+        codeHash,
+        salt,
+        tag,
+        hint: `MND-****-**${code.slice(-2)}`,
+        used: false,
+        createdAtMs,
+      };
+    })
+  );
+
+  return { plaintextCodes, records };
+}
+
+export async function findMatchingRecoveryCodeServer(
+  rawCode: string,
+  records: ServerRecoveryCodeRecord[]
+): Promise<ServerRecoveryCodeRecord | null> {
+  const normalized = normalizeRecoveryCodeServer(rawCode);
+  if (!isValidRecoveryCodeFormatServer(normalized)) return null;
+  for (const rec of records) {
+    if (!rec || rec.used || !rec.salt || !rec.codeHash || !rec.tag) continue;
+    const expectedTag = await computeRecoveryCodeTagServer(normalized, rec.salt);
+    if (!constantTimeEqual(expectedTag, rec.tag)) continue;
+    const ok = await verifyRecoveryCodeHashServer(normalized, rec.salt, rec.codeHash);
+    if (ok) return rec;
+  }
+  return null;
+}
+
 export function resolveServiceAccount(env: ServerEnv): ServiceAccountCredentials {
   const rawJsonEnv = stripOuterQuotes(env.FIREBASE_SERVICE_ACCOUNT_JSON);
   if (rawJsonEnv) {
@@ -450,7 +569,7 @@ async function getChallengeHmacKey(secretStr: string): Promise<CryptoKey> {
 }
 
 export async function signRecoveryChallengeToken(
-  payload: { uid: string; otpHash: string; exp: number },
+  payload: { uid: string; challengeId: string; secretHash: string; exp: number },
   secret: string
 ): Promise<string> {
   const body = strToBase64Url(JSON.stringify(payload));
@@ -462,7 +581,7 @@ export async function signRecoveryChallengeToken(
 export async function verifyRecoveryChallengeToken(
   token: string,
   secret: string
-): Promise<{ uid: string; otpHash: string; exp: number } | null> {
+): Promise<{ uid: string; challengeId: string; secretHash: string; exp: number } | null> {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
   const key = await getChallengeHmacKey(secret);
@@ -474,7 +593,9 @@ export async function verifyRecoveryChallengeToken(
   );
   if (!ok) return null;
   try {
-    return JSON.parse(textDecoder.decode(base64UrlToBytes(parts[0])));
+    const parsed = JSON.parse(textDecoder.decode(base64UrlToBytes(parts[0])));
+    if (!parsed?.uid || !parsed?.challengeId || !parsed?.secretHash || !parsed?.exp) return null;
+    return parsed;
   } catch {
     return null;
   }
@@ -724,6 +845,48 @@ export class FirestoreRestClient {
       if (row.document) {
         const decoded = decodeFirestoreDoc(row.document);
         if (decoded) docs.push(decoded);
+      }
+    }
+    return docs;
+  }
+
+  async listSubcollectionDocs(
+    parentDocPath: string,
+    collectionId: string,
+    limit = 100
+  ): Promise<Array<{ id: string; data: Record<string, any> }>> {
+    const cleanParent = parentDocPath.replace(/^\/+|\/+$/g, '');
+    const structuredQuery: Record<string, unknown> = {
+      from: [{ collectionId }],
+      limit,
+    };
+
+    const res = await fetch(`${this.baseUrl}/${cleanParent}:runQuery`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ structuredQuery }),
+    });
+    if (!res.ok) {
+      if (res.status === 404) return [];
+      throw new Error(
+        `Firestore subcollection query ${cleanParent}/${collectionId} failed (${res.status}): ${await res.text()}`
+      );
+    }
+    const rows = (await res.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreValue> };
+    }>;
+    const docs: Array<{ id: string; data: Record<string, any> }> = [];
+    for (const row of rows) {
+      if (row.document) {
+        const decoded = decodeFirestoreDoc(row.document);
+        if (decoded) {
+          const fullName = String(row.document.name || '');
+          const id = fullName.split('/').pop() || String(decoded.sessionId || decoded.requestId || '');
+          docs.push({ id, data: decoded });
+        }
       }
     }
     return docs;

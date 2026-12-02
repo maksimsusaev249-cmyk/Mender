@@ -20,6 +20,11 @@ import {
   verifyQrLinkToken,
   sha256Hex,
   constantTimeEqual,
+  ServerRecoveryCodeRecord,
+  normalizeRecoveryCodeServer,
+  isValidRecoveryCodeFormatServer,
+  generateUniqueRecoveryCodesServer,
+  findMatchingRecoveryCodeServer,
 } from './firebaseAdminRest.js';
 
 export interface ApiRouterDeps {
@@ -149,6 +154,278 @@ async function findAccountByIdentifierServer(
   }
 
   return { uid, normalizedEmail, pubDoc, privDoc };
+}
+
+async function listSubcollectionDocsSafe(
+  db: FirestoreRestClient,
+  parentDocPath: string,
+  collectionId: string,
+  limit = 100
+): Promise<Array<{ id: string; data: Record<string, any> }>> {
+  if (typeof (db as any).listSubcollectionDocs === 'function') {
+    return (db as any).listSubcollectionDocs(parentDocPath, collectionId, limit);
+  }
+  const rows = await db.runStructuredQuery(`${parentDocPath}/${collectionId}`, undefined, undefined, undefined, limit);
+  return rows.map((data, idx) => ({
+    id: String(data.sessionId || data.requestId || `doc_${idx}`),
+    data,
+  }));
+}
+
+async function findAccountByUsernameAndSecondaryServer(
+  db: FirestoreRestClient,
+  rawUsername: string,
+  secondary: { email?: string; displayName?: string; secondaryValue?: string }
+): Promise<{
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  matchedBy: 'email' | 'displayName';
+  pubDoc: Record<string, any> | null;
+  privDoc: Record<string, any> | null;
+  mismatchReason?: 'invalid_input' | 'not_found';
+}> {
+  const cleanUsername = String(rawUsername || '')
+    .trim()
+    .replace(/^@/, '')
+    .toLowerCase();
+
+  const rawEmail = String(secondary.email || '').trim();
+  const rawDisplayName = String(secondary.displayName || '').trim();
+  const rawSecondary = String(secondary.secondaryValue || '').trim();
+
+  let cleanEmail = rawEmail.toLowerCase();
+  let cleanDisplayName = rawDisplayName.toLowerCase();
+  if (!cleanEmail && !cleanDisplayName && rawSecondary) {
+    if (rawSecondary.includes('@')) {
+      cleanEmail = rawSecondary.toLowerCase();
+    } else {
+      cleanDisplayName = rawSecondary.toLowerCase();
+    }
+  }
+
+  // Strictly forbid recovery by displayName or username alone — BOTH @username AND (email OR displayName) are required.
+  const usernameLooksValid = /^[a-z0-9_]{3,40}$/.test(cleanUsername);
+  const emailLooksValid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail);
+  const nameLooksValid = cleanDisplayName.length >= 2 && cleanDisplayName.length <= 80;
+
+  if (!usernameLooksValid || (!emailLooksValid && !nameLooksValid)) {
+    return {
+      uid: '',
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: rawDisplayName,
+      matchedBy: emailLooksValid ? 'email' : 'displayName',
+      pubDoc: null,
+      privDoc: null,
+      mismatchReason: 'invalid_input',
+    };
+  }
+
+  let uid = '';
+  let pubDoc: Record<string, any> | null = null;
+  let privDoc: Record<string, any> | null = null;
+
+  if (emailLooksValid) {
+    uid = await deriveUidFromEmailServer(cleanEmail);
+    [pubDoc, privDoc] = await Promise.all([
+      db.getDoc(`users/${uid}`),
+      db.getDoc(`users_private/${uid}`),
+    ]);
+  }
+
+  if (!pubDoc || !privDoc) {
+    const byUsername = await db.runStructuredQuery('users', 'username', 'EQUAL', cleanUsername, 5);
+    const matched = byUsername.find(
+      u => String(u.username || '').trim().toLowerCase() === cleanUsername
+    );
+    if (matched?.uid) {
+      uid = String(matched.uid);
+      [pubDoc, privDoc] = await Promise.all([
+        db.getDoc(`users/${uid}`),
+        db.getDoc(`users_private/${uid}`),
+      ]);
+    }
+  }
+
+  if (!pubDoc || !privDoc) {
+    return {
+      uid: '',
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: rawDisplayName,
+      matchedBy: emailLooksValid ? 'email' : 'displayName',
+      pubDoc: null,
+      privDoc: null,
+      mismatchReason: 'not_found',
+    };
+  }
+
+  const storedUsername = String(pubDoc.username || '').trim().toLowerCase();
+  const storedEmail = String(privDoc.email || '').trim().toLowerCase();
+  const storedDisplayName = String(pubDoc.displayName || '').trim().toLowerCase();
+
+  if (storedUsername !== cleanUsername) {
+    return {
+      uid: '',
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: rawDisplayName,
+      matchedBy: emailLooksValid ? 'email' : 'displayName',
+      pubDoc: null,
+      privDoc: null,
+      mismatchReason: 'not_found',
+    };
+  }
+
+  if (emailLooksValid && storedEmail !== cleanEmail) {
+    return {
+      uid: '',
+      username: cleanUsername,
+      email: cleanEmail,
+      displayName: rawDisplayName,
+      matchedBy: 'email',
+      pubDoc: null,
+      privDoc: null,
+      mismatchReason: 'not_found',
+    };
+  }
+
+  if (!emailLooksValid && nameLooksValid && storedDisplayName !== cleanDisplayName) {
+    return {
+      uid: '',
+      username: cleanUsername,
+      email: storedEmail,
+      displayName: rawDisplayName,
+      matchedBy: 'displayName',
+      pubDoc: null,
+      privDoc: null,
+      mismatchReason: 'not_found',
+    };
+  }
+
+  return {
+    uid,
+    username: storedUsername,
+    email: storedEmail,
+    displayName: String(pubDoc.displayName || ''),
+    matchedBy: emailLooksValid ? 'email' : 'displayName',
+    pubDoc,
+    privDoc,
+  };
+}
+
+const RECOVERY_CHALLENGE_TTL_MS = 5 * 60 * 1000;
+const RECOVERY_MAX_ATTEMPTS = 5;
+const RECOVERY_LOCKOUT_MS = 15 * 60 * 1000;
+
+interface RelayRecoveryChallenge {
+  challengeId: string;
+  uid: string;
+  username: string;
+  email: string;
+  recoverySecretHash: string;
+  status: 'pending' | 'approved' | 'rejected' | 'consumed' | 'expired' | 'locked';
+  verifiedMethod?: 'trusted_device' | 'recovery_code';
+  verifiedCodeId?: string;
+  eligibleSessionIds: string[];
+  approvedSessionId?: string;
+  approvedDevice?: string;
+  rejectedDevice?: string;
+  requesterDevice: string;
+  attempts: number;
+  maxAttempts: number;
+  consumed: boolean;
+  expiresAtMs: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+  respondedAtMs?: number;
+  consumedAtMs?: number;
+}
+
+interface RelayRecoveryLockout {
+  uid: string;
+  attempts: number;
+  lockedUntilMs: number;
+  updatedAtMs: number;
+}
+
+interface RelaySyncedAccount {
+  uid: string;
+  username: string;
+  email: string;
+  displayName: string;
+  avatarUrl: string;
+  recoveryCodes: ServerRecoveryCodeRecord[];
+  activeSessionIds: string[];
+  sessionsRevokedBeforeMs: number;
+  latestRecoverySessionId?: string;
+  updatedAtMs: number;
+}
+
+type RecoveryBackendContext =
+  | {
+      mode: 'admin';
+      db: FirestoreRestClient;
+      sa: ServiceAccountCredentials;
+      projectId: string;
+      hmacSecret: string;
+    }
+  | {
+      mode: 'relay';
+      challenges: Map<string, RelayRecoveryChallenge>;
+      lockouts: Map<string, RelayRecoveryLockout>;
+      accounts: Map<string, RelaySyncedAccount>;
+      projectId: string;
+      hmacSecret: string;
+    };
+
+function getRelayRecoveryChallenges(): Map<string, RelayRecoveryChallenge> {
+  const g = globalThis as unknown as { __menderRecoveryChallenges?: Map<string, RelayRecoveryChallenge> };
+  if (!g.__menderRecoveryChallenges) g.__menderRecoveryChallenges = new Map();
+  return g.__menderRecoveryChallenges;
+}
+
+function getRelayRecoveryLockouts(): Map<string, RelayRecoveryLockout> {
+  const g = globalThis as unknown as { __menderRecoveryLockouts?: Map<string, RelayRecoveryLockout> };
+  if (!g.__menderRecoveryLockouts) g.__menderRecoveryLockouts = new Map();
+  return g.__menderRecoveryLockouts;
+}
+
+function getRelaySyncedAccounts(): Map<string, RelaySyncedAccount> {
+  const g = globalThis as unknown as { __menderRelaySyncedAccounts?: Map<string, RelaySyncedAccount> };
+  if (!g.__menderRelaySyncedAccounts) g.__menderRelaySyncedAccounts = new Map();
+  return g.__menderRelaySyncedAccounts;
+}
+
+async function resolveRecoveryBackendContext(
+  env: ServerEnv,
+  deps?: ApiRouterDeps
+): Promise<RecoveryBackendContext> {
+  try {
+    const admin = await getAdminContext(env, deps);
+    return {
+      mode: 'admin',
+      db: admin.db,
+      sa: admin.sa,
+      projectId: admin.projectId,
+      hmacSecret: getRecoverySecret(env, admin.sa),
+    };
+  } catch (err: any) {
+    const msg = String(err?.message || '');
+    if (!deps?.createFirestore && msg.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
+      return {
+        mode: 'relay',
+        challenges: getRelayRecoveryChallenges(),
+        lockouts: getRelayRecoveryLockouts(),
+        accounts: getRelaySyncedAccounts(),
+        projectId: env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId,
+        hmacSecret: getFallbackQrRelaySecret(env),
+      };
+    }
+    throw err;
+  }
 }
 
 function getRecoverySecret(env: ServerEnv, sa: ServiceAccountCredentials): string {
@@ -679,6 +956,73 @@ export async function handleApiRequest(
     });
   }
 
+  // -------------------------------------------------------------------------
+  // GET /api/auth/recovery/pending (Authenticated trusted device polls requests)
+  // -------------------------------------------------------------------------
+  if (pathname === '/api/auth/recovery/pending' && request.method === 'GET') {
+    const ctx = await resolveRecoveryBackendContext(env, deps);
+    const authHeader = request.headers.get('Authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      return jsonResponse({ error: 'Требуется авторизация на доверенном устройстве' }, 401);
+    }
+    const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+    const verified = await verifier(bearerToken, ctx.projectId);
+    if (!verified?.uid) {
+      return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+    }
+
+    const sessionIdParam = String(url.searchParams.get('sessionId') || '').trim();
+    const nowMs = Date.now();
+    const pendingList: Array<{
+      challengeId: string;
+      uid: string;
+      requesterDevice: string;
+      createdAtMs: number;
+      expiresAtMs: number;
+      status: string;
+    }> = [];
+
+    if (ctx.mode === 'admin') {
+      const docs = await listSubcollectionDocsSafe(ctx.db, `users/${verified.uid}`, 'recoveryRequests', 25).catch(
+        () => []
+      );
+      for (const item of docs) {
+        const d = item.data;
+        const exp = Number(d.expiresAtMs || 0);
+        if (d.status !== 'pending' || exp <= nowMs) continue;
+        const eligible = Array.isArray(d.eligibleSessionIds) ? (d.eligibleSessionIds as string[]) : [];
+        if (sessionIdParam && eligible.length > 0 && !eligible.includes(sessionIdParam)) continue;
+        pendingList.push({
+          challengeId: String(d.requestId || item.id),
+          uid: verified.uid,
+          requesterDevice: String(d.requesterDevice || 'Новое устройство'),
+          createdAtMs: Number(d.createdAtMs || nowMs),
+          expiresAtMs: exp,
+          status: String(d.status),
+        });
+      }
+    } else {
+      for (const ch of ctx.challenges.values()) {
+        if (ch.uid !== verified.uid || ch.status !== 'pending' || ch.expiresAtMs <= nowMs) continue;
+        if (sessionIdParam && ch.eligibleSessionIds.length > 0 && !ch.eligibleSessionIds.includes(sessionIdParam)) {
+          continue;
+        }
+        pendingList.push({
+          challengeId: ch.challengeId,
+          uid: ch.uid,
+          requesterDevice: ch.requesterDevice,
+          createdAtMs: ch.createdAtMs,
+          expiresAtMs: ch.expiresAtMs,
+          status: ch.status,
+        });
+      }
+    }
+
+    pendingList.sort((a, b) => b.createdAtMs - a.createdAtMs);
+    return jsonResponse({ requests: pendingList });
+  }
+
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'Маршрут не найден' }, 404);
   }
@@ -957,6 +1301,9 @@ export async function handleApiRequest(
       const passwordHash = await hashPasswordServer(password, passwordSalt);
       const pinSalt = cleanPin ? generateSaltHex(16) : '';
       const pinHash = cleanPin ? await hashPinServer(cleanPin, pinSalt) : '';
+      const { plaintextCodes: recoveryPlaintextCodes, records: recoveryCodeRecords } =
+        await generateUniqueRecoveryCodesServer(5);
+      const recoveryCodesUpdatedAtMs = Date.now();
 
       const publicDoc = {
         uid,
@@ -982,6 +1329,8 @@ export async function handleApiRequest(
         pinSalt,
         passwordHash,
         passwordSalt,
+        recoveryCodes: recoveryCodeRecords,
+        recoveryCodesUpdatedAtMs,
         darkMode: false,
         notificationsEnabled: true,
         soundEnabled: true,
@@ -1007,6 +1356,8 @@ export async function handleApiRequest(
         displayName: publicDoc.displayName,
         photoURL: publicDoc.avatarUrl,
         requires2FaPin: false,
+        recoveryCodes: recoveryPlaintextCodes,
+        recoveryCodeHints: recoveryCodeRecords.map(r => r.hint),
       });
     }
 
@@ -1147,153 +1498,671 @@ export async function handleApiRequest(
     }
 
     // -----------------------------------------------------------------------
-    // POST /api/auth/recovery/challenge
+    // POST /api/auth/recovery-codes/sync (Authenticated client sync for starter-tier relay)
     // -----------------------------------------------------------------------
-    if (pathname === '/api/auth/recovery/challenge') {
-      const rawIdentifier = String(body.identifier || '').trim();
-      if (!rawIdentifier) {
-        return jsonResponse({ error: 'Введите ваш @юзернейм, имя или почту' }, 400);
+    if (pathname === '/api/auth/recovery-codes/sync') {
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, ctx.projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
       }
 
-      const { db, sa } = await getAdminContext(env, deps);
-      const { uid, pubDoc, privDoc } = await findAccountByIdentifierServer(db, rawIdentifier);
-
-      if (!pubDoc) {
-        return jsonResponse({ error: 'Аккаунт с таким @юзернеймом, именем или почтой не найден!' }, 404);
+      if (ctx.mode === 'admin') {
+        // In Admin mode, Firestore users_private is the single source of truth; return revocation check only.
+        const privDoc = await ctx.db.getDoc(`users_private/${verified.uid}`).catch(() => null);
+        return jsonResponse({
+          ok: true,
+          mode: 'admin',
+          sessionsRevokedBeforeMs: Number(privDoc?.sessionsRevokedBeforeMs || 0),
+          latestRecoverySessionId: String(privDoc?.latestRecoverySessionId || ''),
+        });
       }
 
-      const randBuf = new Uint32Array(1);
-      crypto.getRandomValues(randBuf);
-      const otpCode = String(100000 + (randBuf[0] % 900000));
-      const expiresAt = Date.now() + 3 * 60 * 1000;
+      const username = String(body.username || '').trim().replace(/^@/, '').toLowerCase();
+      const email = String(body.email || '').trim().toLowerCase();
+      const rawCodes = Array.isArray(body.recoveryCodes) ? (body.recoveryCodes as ServerRecoveryCodeRecord[]) : [];
+      const sanitizedCodes: ServerRecoveryCodeRecord[] = rawCodes
+        .filter(
+          c =>
+            c &&
+            typeof c.id === 'string' &&
+            typeof c.salt === 'string' &&
+            typeof c.hint === 'string' &&
+            typeof c.used === 'boolean' &&
+            (c.used || (typeof c.codeHash === 'string' && c.codeHash.startsWith('pbkdf2_rc_v1$') && typeof c.tag === 'string'))
+        )
+        .slice(0, 10);
+      const activeSessionIds = Array.isArray(body.activeSessionIds)
+        ? (body.activeSessionIds as unknown[])
+            .map(s => String(s || '').trim())
+            .filter(s => /^[a-zA-Z0-9_-]{4,128}$/.test(s))
+            .slice(0, 30)
+        : [];
 
-      const otpHash = await sha256Hex(`${uid}:${otpCode}`);
-      const challengeToken = await signRecoveryChallengeToken(
-        { uid, otpHash, exp: expiresAt },
-        getRecoverySecret(env, sa)
-      );
-
-      // Persist single-use OTP challenge state with attempt counter (max 5 attempts)
-      await db
-        .setDoc(`auth_recovery_challenges/${uid}`, {
-          uid,
-          otpHash,
-          expiresAtMs: expiresAt,
-          attempts: 0,
-          maxAttempts: 5,
-          consumed: false,
-          createdAtMs: Date.now(),
-        })
-        .catch(() => {});
-
-      const uname = String(pubDoc.username || 'user');
-      const maskedHint =
-        uname.length > 2
-          ? `@${uname[0]}${'*'.repeat(Math.max(2, uname.length - 2))}${uname[uname.length - 1]}`
-          : `@${uname}`;
-
-      // Best-effort notification to the user's Mender Security chat (auto-creates chat if missing)
-      await ensureAndSendSecurityBotMessage(
-        db,
-        uid,
-        `🔐 Запрос восстановления пароля\n• Код подтверждения (3 мин): ${otpCode}`,
-        `🔐 Код восстановления пароля: ${otpCode}`,
-        'msg_sec'
-      );
+      const prev = ctx.accounts.get(verified.uid);
+      const updated: RelaySyncedAccount = {
+        uid: verified.uid,
+        username: username || prev?.username || `user_${verified.uid.slice(0, 6)}`,
+        email: email || prev?.email || '',
+        displayName: String(body.displayName || prev?.displayName || 'Пользователь Mender').slice(0, 80),
+        avatarUrl: String(body.avatarUrl || prev?.avatarUrl || '').slice(0, 2000),
+        recoveryCodes: sanitizedCodes.length > 0 ? sanitizedCodes : prev?.recoveryCodes || [],
+        activeSessionIds: activeSessionIds.length > 0 ? activeSessionIds : prev?.activeSessionIds || [],
+        sessionsRevokedBeforeMs: prev?.sessionsRevokedBeforeMs || 0,
+        latestRecoverySessionId: prev?.latestRecoverySessionId,
+        updatedAtMs: Date.now(),
+      };
+      ctx.accounts.set(verified.uid, updated);
 
       return jsonResponse({
-        uid,
-        maskedHint,
-        requires2FaPin: Boolean(privDoc?.pinHash),
-        requiresEmailOrUsernameCheck: uname,
-        otpCode,
-        expiresAt,
-        challengeToken,
+        ok: true,
+        mode: 'relay',
+        sessionsRevokedBeforeMs: updated.sessionsRevokedBeforeMs,
+        latestRecoverySessionId: updated.latestRecoverySessionId || '',
       });
     }
 
     // -----------------------------------------------------------------------
-    // POST /api/auth/recovery/reset
+    // POST /api/auth/recovery-codes/regenerate (Generates 5 unique single-use MND-XXXX-XXXX codes)
     // -----------------------------------------------------------------------
-    if (pathname === '/api/auth/recovery/reset') {
-      const identifier = String(body.identifier || '').trim();
-      const newPassword = String(body.newPassword || '');
-      const confirmPassword = String(body.confirmPassword || '');
-      const otpCode = String(body.otpCode || '').trim();
-      const challengeToken = String(body.challengeToken || '');
-      const pin2FA = String(body.pin2FA || '').replace(/\D/g, '');
-      const ownerConfirmInput = String(body.ownerConfirmInput || '')
-        .replace(/^@/, '')
-        .trim()
-        .toLowerCase();
-
-      if (!identifier || !challengeToken) {
-        return jsonResponse({ error: 'Срок действия проверки истёк. Запросите код заново.' }, 400);
+    if (pathname === '/api/auth/recovery-codes/regenerate') {
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация для выпуска резервных кодов' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, ctx.projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
       }
 
-      const { db, sa } = await getAdminContext(env, deps);
-      const tokenData = await verifyRecoveryChallengeToken(
-        challengeToken,
-        getRecoverySecret(env, sa)
-      );
-      if (!tokenData || Date.now() > tokenData.exp) {
+      const currentPassword = String(body.currentPassword || '');
+      const cleanPin = String(body.pin2FA || '').replace(/\D/g, '');
+      const nowMs = Date.now();
+      const { plaintextCodes, records } = await generateUniqueRecoveryCodesServer(5);
+
+      if (ctx.mode === 'admin') {
+        const privDoc = await ctx.db.getDoc(`users_private/${verified.uid}`);
+        if (!privDoc) {
+          return jsonResponse({ error: 'Профиль пользователя не найден' }, 404);
+        }
+        if (privDoc.passwordHash && privDoc.passwordSalt) {
+          if (!currentPassword) {
+            return jsonResponse({ error: 'Введите текущий пароль для перевыпуска резервных кодов' }, 400);
+          }
+          const pwdOk = await verifyPasswordHashServer(
+            currentPassword,
+            String(privDoc.passwordSalt),
+            String(privDoc.passwordHash)
+          );
+          if (!pwdOk) {
+            return jsonResponse({ error: 'Неверный текущий пароль!' }, 401);
+          }
+        } else if (privDoc.pinHash && privDoc.pinSalt) {
+          if (cleanPin.length < 4) {
+            return jsonResponse({ error: 'Введите текущий 2FA PIN-код' }, 400);
+          }
+          const pinOk = await verifyPinHashServer(
+            cleanPin,
+            String(privDoc.pinSalt),
+            String(privDoc.pinHash)
+          );
+          if (!pinOk) {
+            return jsonResponse({ error: 'Неверный 2FA PIN-код!' }, 401);
+          }
+        }
+
+        await ctx.db.setDoc(
+          `users_private/${verified.uid}`,
+          {
+            recoveryCodes: records,
+            recoveryCodesUpdatedAtMs: nowMs,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['recoveryCodes', 'recoveryCodesUpdatedAtMs', 'updatedAt']
+        );
+
+        await ensureAndSendSecurityBotMessage(
+          ctx.db,
+          verified.uid,
+          `🔑 Выпущены новые резервные коды восстановления (${records.length} шт.)\n• Старые резервные коды полностью аннулированы.`,
+          '🔑 Обновлены резервные коды восстановления',
+          'msg_rc'
+        );
+      } else {
+        const existing = ctx.accounts.get(verified.uid);
+        if (existing) {
+          existing.recoveryCodes = records;
+          existing.updatedAtMs = nowMs;
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        recoveryCodes: plaintextCodes,
+        recoveryCodeHints: records.map(r => r.hint),
+        updatedAtMs: nowMs,
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/recovery/challenge
+    // Requires BOTH @username AND (bound email OR displayName). Never leaks codes or allows single-field lookup.
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/recovery/challenge') {
+      const rawUsername = String(body.username || '');
+      const rawEmail = String(body.email || '');
+      const rawDisplayName = String(body.displayName || '');
+      const rawSecondary = String(body.secondaryValue || '');
+      const rawIdentifier = String(body.identifier || '');
+      const requesterDevice = sanitizeQrDeviceName(body.deviceName || 'Новое устройство');
+
+      // Explicit guard: forbid single identifier / displayName-only / username-only recovery
+      const hasSecondary = Boolean(rawEmail.trim() || rawDisplayName.trim() || rawSecondary.trim());
+      if ((rawIdentifier && (!rawUsername.trim() || !hasSecondary)) || !rawUsername.trim() || !hasSecondary) {
         return jsonResponse(
-          { error: 'Срок действия 6-значного кода истёк (3 мин). Запросите новый код.' },
+          {
+            error: 'Восстановление только по имени или одному @никнейму запрещено. Укажите @никнейм и имя или привязанную почту.',
+            code: 'USERNAME_AND_EMAIL_REQUIRED',
+          },
           400
         );
       }
 
-      const { uid, normalizedEmail, pubDoc, privDoc } = await findAccountByIdentifierServer(
-        db,
-        identifier
-      );
-      if (!pubDoc || uid !== tokenData.uid) {
-        return jsonResponse({ error: 'Аккаунт не найден или не соответствует запросу восстановления!' }, 404);
-      }
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const nowMs = Date.now();
 
-      const challengeDocPath = `auth_recovery_challenges/${uid}`;
-      const challengeState = await db.getDoc(challengeDocPath).catch(() => null);
-      if (challengeState) {
-        if (challengeState.consumed || challengeState.otpHash !== tokenData.otpHash) {
+      if (ctx.mode === 'admin') {
+        const found = await findAccountByUsernameAndSecondaryServer(ctx.db, rawUsername, {
+          email: rawEmail,
+          displayName: rawDisplayName,
+          secondaryValue: rawSecondary,
+        });
+        if (found.mismatchReason === 'invalid_input') {
           return jsonResponse(
             {
-              error: 'Этот одноразовый 6-значный код уже был использован или заменён новым. Запросите код заново.',
-              code: 'OTP_ALREADY_USED',
+              error: 'Укажите корректный @никнейм (от 3 латинских символов) и имя профиля или привязанную почту.',
+              code: 'USERNAME_AND_EMAIL_REQUIRED',
             },
-            410
+            400
           );
         }
-        const usedAttempts = Number(challengeState.attempts || 0);
-        const maxAttempts = Number(challengeState.maxAttempts || 5);
-        if (usedAttempts >= maxAttempts) {
+        if (!found.pubDoc || !found.privDoc || !found.uid) {
+          return jsonResponse(
+            { error: 'Аккаунт с таким @никнеймом и указанным именем/почтой не найден или данные не совпадают' },
+            404
+          );
+        }
+
+        const uid = found.uid;
+        const lockoutDoc = await ctx.db.getDoc(`auth_recovery_lockouts/${uid}`).catch(() => null);
+        const lockedUntilMs = Number(lockoutDoc?.lockedUntilMs || 0);
+        if (lockedUntilMs > nowMs) {
+          const retrySec = Math.ceil((lockedUntilMs - nowMs) / 1000);
           return jsonResponse(
             {
-              error: 'Превышен лимит попыток ввода кода восстановления (5 из 5). Код аннулирован, запросите новый.',
-              code: 'RECOVERY_OTP_LOCKED',
+              error: `Восстановление временно заблокировано из-за превышения лимита попыток. Повторите через ${retrySec} сек.`,
+              code: 'RECOVERY_LOCKED',
+              retryAfterSeconds: retrySec,
             },
             429
           );
         }
+
+        const sessions = await listSubcollectionDocsSafe(ctx.db, `users/${uid}`, 'activeSessions', 50).catch(
+          () => []
+        );
+        const eligibleSessionIds = sessions
+          .filter(s => s.data.status === 'active')
+          .map(s => String(s.data.sessionId || s.id))
+          .filter(Boolean);
+
+        const recoveryCodesList = Array.isArray(found.privDoc.recoveryCodes)
+          ? (found.privDoc.recoveryCodes as ServerRecoveryCodeRecord[])
+          : [];
+        const unusedRecoveryCodesCount = recoveryCodesList.filter(c => c && !c.used).length;
+
+        const challengeId = `rec_${generateSaltHex(12)}`;
+        const recoverySecret = generateSaltHex(24);
+        const recoverySecretHash = await sha256Hex(recoverySecret);
+        const expiresAtMs = nowMs + RECOVERY_CHALLENGE_TTL_MS;
+
+        const challengeToken = await signRecoveryChallengeToken(
+          { uid, challengeId, secretHash: recoverySecretHash, exp: expiresAtMs },
+          ctx.hmacSecret
+        );
+
+        await Promise.all([
+          ctx.db.setDoc(`auth_recovery_challenges/${challengeId}`, {
+            challengeId,
+            uid,
+            username: found.username,
+            email: found.email,
+            recoverySecretHash,
+            status: 'pending',
+            eligibleSessionIds,
+            requesterDevice,
+            attempts: 0,
+            maxAttempts: RECOVERY_MAX_ATTEMPTS,
+            consumed: false,
+            expiresAtMs,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+          }),
+          ctx.db.setDoc(`users/${uid}/recoveryRequests/${challengeId}`, {
+            requestId: challengeId,
+            userId: uid,
+            uid,
+            status: 'pending',
+            deviceName: requesterDevice,
+            requesterDevice,
+            username: found.username,
+            eligibleSessionIds,
+            expiresAtMs,
+            createdAtMs: nowMs,
+            updatedAtMs: nowMs,
+            createdAt: SERVER_TIMESTAMP_SENTINEL,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          }),
+        ]);
+
+        await ensureAndSendSecurityBotMessage(
+          ctx.db,
+          uid,
+          `🔐 Запрошено восстановление пароля\n• Устройство запроса: ${requesterDevice}\n• Если это вы — подтвердите запрос на этом доверенном устройстве.\n• Если это не вы — немедленно отклоните запрос!`,
+          `🔐 Запрос восстановления пароля (${requesterDevice})`,
+          'msg_rec_req'
+        );
+
+        return jsonResponse({
+          challengeId,
+          recoverySecret,
+          challengeToken,
+          expiresAt: expiresAtMs,
+          ttlSeconds: Math.floor(RECOVERY_CHALLENGE_TTL_MS / 1000),
+          hasTrustedDevices: eligibleSessionIds.length > 0,
+          trustedDevicesCount: eligibleSessionIds.length,
+          hasRecoveryCodes: unusedRecoveryCodesCount > 0,
+          unusedRecoveryCodesCount,
+          authMode: 'firebase_custom_token',
+        });
       }
 
-      const recordFailedRecoveryAttemptServer = async (errMsg: string) => {
-        if (challengeState) {
-          const nextAttempts = Number(challengeState.attempts || 0) + 1;
-          const maxAttempts = Number(challengeState.maxAttempts || 5);
+      // Relay fallback when FIREBASE_SERVICE_ACCOUNT_JSON is not set
+      const cleanU = rawUsername.trim().replace(/^@/, '').toLowerCase();
+      let cleanE = rawEmail.trim().toLowerCase();
+      let cleanN = rawDisplayName.trim().toLowerCase();
+      if (!cleanE && !cleanN && rawSecondary.trim()) {
+        if (rawSecondary.includes('@')) cleanE = rawSecondary.trim().toLowerCase();
+        else cleanN = rawSecondary.trim().toLowerCase();
+      }
+      const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanE);
+      const nameOk = cleanN.length >= 2 && cleanN.length <= 80;
+      if (!/^[a-z0-9_]{3,40}$/.test(cleanU) || (!emailOk && !nameOk)) {
+        return jsonResponse(
+          {
+            error: 'Укажите @никнейм и имя профиля или привязанную почту. Восстановление только по имени или никнейму невозможно.',
+            code: 'USERNAME_AND_EMAIL_REQUIRED',
+          },
+          400
+        );
+      }
+
+      let matchedRelay: RelaySyncedAccount | undefined;
+      for (const acc of ctx.accounts.values()) {
+        if (acc.username.toLowerCase() !== cleanU) continue;
+        if (emailOk && acc.email.toLowerCase() === cleanE) {
+          matchedRelay = acc;
+          break;
+        }
+        if (!emailOk && nameOk && acc.displayName.trim().toLowerCase() === cleanN) {
+          matchedRelay = acc;
+          break;
+        }
+      }
+      if (!matchedRelay) {
+        return jsonResponse(
+          { error: 'Аккаунт с таким @никнеймом и указанным именем/почтой не найден или данные не совпадают' },
+          404
+        );
+      }
+
+      const lock = ctx.lockouts.get(matchedRelay.uid);
+      if (lock && lock.lockedUntilMs > nowMs) {
+        const retrySec = Math.ceil((lock.lockedUntilMs - nowMs) / 1000);
+        return jsonResponse(
+          {
+            error: `Восстановление временно заблокировано. Повторите через ${retrySec} сек.`,
+            code: 'RECOVERY_LOCKED',
+            retryAfterSeconds: retrySec,
+          },
+          429
+        );
+      }
+
+      const challengeId = `rec_${generateSaltHex(12)}`;
+      const recoverySecret = generateSaltHex(24);
+      const recoverySecretHash = await sha256Hex(recoverySecret);
+      const expiresAtMs = nowMs + RECOVERY_CHALLENGE_TTL_MS;
+      const challengeToken = await signRecoveryChallengeToken(
+        { uid: matchedRelay.uid, challengeId, secretHash: recoverySecretHash, exp: expiresAtMs },
+        ctx.hmacSecret
+      );
+      const unusedCount = matchedRelay.recoveryCodes.filter(c => !c.used).length;
+
+      ctx.challenges.set(challengeId, {
+        challengeId,
+        uid: matchedRelay.uid,
+        username: matchedRelay.username,
+        email: matchedRelay.email,
+        recoverySecretHash,
+        status: 'pending',
+        eligibleSessionIds: [...matchedRelay.activeSessionIds],
+        requesterDevice,
+        attempts: 0,
+        maxAttempts: RECOVERY_MAX_ATTEMPTS,
+        consumed: false,
+        expiresAtMs,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+      });
+
+      return jsonResponse({
+        challengeId,
+        recoverySecret,
+        challengeToken,
+        expiresAt: expiresAtMs,
+        ttlSeconds: Math.floor(RECOVERY_CHALLENGE_TTL_MS / 1000),
+        hasTrustedDevices: matchedRelay.activeSessionIds.length > 0,
+        trustedDevicesCount: matchedRelay.activeSessionIds.length,
+        hasRecoveryCodes: unusedCount > 0,
+        unusedRecoveryCodesCount: unusedCount,
+        authMode: 'session_relay',
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/recovery/status (Requester polls trusted-device confirmation)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/recovery/status') {
+      const challengeId = String(body.challengeId || '').trim();
+      const recoverySecret = String(body.recoverySecret || '').trim();
+      if (!/^rec_[a-f0-9]{12,64}$/.test(challengeId) || !recoverySecret) {
+        return jsonResponse({ error: 'Некорректные параметры запроса восстановления' }, 400);
+      }
+
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const doc =
+        ctx.mode === 'admin'
+          ? await ctx.db.getDoc(`auth_recovery_challenges/${challengeId}`)
+          : (ctx.challenges.get(challengeId) as Record<string, any> | undefined) || null;
+
+      if (!doc) {
+        return jsonResponse({ error: 'Запрос восстановления не найден', status: 'expired' }, 404);
+      }
+      if (doc.consumed || doc.status === 'consumed') {
+        return jsonResponse({ status: 'consumed', attemptsLeft: 0 });
+      }
+      const providedHash = await sha256Hex(recoverySecret);
+      if (!doc.recoverySecretHash || !constantTimeEqual(providedHash, String(doc.recoverySecretHash))) {
+        return jsonResponse({ error: 'Отказано в доступе: неверный секрет запроса восстановления' }, 403);
+      }
+      const nowMs = Date.now();
+      if (doc.status === 'expired' || nowMs > Number(doc.expiresAtMs || 0)) {
+        return jsonResponse({ status: 'expired', expiresAt: Number(doc.expiresAtMs || 0), attemptsLeft: 0 });
+      }
+      const attempts = Number(doc.attempts || 0);
+      const maxAttempts = Number(doc.maxAttempts || RECOVERY_MAX_ATTEMPTS);
+      return jsonResponse({
+        status: String(doc.status || 'pending'),
+        expiresAt: Number(doc.expiresAtMs || 0),
+        attemptsLeft: Math.max(0, maxAttempts - attempts),
+        verifiedMethod: doc.verifiedMethod || undefined,
+        approvedDevice: doc.approvedDevice || undefined,
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/recovery/device-respond
+    // Pre-authorized trusted device approves or rejects password recovery.
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/recovery/device-respond') {
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация на доверенном устройстве' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, ctx.projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен доверенного устройства' }, 401);
+      }
+
+      const challengeId = String(body.challengeId || '').trim();
+      const decision = body.decision === 'approve' || body.decision === 'reject' ? body.decision : '';
+      const sessionId = String(body.sessionId || '').trim();
+      const deviceName = sanitizeQrDeviceName(body.deviceName || 'Доверенное устройство');
+
+      if (!/^rec_[a-f0-9]{12,64}$/.test(challengeId) || !decision) {
+        return jsonResponse({ error: 'Некорректные параметры ответа устройства' }, 400);
+      }
+
+      const nowMs = Date.now();
+
+      if (ctx.mode === 'admin') {
+        const meta = await readDocWithMeta(ctx.db, `auth_recovery_challenges/${challengeId}`);
+        if (!meta) {
+          return jsonResponse({ error: 'Запрос восстановления не найден' }, 404);
+        }
+        const doc = meta.data;
+        if (String(doc.uid) !== verified.uid) {
+          return jsonResponse({ error: 'Нельзя подтверждать или отклонять чужой запрос восстановления' }, 403);
+        }
+        if (doc.consumed || doc.status === 'consumed') {
+          return jsonResponse({ error: 'Запрос восстановления уже использован', status: 'consumed' }, 410);
+        }
+        if (doc.status === 'rejected') {
+          return jsonResponse({ error: 'Этот запрос уже отклонён', status: 'rejected' }, 409);
+        }
+        if (doc.status === 'locked') {
+          return jsonResponse({ error: 'Запрос заблокирован из-за попыток перебора', status: 'locked' }, 429);
+        }
+        if (nowMs > Number(doc.expiresAtMs || 0)) {
+          return jsonResponse({ error: 'Срок действия запроса восстановления истёк', status: 'expired' }, 410);
+        }
+
+        // Enforce pre-authorized trusted device requirement:
+        const eligibleSessionIds = Array.isArray(doc.eligibleSessionIds)
+          ? (doc.eligibleSessionIds as string[])
+          : [];
+        if (!sessionId || !eligibleSessionIds.includes(sessionId)) {
+          return jsonResponse(
+            {
+              error: 'Только ранее авторизованное доверенное устройство может подтвердить восстановление',
+              code: 'UNTRUSTED_DEVICE_SESSION',
+            },
+            403
+          );
+        }
+        const sessionDoc = await ctx.db
+          .getDoc(`users/${verified.uid}/activeSessions/${sessionId}`)
+          .catch(() => null);
+        if (!sessionDoc || sessionDoc.status !== 'active') {
+          return jsonResponse(
+            {
+              error: 'Эта сессия устройства недействительна или была завершена',
+              code: 'UNTRUSTED_DEVICE_SESSION',
+            },
+            403
+          );
+        }
+
+        const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+        await Promise.all([
+          ctx.db.setDoc(
+            `auth_recovery_challenges/${challengeId}`,
+            {
+              status: nextStatus,
+              verifiedMethod: decision === 'approve' ? 'trusted_device' : '',
+              approvedSessionId: decision === 'approve' ? sessionId : '',
+              approvedDevice: decision === 'approve' ? deviceName : '',
+              rejectedDevice: decision === 'reject' ? deviceName : '',
+              respondedAtMs: nowMs,
+              updatedAtMs: nowMs,
+            },
+            [
+              'status',
+              'verifiedMethod',
+              'approvedSessionId',
+              'approvedDevice',
+              'rejectedDevice',
+              'respondedAtMs',
+              'updatedAtMs',
+            ],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          ),
+          ctx.db.setDoc(
+            `users/${verified.uid}/recoveryRequests/${challengeId}`,
+            {
+              status: nextStatus,
+              respondedAtMs: nowMs,
+              updatedAtMs: nowMs,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'respondedAtMs', 'updatedAtMs', 'updatedAt']
+          ),
+        ]);
+
+        if (decision === 'reject') {
+          await ensureAndSendSecurityBotMessage(
+            ctx.db,
+            verified.uid,
+            `🚨 Запрос восстановления пароля отклонён доверенным устройством\n• Отклонило устройство: ${deviceName}\n• Рекомендуем сменить пароль, если запрос отправляли не вы.`,
+            '🚨 Запрос восстановления отклонён',
+            'msg_rec_rej'
+          );
+        }
+
+        return jsonResponse({ ok: true, status: nextStatus, challengeId });
+      }
+
+      const ch = ctx.challenges.get(challengeId);
+      if (!ch) return jsonResponse({ error: 'Запрос не найден' }, 404);
+      if (ch.uid !== verified.uid) {
+        return jsonResponse({ error: 'Нельзя подтверждать чужой запрос восстановления' }, 403);
+      }
+      if (ch.consumed || ch.status === 'consumed') {
+        return jsonResponse({ error: 'Запрос уже использован' }, 410);
+      }
+      if (nowMs > ch.expiresAtMs) {
+        return jsonResponse({ error: 'Срок действия запроса истёк' }, 410);
+      }
+      if (!sessionId || !ch.eligibleSessionIds.includes(sessionId)) {
+        return jsonResponse(
+          { error: 'Только ранее авторизованное доверенное устройство может подтвердить восстановление' },
+          403
+        );
+      }
+      ch.status = decision === 'approve' ? 'approved' : 'rejected';
+      if (decision === 'approve') {
+        ch.verifiedMethod = 'trusted_device';
+        ch.approvedSessionId = sessionId;
+        ch.approvedDevice = deviceName;
+      } else {
+        ch.rejectedDevice = deviceName;
+      }
+      ch.respondedAtMs = nowMs;
+      ch.updatedAtMs = nowMs;
+      return jsonResponse({ ok: true, status: ch.status, challengeId });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/recovery/verify-code (Verifies single-use MND-XXXX-XXXX backup code)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/recovery/verify-code') {
+      const challengeId = String(body.challengeId || '').trim();
+      const recoverySecret = String(body.recoverySecret || '').trim();
+      const rawCode = String(body.recoveryCode || '').trim();
+
+      if (!/^rec_[a-f0-9]{12,64}$/.test(challengeId) || !recoverySecret) {
+        return jsonResponse({ error: 'Некорректные параметры проверки кода' }, 400);
+      }
+      const normalizedCode = normalizeRecoveryCodeServer(rawCode);
+      if (!normalizedCode) {
+        return jsonResponse({ error: 'Введите резервный код формата MND-XXXX-XXXX' }, 400);
+      }
+
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const nowMs = Date.now();
+
+      const verifyAgainstRecords = async (
+        uid: string,
+        records: ServerRecoveryCodeRecord[],
+        challengeDoc: Record<string, any>,
+        updateChallenge: (patch: Record<string, unknown>, fields: string[]) => Promise<void>,
+        setLockout: (attempts: number, lockedUntilMs: number) => Promise<void>,
+        notifySecurity?: (text: string, preview: string) => Promise<void>
+      ) => {
+        if (challengeDoc.consumed || challengeDoc.status === 'consumed') {
+          return jsonResponse({ error: 'Этот запрос восстановления уже использован', code: 'RECOVERY_ALREADY_USED' }, 410);
+        }
+        if (challengeDoc.status === 'rejected') {
+          return jsonResponse({ error: 'Запрос восстановления отклонён владельцем аккаунта', code: 'RECOVERY_REJECTED' }, 403);
+        }
+        if (nowMs > Number(challengeDoc.expiresAtMs || 0)) {
+          return jsonResponse({ error: 'Срок действия запроса восстановления истёк', code: 'RECOVERY_EXPIRED' }, 410);
+        }
+        const prevAttempts = Number(challengeDoc.attempts || 0);
+        const maxAttempts = Number(challengeDoc.maxAttempts || RECOVERY_MAX_ATTEMPTS);
+        if (challengeDoc.status === 'locked' || prevAttempts >= maxAttempts) {
+          return jsonResponse(
+            {
+              error: 'Превышен лимит попыток подбора кода (5 из 5). Восстановление заблокировано на 15 минут.',
+              code: 'RECOVERY_LOCKED',
+              attemptsLeft: 0,
+            },
+            429
+          );
+        }
+
+        const matched = isValidRecoveryCodeFormatServer(normalizedCode)
+          ? await findMatchingRecoveryCodeServer(normalizedCode, records)
+          : null;
+
+        if (!matched) {
+          const nextAttempts = prevAttempts + 1;
+          const attemptsLeft = Math.max(0, maxAttempts - nextAttempts);
           const locked = nextAttempts >= maxAttempts;
-          await db
-            .setDoc(challengeDocPath, {
-              ...challengeState,
+          await updateChallenge(
+            {
               attempts: nextAttempts,
-              consumed: locked ? true : Boolean(challengeState.consumed),
-              updatedAtMs: Date.now(),
-            })
-            .catch(() => {});
+              status: locked ? 'locked' : challengeDoc.status,
+              consumed: locked ? true : Boolean(challengeDoc.consumed),
+              updatedAtMs: nowMs,
+            },
+            ['attempts', 'status', 'consumed', 'updatedAtMs']
+          );
           if (locked) {
+            await setLockout(nextAttempts, nowMs + RECOVERY_LOCKOUT_MS);
+            if (notifySecurity) {
+              await notifySecurity(
+                '🚨 Зафиксированы 5 неудачных попыток ввода резервного кода MND-XXXX-XXXX. Восстановление заблокировано на 15 минут.',
+                '🚨 Блокировка восстановления (5 неверных кодов)'
+              );
+            }
             return jsonResponse(
               {
-                error: `${errMsg} Превышен лимит попыток (5 из 5) — одноразовый код аннулирован.`,
-                code: 'RECOVERY_OTP_LOCKED',
+                error: 'Неверный код. Лимит 5 попыток исчерпан — восстановление заблокировано на 15 минут.',
+                code: 'RECOVERY_LOCKED',
                 attemptsLeft: 0,
               },
               429
@@ -1301,113 +2170,487 @@ export async function handleApiRequest(
           }
           return jsonResponse(
             {
-              error: errMsg,
-              attemptsLeft: Math.max(0, maxAttempts - nextAttempts),
+              error: `Неверный или уже использованный резервный код! Осталось попыток: ${attemptsLeft}`,
+              code: 'INVALID_RECOVERY_CODE',
+              attemptsLeft,
             },
             401
           );
         }
-        return jsonResponse({ error: errMsg }, 401);
+
+        await updateChallenge(
+          {
+            status: 'approved',
+            verifiedMethod: 'recovery_code',
+            verifiedCodeId: matched.id,
+            respondedAtMs: nowMs,
+            updatedAtMs: nowMs,
+          },
+          ['status', 'verifiedMethod', 'verifiedCodeId', 'respondedAtMs', 'updatedAtMs']
+        );
+
+        return jsonResponse({
+          ok: true,
+          status: 'approved',
+          verifiedMethod: 'recovery_code',
+          codeHint: matched.hint,
+        });
       };
 
-      const submittedHash = await sha256Hex(`${uid}:${otpCode}`);
-      if (!otpCode || !constantTimeEqual(submittedHash, tokenData.otpHash)) {
-        return await recordFailedRecoveryAttemptServer('Неверный 6-значный код безопасности!');
-      }
-
-      if (
-        !ownerConfirmInput ||
-        (ownerConfirmInput !== String(pubDoc.username || '').toLowerCase() &&
-          ownerConfirmInput !== String(privDoc?.email || '').toLowerCase())
-      ) {
-        return await recordFailedRecoveryAttemptServer(
-          'Неверно указан контрольный @username или почта владельца!'
-        );
-      }
-
-      if (privDoc?.pinHash && privDoc?.pinSalt) {
-        if (pin2FA.length < 4) {
-          return await recordFailedRecoveryAttemptServer(
-            'На аккаунте включён 2FA PIN-код — введите ваш PIN!'
+      if (ctx.mode === 'admin') {
+        const meta = await readDocWithMeta(ctx.db, `auth_recovery_challenges/${challengeId}`);
+        if (!meta) return jsonResponse({ error: 'Запрос восстановления не найден' }, 404);
+        const doc = meta.data;
+        const providedHash = await sha256Hex(recoverySecret);
+        if (!doc.recoverySecretHash || !constantTimeEqual(providedHash, String(doc.recoverySecretHash))) {
+          return jsonResponse({ error: 'Отказано в доступе: неверный секрет запроса' }, 403);
+        }
+        const uid = String(doc.uid);
+        const lockoutDoc = await ctx.db.getDoc(`auth_recovery_lockouts/${uid}`).catch(() => null);
+        if (Number(lockoutDoc?.lockedUntilMs || 0) > nowMs) {
+          const retrySec = Math.ceil((Number(lockoutDoc!.lockedUntilMs) - nowMs) / 1000);
+          return jsonResponse(
+            {
+              error: `Восстановление заблокировано от перебора. Повторите через ${retrySec} сек.`,
+              code: 'RECOVERY_LOCKED',
+            },
+            429
           );
         }
-        const pinOk = await verifyPinHashServer(
-          pin2FA,
-          String(privDoc.pinSalt),
-          String(privDoc.pinHash)
+        const privDoc = await ctx.db.getDoc(`users_private/${uid}`);
+        const records = Array.isArray(privDoc?.recoveryCodes)
+          ? (privDoc!.recoveryCodes as ServerRecoveryCodeRecord[])
+          : [];
+
+        return await verifyAgainstRecords(
+          uid,
+          records,
+          doc,
+          async (patch, fields) => {
+            await Promise.all([
+              ctx.db.setDoc(
+                `auth_recovery_challenges/${challengeId}`,
+                patch,
+                fields,
+                meta.updateTime ? { updateTime: meta.updateTime } : undefined
+              ),
+              ctx.db
+                .setDoc(`users/${uid}/recoveryRequests/${challengeId}`, { status: patch.status, updatedAtMs: nowMs }, [
+                  'status',
+                  'updatedAtMs',
+                ])
+                .catch(() => {}),
+            ]);
+          },
+          async (attempts, lockedUntilMs) => {
+            await ctx.db
+              .setDoc(`auth_recovery_lockouts/${uid}`, {
+                uid,
+                attempts,
+                lockedUntilMs,
+                updatedAtMs: nowMs,
+              })
+              .catch(() => {});
+          },
+          async (text, preview) => {
+            await ensureAndSendSecurityBotMessage(ctx.db, uid, text, preview, 'msg_rec_lock');
+          }
         );
-        if (!pinOk) {
-          return await recordFailedRecoveryAttemptServer('Неверный 2FA PIN-код владельца!');
+      }
+
+      const ch = ctx.challenges.get(challengeId);
+      if (!ch) return jsonResponse({ error: 'Запрос восстановления не найден' }, 404);
+      const providedHash = await sha256Hex(recoverySecret);
+      if (!constantTimeEqual(providedHash, ch.recoverySecretHash)) {
+        return jsonResponse({ error: 'Отказано в доступе: неверный секрет запроса' }, 403);
+      }
+      const acc = ctx.accounts.get(ch.uid);
+      if (!acc) return jsonResponse({ error: 'Аккаунт не найден' }, 404);
+      const lock = ctx.lockouts.get(ch.uid);
+      if (lock && lock.lockedUntilMs > nowMs) {
+        return jsonResponse({ error: 'Восстановление заблокировано на 15 минут', code: 'RECOVERY_LOCKED' }, 429);
+      }
+      return await verifyAgainstRecords(
+        ch.uid,
+        acc.recoveryCodes,
+        ch,
+        async patch => {
+          Object.assign(ch, patch);
+        },
+        async (attempts, lockedUntilMs) => {
+          ctx.lockouts.set(ch.uid, { uid: ch.uid, attempts, lockedUntilMs, updatedAtMs: nowMs });
         }
+      );
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/recovery/reset
+    // Sets new password, invalidates used recovery code, revokes all other sessions except new one, notifies user.
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/recovery/reset') {
+      const challengeId = String(body.challengeId || '').trim();
+      const recoverySecret = String(body.recoverySecret || '').trim();
+      const challengeToken = String(body.challengeToken || '').trim();
+      const rawUsername = String(body.username || '');
+      const rawEmail = String(body.email || '');
+      const rawDisplayName = String(body.displayName || '');
+      const rawSecondary = String(body.secondaryValue || '');
+      const rawRecoveryCode = String(body.recoveryCode || '').trim();
+      const newPassword = String(body.newPassword || '');
+      const confirmPassword = String(body.confirmPassword || '');
+      const requestedNewSessionId = String(body.newSessionId || '').trim();
+      const deviceName = sanitizeQrDeviceName(body.deviceName || 'Новое устройство');
+
+      if (!/^rec_[a-f0-9]{12,64}$/.test(challengeId) || !recoverySecret || !challengeToken) {
+        return jsonResponse({ error: 'Срок действия проверки истёк. Начните восстановление заново.' }, 400);
       }
 
-      const strengthErr = validateStrongPasswordServer(newPassword, pubDoc.username);
-      if (strengthErr) {
-        return jsonResponse({ error: strengthErr }, 400);
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const tokenData = await verifyRecoveryChallengeToken(challengeToken, ctx.hmacSecret);
+      const nowMs = Date.now();
+      if (!tokenData || tokenData.challengeId !== challengeId || nowMs > tokenData.exp) {
+        return jsonResponse({ error: 'Срок действия запроса восстановления истёк. Начните заново.' }, 410);
       }
 
+      const providedSecretHash = await sha256Hex(recoverySecret);
+      if (!constantTimeEqual(providedSecretHash, tokenData.secretHash)) {
+        return jsonResponse({ error: 'Отказано в доступе: неверный секрет запроса' }, 403);
+      }
+
+      const newSessionId = /^[a-zA-Z0-9_-]{6,128}$/.test(requestedNewSessionId)
+        ? requestedNewSessionId
+        : `sess_rec_${generateSaltHex(8)}`;
+
+      if (ctx.mode === 'admin') {
+        const found = await findAccountByUsernameAndSecondaryServer(ctx.db, rawUsername, {
+          email: rawEmail,
+          displayName: rawDisplayName,
+          secondaryValue: rawSecondary,
+        });
+        if (!found.pubDoc || !found.privDoc || found.uid !== tokenData.uid) {
+          return jsonResponse(
+            { error: 'Никнейм и имя/почта не совпадают с запросом восстановления!' },
+            403
+          );
+        }
+
+        const uid = found.uid;
+        const lockoutDoc = await ctx.db.getDoc(`auth_recovery_lockouts/${uid}`).catch(() => null);
+        if (Number(lockoutDoc?.lockedUntilMs || 0) > nowMs) {
+          return jsonResponse(
+            { error: 'Восстановление временно заблокировано из-за превышения лимита попыток', code: 'RECOVERY_LOCKED' },
+            429
+          );
+        }
+
+        const meta = await readDocWithMeta(ctx.db, `auth_recovery_challenges/${challengeId}`);
+        if (!meta) {
+          return jsonResponse({ error: 'Запрос восстановления не найден' }, 404);
+        }
+        const ch = meta.data;
+        if (ch.consumed || ch.status === 'consumed') {
+          return jsonResponse(
+            { error: 'Этот запрос восстановления уже использован (повторный сброс запрещён).', code: 'RECOVERY_ALREADY_USED' },
+            410
+          );
+        }
+        if (ch.status === 'rejected') {
+          return jsonResponse({ error: 'Запрос отклонён доверенным устройством' }, 403);
+        }
+        if (ch.status === 'locked') {
+          return jsonResponse({ error: 'Запрос заблокирован из-за попыток перебора', code: 'RECOVERY_LOCKED' }, 429);
+        }
+        if (nowMs > Number(ch.expiresAtMs || 0)) {
+          return jsonResponse({ error: 'Срок действия запроса восстановления истёк' }, 410);
+        }
+        if (!constantTimeEqual(providedSecretHash, String(ch.recoverySecretHash || ''))) {
+          return jsonResponse({ error: 'Несоответствие секрета восстановления' }, 403);
+        }
+
+        const existingCodes = Array.isArray(found.privDoc.recoveryCodes)
+          ? (found.privDoc.recoveryCodes as ServerRecoveryCodeRecord[])
+          : [];
+        let usedCodeIdToInvalidate = '';
+        let verifiedMethodLabel = '';
+
+        if (ch.status === 'approved' && ch.verifiedMethod === 'trusted_device') {
+          verifiedMethodLabel = `Доверенное устройство (${String(ch.approvedDevice || 'Подтверждённое устройство')})`;
+        } else if (ch.status === 'approved' && ch.verifiedMethod === 'recovery_code' && ch.verifiedCodeId) {
+          const targetCode = existingCodes.find(c => c.id === ch.verifiedCodeId && !c.used);
+          if (!targetCode) {
+            return jsonResponse(
+              { error: 'Этот резервный код уже был использован или аннулирован', code: 'RECOVERY_CODE_USED' },
+              410
+            );
+          }
+          usedCodeIdToInvalidate = targetCode.id;
+          verifiedMethodLabel = `Резервный код (${targetCode.hint})`;
+        } else if (rawRecoveryCode) {
+          const norm = normalizeRecoveryCodeServer(rawRecoveryCode);
+          const matched = isValidRecoveryCodeFormatServer(norm)
+            ? await findMatchingRecoveryCodeServer(norm, existingCodes)
+            : null;
+          if (!matched) {
+            const nextAttempts = Number(ch.attempts || 0) + 1;
+            const locked = nextAttempts >= Number(ch.maxAttempts || RECOVERY_MAX_ATTEMPTS);
+            await ctx.db.setDoc(
+              `auth_recovery_challenges/${challengeId}`,
+              {
+                attempts: nextAttempts,
+                status: locked ? 'locked' : ch.status,
+                consumed: locked,
+                updatedAtMs: nowMs,
+              },
+              ['attempts', 'status', 'consumed', 'updatedAtMs'],
+              meta.updateTime ? { updateTime: meta.updateTime } : undefined
+            );
+            if (locked) {
+              await ctx.db
+                .setDoc(`auth_recovery_lockouts/${uid}`, {
+                  uid,
+                  attempts: nextAttempts,
+                  lockedUntilMs: nowMs + RECOVERY_LOCKOUT_MS,
+                  updatedAtMs: nowMs,
+                })
+                .catch(() => {});
+              return jsonResponse(
+                { error: 'Лимит 5 попыток исчерпан — восстановление заблокировано на 15 минут', code: 'RECOVERY_LOCKED' },
+                429
+              );
+            }
+            return jsonResponse({ error: 'Неверный или уже использованный резервный код MND-XXXX-XXXX' }, 401);
+          }
+          usedCodeIdToInvalidate = matched.id;
+          verifiedMethodLabel = `Резервный код (${matched.hint})`;
+        } else {
+          return jsonResponse(
+            {
+              error: 'Подтвердите восстановление на доверенном устройстве или введите резервный код MND-XXXX-XXXX',
+              code: 'VERIFICATION_REQUIRED',
+            },
+            403
+          );
+        }
+
+        const strengthErr = validateStrongPasswordServer(newPassword, found.username);
+        if (strengthErr) {
+          return jsonResponse({ error: strengthErr }, 400);
+        }
+        if (newPassword !== confirmPassword) {
+          return jsonResponse({ error: 'Новый пароль и подтверждение не совпадают!' }, 400);
+        }
+        if (found.privDoc.passwordHash && found.privDoc.passwordSalt) {
+          const sameAsOld = await verifyPasswordHashServer(
+            newPassword,
+            String(found.privDoc.passwordSalt),
+            String(found.privDoc.passwordHash)
+          );
+          if (sameAsOld) {
+            return jsonResponse({ error: 'Новый пароль не должен совпадать со старым паролем!' }, 400);
+          }
+        }
+
+        const passwordSalt = generateSaltHex(16);
+        const passwordHash = await hashPasswordServer(newPassword, passwordSalt);
+
+        // Invalidate the used recovery code permanently (erase hash/tag and mark used=true)
+        const updatedRecoveryCodes = existingCodes.map(c =>
+          c.id === usedCodeIdToInvalidate
+            ? {
+                ...c,
+                used: true,
+                usedAtMs: nowMs,
+                codeHash: '',
+                tag: '',
+              }
+            : c
+        );
+
+        // Revoke ALL other active sessions except the new sessionId
+        const existingSessions = await listSubcollectionDocsSafe(ctx.db, `users/${uid}`, 'activeSessions', 100).catch(
+          () => []
+        );
+        let revokedSessionsCount = 0;
+        const revokeOps: Array<Promise<void>> = [];
+        for (const sess of existingSessions) {
+          const sid = String(sess.data.sessionId || sess.id);
+          if (!sid || sid === newSessionId || sess.data.status === 'terminated') continue;
+          revokedSessionsCount++;
+          revokeOps.push(
+            ctx.db
+              .setDoc(
+                `users/${uid}/activeSessions/${sid}`,
+                {
+                  ...sess.data,
+                  sessionId: sid,
+                  status: 'terminated',
+                  isCurrent: false,
+                  terminatedAtMs: nowMs,
+                  terminatedReason: 'password_recovery',
+                  updatedAt: SERVER_TIMESTAMP_SENTINEL,
+                },
+                ['status', 'isCurrent', 'terminatedAtMs', 'terminatedReason', 'updatedAt']
+              )
+              .catch(() => {})
+          );
+        }
+
+        const remainingRecoveryCodesCount = updatedRecoveryCodes.filter(c => !c.used).length;
+
+        await Promise.all([
+          ...revokeOps,
+          ctx.db.setDoc(
+            `users/${uid}/activeSessions/${newSessionId}`,
+            {
+              sessionId: newSessionId,
+              uid,
+              deviceName,
+              status: 'active',
+              isCurrent: true,
+              recoveredSession: true,
+              createdAtMs: nowMs,
+              lastActiveAtMs: nowMs,
+              createdAt: SERVER_TIMESTAMP_SENTINEL,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            }
+          ),
+          ctx.db.setDoc(
+            `users_private/${uid}`,
+            {
+              passwordHash,
+              passwordSalt,
+              recoveryCodes: updatedRecoveryCodes,
+              sessionsRevokedBeforeMs: nowMs,
+              latestRecoverySessionId: newSessionId,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            [
+              'passwordHash',
+              'passwordSalt',
+              'recoveryCodes',
+              'sessionsRevokedBeforeMs',
+              'latestRecoverySessionId',
+              'updatedAt',
+            ]
+          ),
+          ctx.db.setDoc(
+            `users/${uid}`,
+            { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
+            ['status', 'updatedAt']
+          ),
+          ctx.db.setDoc(
+            `auth_recovery_challenges/${challengeId}`,
+            {
+              status: 'consumed',
+              consumed: true,
+              consumedAtMs: nowMs,
+              recoverySecretHash: '',
+              updatedAtMs: nowMs,
+            },
+            ['status', 'consumed', 'consumedAtMs', 'recoverySecretHash', 'updatedAtMs'],
+            meta.updateTime ? { updateTime: meta.updateTime } : undefined
+          ),
+          ctx.db
+            .setDoc(
+              `users/${uid}/recoveryRequests/${challengeId}`,
+              { status: 'consumed', updatedAtMs: nowMs, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+              ['status', 'updatedAtMs', 'updatedAt']
+            )
+            .catch(() => {}),
+          ctx.db
+            .setDoc(`auth_login_lockouts/${uid}`, {
+              uid,
+              attempts: 0,
+              lockedUntilMs: 0,
+              updatedAtMs: nowMs,
+            })
+            .catch(() => {}),
+          ctx.db
+            .setDoc(`auth_recovery_lockouts/${uid}`, {
+              uid,
+              attempts: 0,
+              lockedUntilMs: 0,
+              updatedAtMs: nowMs,
+            })
+            .catch(() => {}),
+        ]);
+
+        await ensureAndSendSecurityBotMessage(
+          ctx.db,
+          uid,
+          `🛡️ Пароль аккаунта успешно изменён после восстановления\n` +
+            `• Способ подтверждения: ${verifiedMethodLabel}\n` +
+            `• Новое устройство: ${deviceName}\n` +
+            `• Отозвано прежних активных сеансов: ${revokedSessionsCount}\n` +
+            `${usedCodeIdToInvalidate ? '• Использованный резервный код аннулирован (осталось: ' + remainingRecoveryCodesCount + ')' : '• Все сторонние устройства автоматически разлогинены'}`,
+          `🛡️ Пароль восстановлен • отозвано сеансов: ${revokedSessionsCount}`,
+          'msg_rec_done'
+        );
+
+        const customToken = await mintToken(ctx.sa, uid, {
+          email_verified: true,
+          mender_auth: 'recovery_reset',
+          session_id: newSessionId,
+        });
+
+        return jsonResponse({
+          customToken,
+          uid,
+          email: found.email,
+          displayName: found.pubDoc.displayName,
+          photoURL: found.pubDoc.avatarUrl,
+          sessionId: newSessionId,
+          revokedSessionsCount,
+          remainingRecoveryCodesCount,
+        });
+      }
+
+      // Relay fallback when server lacks Service Account JSON
+      const ch = ctx.challenges.get(challengeId);
+      if (!ch || ch.uid !== tokenData.uid) {
+        return jsonResponse({ error: 'Запрос восстановления не найден' }, 404);
+      }
+      if (ch.consumed || ch.status === 'consumed') {
+        return jsonResponse({ error: 'Запрос уже использован', code: 'RECOVERY_ALREADY_USED' }, 410);
+      }
+      if (ch.status !== 'approved') {
+        return jsonResponse({ error: 'Сначала подтвердите восстановление через доверенное устройство или код', code: 'VERIFICATION_REQUIRED' }, 403);
+      }
+      const acc = ctx.accounts.get(ch.uid);
+      if (!acc) return jsonResponse({ error: 'Аккаунт не найден' }, 404);
+
+      const strengthErr = validateStrongPasswordServer(newPassword, acc.username);
+      if (strengthErr) return jsonResponse({ error: strengthErr }, 400);
       if (newPassword !== confirmPassword) {
         return jsonResponse({ error: 'Новый пароль и подтверждение не совпадают!' }, 400);
       }
 
-      if (privDoc?.passwordHash && privDoc?.passwordSalt) {
-        const sameAsOld = await verifyPasswordHashServer(
-          newPassword,
-          String(privDoc.passwordSalt),
-          String(privDoc.passwordHash)
+      if (ch.verifiedMethod === 'recovery_code' && ch.verifiedCodeId) {
+        acc.recoveryCodes = acc.recoveryCodes.map(c =>
+          c.id === ch.verifiedCodeId ? { ...c, used: true, usedAtMs: nowMs, codeHash: '', tag: '' } : c
         );
-        if (sameAsOld) {
-          return jsonResponse({ error: 'Новый пароль не должен совпадать со старым паролем!' }, 400);
-        }
       }
+      const revokedCount = acc.activeSessionIds.filter(s => s !== newSessionId).length;
+      acc.activeSessionIds = [newSessionId];
+      acc.sessionsRevokedBeforeMs = nowMs;
+      acc.latestRecoverySessionId = newSessionId;
+      acc.updatedAtMs = nowMs;
 
-      const passwordSalt = generateSaltHex(16);
-      const passwordHash = await hashPasswordServer(newPassword, passwordSalt);
-
-      await Promise.all([
-        db.setDoc(
-          `users_private/${uid}`,
-          {
-            passwordHash,
-            passwordSalt,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          ['passwordHash', 'passwordSalt', 'updatedAt']
-        ),
-        db.setDoc(
-          `users/${uid}`,
-          { status: 'online', updatedAt: SERVER_TIMESTAMP_SENTINEL },
-          ['status', 'updatedAt']
-        ),
-        db
-          .setDoc(challengeDocPath, {
-            uid,
-            otpHash: tokenData.otpHash,
-            consumed: true,
-            consumedAtMs: Date.now(),
-          })
-          .catch(() => {}),
-        db
-          .setDoc(`auth_login_lockouts/${uid}`, {
-            uid,
-            attempts: 0,
-            lockedUntilMs: 0,
-            updatedAtMs: Date.now(),
-          })
-          .catch(() => {}),
-      ]);
-
-      const customToken = await mintToken(sa, uid, {
-        email_verified: true,
-        mender_auth: 'recovery_reset',
-      });
+      ch.consumed = true;
+      ch.status = 'consumed';
+      ch.consumedAtMs = nowMs;
+      ch.recoverySecretHash = '';
 
       return jsonResponse({
-        customToken,
-        uid,
-        email: privDoc?.email || normalizedEmail,
-        displayName: pubDoc.displayName,
-        photoURL: pubDoc.avatarUrl,
+        ok: true,
+        authMode: 'session_relay',
+        uid: acc.uid,
+        email: acc.email,
+        displayName: acc.displayName,
+        photoURL: acc.avatarUrl,
+        sessionId: newSessionId,
+        revokedSessionsCount: revokedCount,
+        remainingRecoveryCodesCount: acc.recoveryCodes.filter(c => !c.used).length,
       });
     }
 
