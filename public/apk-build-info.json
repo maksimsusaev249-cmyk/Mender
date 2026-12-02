@@ -1,7 +1,7 @@
 {
   "fileName": "Mender-Lite-Android.apk",
-  "version": "7.6.0-lite",
-  "buildNumber": 11,
+  "version": "7.8.0-lite",
+  "buildNumber": 12,
   "architecture": "Capacitor 8 + Android Gradle (minSdk 24 / targetSdk 34)",
   "realApkCompiled": false,
   "gradleProjectReady": true,

@@ -200,19 +200,19 @@ function testVersionSynchronization() {
   const buildScript = fs.readFileSync(path.join(root, 'scripts/build-apk-lite.mjs'), 'utf8');
   const versionTs = fs.readFileSync(path.join(root, 'src/version.ts'), 'utf8');
 
-  assert.equal(pkg.version, '7.6.0');
-  assert.equal(manifest.version, '7.6.0-lite');
-  assert.match(manifest.name, /7\.6\.0/);
-  assert.match(sw, /APP_SW_VERSION = 'v7\.6\.0-lite-b11'/);
+  assert.equal(pkg.version, '7.8.0');
+  assert.equal(manifest.version, '7.8.0-lite');
+  assert.match(manifest.name, /7\.8\.0/);
+  assert.match(sw, /APP_SW_VERSION = 'v7\.8\.0-lite-b12'/);
   assert.match(sw, /url\.pathname\.startsWith\('\/api\/'\)/);
-  assert.equal(apkInfo.version, '7.6.0-lite');
-  assert.equal(apkInfo.buildNumber, 11);
-  assert.match(buildScript, /versionCode="11"/);
-  assert.match(buildScript, /versionName="7\.6\.0-lite"/);
-  assert.match(versionTs, /APP_VERSION = '7\.6\.0'/);
-  assert.match(versionTs, /APP_BUILD_NUMBER = 11/);
+  assert.equal(apkInfo.version, '7.8.0-lite');
+  assert.equal(apkInfo.buildNumber, 12);
+  assert.match(buildScript, /versionCode="12"/);
+  assert.match(buildScript, /versionName="7\.8\.0-lite"/);
+  assert.match(versionTs, /APP_VERSION = '7\.8\.0'/);
+  assert.match(versionTs, /APP_BUILD_NUMBER = 12/);
 
-  console.log('✅ [2/5] Version synchronization across package.json, version.ts, sw.js, manifest.json, apk-build-info.json, and APK builder verified (v7.6.0 / Build #11)');
+  console.log('✅ [2/5] Version synchronization across package.json, version.ts, sw.js, manifest.json, apk-build-info.json, and APK builder verified (v7.8.0 / Build #12)');
 }
 
 async function testCustomAuthAndRecoveryApi() {
@@ -242,7 +242,7 @@ async function testCustomAuthAndRecoveryApi() {
   });
   const healthBody = (await healthRes.json()) as any;
   assert.equal(healthRes.status, 200);
-  assert.equal(healthBody.version, '7.6.0');
+  assert.equal(healthBody.version, '7.8.0');
   assert.equal(healthBody.customAuthConfigured, true);
   assert.equal(healthBody.turnConfigured, true);
 

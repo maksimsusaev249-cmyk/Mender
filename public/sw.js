@@ -1,4 +1,4 @@
-const APP_SW_VERSION = 'v7.6.0-lite-b11';
+const APP_SW_VERSION = 'v7.8.0-lite-b12';
 const CACHE_NAME = `mender-offline-shell-${APP_SW_VERSION}`;
 const RUNTIME_CACHE = `mender-runtime-${APP_SW_VERSION}`;
 

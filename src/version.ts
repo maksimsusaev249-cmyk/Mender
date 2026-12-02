@@ -8,13 +8,13 @@ export interface VersionReleaseNote {
   highlights: string[];
 }
 
-export const APP_VERSION = '7.6.0';
-export const APP_VERSION_FULL = 'v7.6.0-lite';
-export const APP_BUILD_NUMBER = 11;
-export const APP_RELEASE_DATE = '15 ноя 2026';
+export const APP_VERSION = '7.8.0';
+export const APP_VERSION_FULL = 'v7.8.0-lite';
+export const APP_BUILD_NUMBER = 12;
+export const APP_RELEASE_DATE = '02 дек 2026';
 export const APK_FILE_NAME = 'Mender-Lite-Android.apk';
 export const APK_VERSIONED_NAME = `Mender-${APP_VERSION_FULL}-Android.apk`;
-export const APK_SIZE_LABEL = '3.47 МБ (≤ 20 МБ)';
+export const APK_SIZE_LABEL = '3.52 МБ (≤ 20 МБ)';
 
 export interface OfficialNewsPost {
   id: string;
@@ -39,17 +39,29 @@ export const OFFICIAL_MENDER_COMMUNITY_ID = 'mender_official';
 
 export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
   {
+    version: 'v7.8.0-lite',
+    buildNumber: 12,
+    date: '02 дек 2026',
+    title: 'Mender v7.8.0 — Обновленная система безопасности Telegram-grade, 5-шаговый мастер сброса пароля и Windows/Android релиз',
+    badge: 'Актуальная версия',
+    apkSize: '3.52 МБ (3600 КБ)',
+    highlights: [
+      'Полноценная Telegram-подобная система безопасности и авторизации: безопасная регистрация, 2FA PIN (PBKDF2-SHA256), привязка нескольких устройств и вход по QR-коду с подтверждением 6-значным кодом.',
+      'Точный 5-шаговый мастер восстановления забытого пароля: 1) Ввести никнейм (@username), 2) Указать имя или почту, 3) Выбрать способ подтверждения (Доверенное устройство или Резервный код MND-XXXX-XXXX), 4) Проверка личности, 5) Установка нового пароля с аннулированием старых сеансов и уведомлением в чат «Mender Безопасность».',
+      'Обновленные установщики для Windows (.exe) с проверкой SHA-256 и Android (APK) с поддержкой офлайн-очереди сообщений и работы без интернета.',
+      'Улучшена синхронизация Web + Desktop и устранены все предупреждения безопасности правил Firestore.',
+    ],
+  },
+  {
     version: 'v7.6.0-lite',
     buildNumber: 11,
     date: '15 ноя 2026',
-    title: 'Mender Desktop для Windows 10/11 (.exe) + Офлайн-очередь и синхронизация + Оптимизация ноутбука',
-    badge: 'Актуальная версия',
+    title: 'Mender Desktop для Windows 10/11 (.exe) + Офлайн-очередь и синхронизация',
+    badge: 'Предыдущий релиз',
     apkSize: '3.47 МБ (3550 КБ)',
     highlights: [
-      'Полноценное приложение Mender Desktop для Windows 10/11 на Electron с прямым установщиком Mender-Setup-7.6.0-x64.exe (проверка SHA-256, чанковая загрузка без обрывов, ярлык на Рабочем столе).',
-      'Системные кнопки окна для ноутбуков (свернуть, развернуть на весь экран, закрыть в трей), адаптивная сетка чатов и исправленная прокрутка на экранах 1366×768 и 1920×1080.',
-      'Усиленный ONLINE/OFFLINE-режим: чтение сохранённых чатов, фото, скачанной музыки и видео без интернета, очередь отправки сообщений и автосинхронизация с mender-sigma.vercel.app и Firebase.',
-      'Исправлены конфликты реального времени Firestore (Target ID already exists) и повышена стабильность входа, регистрации и звонков.',
+      'Полноценное приложение Mender Desktop для Windows 10/11 на Electron с прямым установщиком Mender-Setup-7.6.0-x64.exe.',
+      'Усиленный ONLINE/OFFLINE-режим и синхронизация с Firebase.',
     ],
   },
   {

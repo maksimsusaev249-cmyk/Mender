@@ -192,15 +192,15 @@ export interface WindowsInstallProgress {
   phase: 'meta' | 'downloading' | 'verifying';
 }
 
-export const WINDOWS_EXE_PUBLIC_PATH = '/Mender-Setup-7.6.0-x64.exe';
+export const WINDOWS_EXE_PUBLIC_PATH = '/Mender-Setup-7.8.0-x64.exe';
 export const WINDOWS_EXE_META_PATH = '/api/desktop-installer/meta';
 export const WINDOWS_EXE_CHUNK_PATH = '/api/desktop-installer/chunk';
-export const WINDOWS_EXE_DOWNLOAD_NAME = 'Mender-Setup-7.6.0-x64.exe';
+export const WINDOWS_EXE_DOWNLOAD_NAME = 'Mender-Setup-7.8.0-x64.exe';
 export const GITHUB_RELEASES_URL = 'https://github.com/maksimsusaev249-cmyk/Mender/releases/latest';
 export const GITHUB_LATEST_APK_URL =
   'https://github.com/maksimsusaev249-cmyk/Mender/releases/latest/download/Mender-Lite-Android.apk';
 export const GITHUB_LATEST_EXE_URL =
-  'https://github.com/maksimsusaev249-cmyk/Mender/releases/latest/download/Mender-Setup-7.6.0-x64.exe';
+  'https://github.com/maksimsusaev249-cmyk/Mender/releases/latest/download/Mender-Setup-7.8.0-x64.exe';
 
 function triggerFileDownload(url: string, filename: string) {
   const a = document.createElement('a');

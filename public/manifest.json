@@ -1,9 +1,9 @@
 {
   "id": "/",
-  "name": "Mender v7.6.0 — Мессенджер, Видео и Музыка",
+  "name": "Mender v7.8.0 — Защищённый мессенджер и платформа",
   "short_name": "Mender",
-  "version": "7.6.0-lite",
-  "description": "Защищённый и быстрый мессенджер Mender v7.6.0 (Build #11): чаты, видеозвонки WebRTC, Mender Video и Mender Music.",
+  "version": "7.8.0-lite",
+  "description": "Защищённый мессенджер Mender v7.8.0 (Build #12): Telegram-grade безопасность, 5-шаговое восстановление пароля, звонки WebRTC и офлайн-режим.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

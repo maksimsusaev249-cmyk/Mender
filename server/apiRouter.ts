@@ -862,7 +862,7 @@ export async function handleApiRequest(
     return jsonResponse({
       ok: true,
       service: 'mender-api',
-      version: '7.6.0',
+      version: '7.8.0',
       firebaseProjectId: saTargets.projectId,
       firestoreDatabaseId: saTargets.databaseId,
       customAuthConfigured,

@@ -216,7 +216,7 @@ function httpGetProbe(targetUrlStr, timeoutMs = 5000) {
           headers: {
             Accept: 'application/json, text/plain, */*',
             'Cache-Control': 'no-cache',
-            'User-Agent': 'MenderDesktop/7.6.0',
+            'User-Agent': 'MenderDesktop/7.8.0',
           },
           timeout: timeoutMs,
         },
