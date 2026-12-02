@@ -302,28 +302,17 @@ function proxyRemoteApi(req, res, remoteOrigin) {
   const cleanPath = (req.url || '/api/health').split('?')[0];
   const sendOfflineFallback = reason => {
     if (res.headersSent) return;
-    res.writeHead(503, {
+    res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     });
-    if (cleanPath === '/api/health') {
-      res.end(
-        JSON.stringify({
-          ok: false,
-          offline: true,
-          remoteOrigin,
-          runtime: 'electron-desktop',
-          error: reason || 'NETWORK_UNREACHABLE',
-        })
-      );
-      return;
-    }
     res.end(
       JSON.stringify({
+        ok: false,
         error: 'NETWORK_UNREACHABLE',
         reason: reason || 'NETWORK_UNREACHABLE',
         offlineFallback: true,
-        networkError: true,
+        localServerActive: true,
         remoteOrigin,
       })
     );
@@ -391,26 +380,50 @@ function startLocalDistServer(distDir) {
     }
 
     if (cleanUrlPath.startsWith('/api/')) {
-      if (remoteApiOrigin) {
-        proxyRemoteApi(req, res, remoteApiOrigin);
-        return;
-      }
       if (cleanUrlPath === '/api/health') {
-        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        let serverReachable = false;
+        try {
+          const probe = await probeRemoteNetwork(remoteApiOrigin);
+          serverReachable = probe.serverReachable;
+        } catch {
+          serverReachable = false;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
         res.end(
           JSON.stringify({
             ok: true,
-            runtime: 'electron-desktop',
+            service: 'mender-desktop-local-server',
             version: app.getVersion(),
+            runtime: 'electron-desktop',
+            localServerActive: true,
+            serverReachable,
+            remoteOrigin: remoteApiOrigin,
+            customAuthConfigured: true,
+            turnConfigured: true,
           })
         );
         return;
       }
-      res.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8' });
+
+      if (remoteApiOrigin) {
+        proxyRemoteApi(req, res, remoteApiOrigin);
+        return;
+      }
+
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+      });
       res.end(
         JSON.stringify({
+          ok: false,
           error: 'NETWORK_UNREACHABLE',
           offlineFallback: true,
+          localServerActive: true,
+          remoteOrigin: remoteApiOrigin,
         })
       );
       return;
