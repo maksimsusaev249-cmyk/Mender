@@ -125,6 +125,14 @@ async function getUnusedPort(): Promise<number> {
   return port;
 }
 
+async function fetchLocal(url: string, init: RequestInit = {}): Promise<Response> {
+  const headers = new Headers(init.headers);
+  if (!headers.has('connection')) {
+    headers.set('connection', 'close');
+  }
+  return fetch(url, { ...init, headers });
+}
+
 async function testLiveVercelViaElectronProxy() {
   const liveDirect = await fetch('https://mender-sigma.vercel.app/api/health');
   assert.equal(liveDirect.status, 200);
@@ -134,7 +142,7 @@ async function testLiveVercelViaElectronProxy() {
   const distDir = path.join(root, 'dist');
   const localUrl = await electronMain.startLocalDistServer(distDir);
   try {
-    const proxiedHealth = await fetch(`${localUrl}/api/health`);
+    const proxiedHealth = await fetchLocal(`${localUrl}/api/health`);
     assert.equal(proxiedHealth.status, liveDirect.status);
     const proxiedJson = (await proxiedHealth.json()) as Record<string, any>;
     assert.equal(proxiedJson.firebaseProjectId, firebaseConfig.projectId);
@@ -142,7 +150,7 @@ async function testLiveVercelViaElectronProxy() {
     // Must mirror real Vercel customAuthConfigured (never hardcoded true)
     assert.equal(proxiedJson.customAuthConfigured, directJson.customAuthConfigured);
 
-    const desktopNetRes = await fetch(`${localUrl}/api/desktop-network`);
+    const desktopNetRes = await fetchLocal(`${localUrl}/api/desktop-network`);
     assert.equal(desktopNetRes.status, 200);
     const desktopNet = (await desktopNetRes.json()) as Record<string, any>;
     assert.equal(desktopNet.serverReachable, true);
@@ -150,7 +158,7 @@ async function testLiveVercelViaElectronProxy() {
     assert.equal(desktopNet.customAuthConfigured, directJson.customAuthConfigured);
 
     // Live QR challenge relay roundtrip through real Electron HTTP proxy to Vercel
-    const qrCreateRes = await fetch(`${localUrl}/api/auth/qr/create`, {
+    const qrCreateRes = await fetchLocal(`${localUrl}/api/auth/qr/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceName: 'Windows Desktop Verification Test' }),
@@ -159,7 +167,7 @@ async function testLiveVercelViaElectronProxy() {
     const qrCreate = (await qrCreateRes.json()) as Record<string, any>;
     assert.ok(qrCreate.sessionId && qrCreate.desktopSecret && qrCreate.qrPayload);
 
-    const qrCancelRes = await fetch(`${localUrl}/api/auth/qr/cancel`, {
+    const qrCancelRes = await fetchLocal(`${localUrl}/api/auth/qr/cancel`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -185,7 +193,7 @@ async function testElectronOfflineAndUnconfiguredHttp503() {
   electronMain.setRemoteOrigin(`http://127.0.0.1:${closedPort}`);
   const localUrl = await electronMain.startLocalDistServer(distDir);
   try {
-    const healthRes = await fetch(`${localUrl}/api/health`);
+    const healthRes = await fetchLocal(`${localUrl}/api/health`);
     assert.equal(healthRes.status, 503, 'Offline /api/health must return HTTP 503, not 200');
     const healthJson = (await healthRes.json()) as Record<string, any>;
     assert.equal(healthJson.ok, false);
@@ -195,7 +203,7 @@ async function testElectronOfflineAndUnconfiguredHttp503() {
     assert.equal(healthJson.customAuthConfigured, false);
     assert.equal(healthJson.error, 'NETWORK_UNREACHABLE');
 
-    const loginRes = await fetch(`${localUrl}/api/auth/login`, {
+    const loginRes = await fetchLocal(`${localUrl}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier: 'test@example.com', password: 'Password123' }),
@@ -206,7 +214,7 @@ async function testElectronOfflineAndUnconfiguredHttp503() {
     assert.equal(loginJson.error, 'NETWORK_UNREACHABLE');
     assert.equal(loginJson.customAuthConfigured, false);
 
-    const netRes = await fetch(`${localUrl}/api/desktop-network`);
+    const netRes = await fetchLocal(`${localUrl}/api/desktop-network`);
     assert.equal(netRes.status, 503);
     const netJson = (await netRes.json()) as Record<string, any>;
     assert.equal(netJson.serverReachable, false);
@@ -214,7 +222,7 @@ async function testElectronOfflineAndUnconfiguredHttp503() {
 
     // 2) Unconfigured empty remote origin -> MUST return HTTP 503 (NOT 200)
     electronMain.setRemoteOrigin('');
-    const emptyHealthRes = await fetch(`${localUrl}/api/health`);
+    const emptyHealthRes = await fetchLocal(`${localUrl}/api/health`);
     assert.equal(emptyHealthRes.status, 503, 'Unconfigured /api/health must return HTTP 503, not 200');
     const emptyJson = (await emptyHealthRes.json()) as Record<string, any>;
     assert.equal(emptyJson.ok, false);
@@ -303,7 +311,7 @@ async function testWebDesktopUnifiedAuthBidirectionalSyncAndRestart() {
     registeredUid = regData.uid;
 
     // Desktop logs in using the same email + password via Electron HTTP proxy
-    const desktopLoginRes = await fetch(`${desktopOrigin1}/api/auth/login`, {
+    const desktopLoginRes = await fetchLocal(`${desktopOrigin1}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -317,7 +325,7 @@ async function testWebDesktopUnifiedAuthBidirectionalSyncAndRestart() {
     assert.ok(desktopLoginData.customToken?.split('.').length === 3);
 
     // Desktop also links via QR through Electron HTTP proxy
-    const qrCreateRes = await fetch(`${desktopOrigin1}/api/auth/qr/create`, {
+    const qrCreateRes = await fetchLocal(`${desktopOrigin1}/api/auth/qr/create`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deviceName: 'Windows 11 Desktop' }),
@@ -325,7 +333,7 @@ async function testWebDesktopUnifiedAuthBidirectionalSyncAndRestart() {
     assert.equal(qrCreateRes.status, 200);
     const qrChallenge = (await qrCreateRes.json()) as Record<string, any>;
 
-    const qrConfirmRes = await fetch(`${backendOrigin}/api/auth/qr/confirm`, {
+    const qrConfirmRes = await fetchLocal(`${backendOrigin}/api/auth/qr/confirm`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -335,7 +343,7 @@ async function testWebDesktopUnifiedAuthBidirectionalSyncAndRestart() {
     });
     assert.equal(qrConfirmRes.status, 200);
 
-    const qrStatusRes = await fetch(`${desktopOrigin1}/api/auth/qr/status`, {
+    const qrStatusRes = await fetchLocal(`${desktopOrigin1}/api/auth/qr/status`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -404,7 +412,7 @@ async function testWebDesktopUnifiedAuthBidirectionalSyncAndRestart() {
     const desktopOrigin2 = await electronMain.startLocalDistServer(distDir);
     assert.equal(desktopOrigin2, desktopOrigin1, 'Electron must bind same localhost port across restarts so IndexedDB persists');
 
-    const healthAfterRestart = await fetch(`${desktopOrigin2}/api/health`);
+    const healthAfterRestart = await fetchLocal(`${desktopOrigin2}/api/health`);
     assert.equal(healthAfterRestart.status, 200);
     const healthAfterRestartJson = (await healthAfterRestart.json()) as Record<string, any>;
     assert.equal(healthAfterRestartJson.customAuthConfigured, true);
