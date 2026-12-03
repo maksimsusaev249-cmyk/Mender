@@ -78,6 +78,7 @@ export const SettingsView: React.FC = () => {
     backendHealth,
     refreshBackendHealth,
     loginWithGoogle,
+    authError,
     themeMode,
     customThemeBgColor,
     customThemeBgImage,
@@ -1667,39 +1668,46 @@ export const SettingsView: React.FC = () => {
                     </div>
 
                     {!isCloudSession && (
-                      <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
-                            <Laptop className="w-4 h-4 shrink-0" />
-                            <span>
+                      <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
+                              <Laptop className="w-4 h-4 shrink-0" />
+                              <span>
+                                {isRelayLocalSession
+                                  ? 'Локальный режим (QR-вход без серверного Custom Token)'
+                                  : 'Локальный профиль (ПК / Офлайн)'}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
                               {isRelayLocalSession
-                                ? 'Локальный режим (QR-вход без серверного Custom Token)'
-                                : 'Локальный профиль (ПК / Офлайн)'}
-                            </span>
+                                ? 'На сервере не настроен FIREBASE_SERVICE_ACCOUNT_JSON, поэтому QR-вход открыл локальную копию профиля. Для мгновенной синхронизации чатов с Web и телефоном войдите в облако (Google / Email+пароль) или укажите сервер с настроенным Firebase Admin.'
+                                : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
+                            </p>
                           </div>
-                          <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
-                            {isRelayLocalSession
-                              ? 'На сервере не настроен FIREBASE_SERVICE_ACCOUNT_JSON, поэтому QR-вход открыл локальную копию профиля. Для мгновенной синхронизации чатов с Web и телефоном войдите в облако (Google / Email+пароль) или укажите сервер с настроенным Firebase Admin.'
-                              : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
-                          </p>
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => loginWithGoogle().catch(() => {})}
+                              className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                            >
+                              <Shield className="w-3.5 h-3.5 shrink-0" />
+                              <span>Подключить Google</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSettingsSubTab('sessions')}
+                              className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              Сервер и синхронизация
+                            </button>
+                          </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => loginWithGoogle().catch(() => {})}
-                            className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                          >
-                            <Shield className="w-3.5 h-3.5 shrink-0" />
-                            <span>Подключить Google</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSettingsSubTab('sessions')}
-                            className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer"
-                          >
-                            Сервер и синхронизация
-                          </button>
-                        </div>
+                        {authError && (
+                          <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
+                            {authError}
+                          </div>
+                        )}
                       </div>
                     )}
 

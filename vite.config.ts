@@ -27,12 +27,12 @@ export default defineConfig(({mode}) => {
 
   let cachedExeMeta: { path: string; size: number; mtimeMs: number; sha256: string } | null = null;
 
-  let pkgVersion = '7.6.0';
+  let pkgVersion = '7.8.0';
   try {
     const pkgRaw = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
     if (pkgRaw?.version) pkgVersion = String(pkgRaw.version);
   } catch {
-    // fallback to 7.6.0
+    // fallback to 7.8.0
   }
   const setupExeName = `Mender-Setup-${pkgVersion}-x64.exe`;
 

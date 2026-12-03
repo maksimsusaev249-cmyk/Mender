@@ -1,9 +1,14 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import {DesktopGoogleOAuthBridge} from './components/auth/DesktopGoogleOAuthBridge.tsx';
 import './index.css';
 import {isElectronApp, initDesktopStoragePersistence} from './utils/electron';
 
-if (isElectronApp()) {
+const isDesktopOAuthBridge =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('mender_desktop_oauth') === '1';
+
+if (isElectronApp() && !isDesktopOAuthBridge) {
   initDesktopStoragePersistence();
 }
 
@@ -69,4 +74,6 @@ if ('serviceWorker' in navigator && !isElectronApp()) {
   });
 }
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  isDesktopOAuthBridge ? <DesktopGoogleOAuthBridge /> : <App />
+);

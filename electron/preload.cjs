@@ -13,6 +13,7 @@ contextBridge.exposeInMainWorld('menderDesktop', {
   getRemoteOrigin: () => ipcRenderer.invoke('mender:get-remote-origin'),
   setRemoteOrigin: origin => ipcRenderer.invoke('mender:set-remote-origin', origin),
   checkNetworkConnection: () => ipcRenderer.invoke('mender:check-network'),
+  loginWithGooglePopup: () => ipcRenderer.invoke('mender:google-oauth-popup'),
   minimizeWindow: () => ipcRenderer.invoke('mender:window-minimize'),
   minimizeToTray: () => ipcRenderer.invoke('mender:window-hide-to-tray'),
   toggleMaximizeWindow: () => ipcRenderer.invoke('mender:window-toggle-maximize'),

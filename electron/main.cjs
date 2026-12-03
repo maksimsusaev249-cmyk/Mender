@@ -1,3 +1,7 @@
+const electronApi = require('electron');
+const isElectronRuntime = Boolean(
+  electronApi && typeof electronApi === 'object' && electronApi.app
+);
 const {
   app,
   BrowserWindow,
@@ -11,7 +15,7 @@ const {
   desktopCapturer,
   nativeImage,
   screen,
-} = require('electron');
+} = isElectronRuntime ? electronApi : {};
 const fs = require('node:fs');
 const path = require('node:path');
 const http = require('node:http');
@@ -24,6 +28,20 @@ const ENV_REMOTE_ORIGIN = (process.env.MENDER_API_ORIGIN || DEFAULT_REMOTE_ORIGI
   .trim()
   .replace(/\/+$/, '');
 let currentRemoteOrigin = ENV_REMOTE_ORIGIN;
+
+function getAppVersionSafe() {
+  if (isElectronRuntime && app?.getVersion) {
+    return app.getVersion();
+  }
+  try {
+    const pkg = JSON.parse(
+      fs.readFileSync(path.resolve(__dirname, '..', 'package.json'), 'utf8')
+    );
+    return String(pkg?.version || '7.8.0');
+  } catch {
+    return '7.8.0';
+  }
+}
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -53,14 +71,16 @@ let tray = null;
 let localServer = null;
 let isQuitting = false;
 
-if (process.platform === 'win32') {
-  app.setAppUserModelId(APP_ID);
-}
+if (isElectronRuntime) {
+  if (process.platform === 'win32') {
+    app.setAppUserModelId(APP_ID);
+  }
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-  process.exit(0);
+  const gotSingleInstanceLock = app.requestSingleInstanceLock();
+  if (!gotSingleInstanceLock) {
+    app.quit();
+    process.exit(0);
+  }
 }
 
 function getAssetPath(...segments) {
@@ -264,11 +284,27 @@ function httpGetProbe(targetUrlStr, timeoutMs = 5000) {
 }
 
 async function probeRemoteNetwork(remoteOrigin = currentRemoteOrigin) {
-  const targetOrigin = normalizeRemoteOrigin(remoteOrigin) || DEFAULT_REMOTE_ORIGIN;
+  const targetOrigin = normalizeRemoteOrigin(remoteOrigin);
+  if (!targetOrigin) {
+    return {
+      ok: false,
+      offline: true,
+      online: false,
+      serverReachable: false,
+      remoteOrigin: '',
+      latencyMs: 0,
+      statusCode: 0,
+      customAuthConfigured: false,
+      error: 'REMOTE_API_NOT_CONFIGURED',
+    };
+  }
+
   const healthUrl = `${targetOrigin}/api/health`;
   const primary = await httpGetProbe(healthUrl, 5000);
   if (primary.ok) {
     return {
+      ok: true,
+      offline: false,
       online: true,
       serverReachable: true,
       remoteOrigin: targetOrigin,
@@ -288,31 +324,38 @@ async function probeRemoteNetwork(remoteOrigin = currentRemoteOrigin) {
 
   // Fallback check against Firebase endpoint in case internet works even if backend origin is temporarily slow
   const fbProbe = await httpGetProbe('https://firestore.googleapis.com/', 4000);
+  const internetReachable = Boolean(fbProbe.statusCode > 0);
   return {
-    online: Boolean(fbProbe.statusCode > 0),
+    ok: false,
+    offline: !internetReachable,
+    online: internetReachable,
     serverReachable: false,
     remoteOrigin: targetOrigin,
     latencyMs: primary.latencyMs,
     statusCode: primary.statusCode,
+    customAuthConfigured: false,
     error: primary.error || 'SERVER_UNREACHABLE',
   };
 }
 
 function proxyRemoteApi(req, res, remoteOrigin) {
-  const cleanPath = (req.url || '/api/health').split('?')[0];
   const sendOfflineFallback = reason => {
     if (res.headersSent) return;
-    res.writeHead(200, {
+    res.writeHead(503, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
     });
     res.end(
       JSON.stringify({
         ok: false,
+        offline: true,
         error: 'NETWORK_UNREACHABLE',
+        networkError: true,
         reason: reason || 'NETWORK_UNREACHABLE',
         offlineFallback: true,
         localServerActive: true,
+        serverReachable: false,
+        customAuthConfigured: false,
         remoteOrigin,
       })
     );
@@ -322,12 +365,19 @@ function proxyRemoteApi(req, res, remoteOrigin) {
     const targetUrl = new URL(req.url || '/api/health', remoteOrigin);
     const client = targetUrl.protocol === 'https:' ? https : http;
     const chunks = [];
+    req.on('error', err => {
+      sendOfflineFallback(err?.code || err?.message);
+    });
     req.on('data', c => chunks.push(c));
     req.on('end', () => {
       const body = chunks.length > 0 ? Buffer.concat(chunks) : undefined;
       const forwardHeaders = { ...req.headers };
       delete forwardHeaders['content-length'];
       delete forwardHeaders['Content-Length'];
+      delete forwardHeaders.connection;
+      delete forwardHeaders['keep-alive'];
+      delete forwardHeaders['proxy-connection'];
+      delete forwardHeaders['transfer-encoding'];
       delete forwardHeaders.origin;
       delete forwardHeaders.referer;
       forwardHeaders.host = targetUrl.host;
@@ -338,11 +388,14 @@ function proxyRemoteApi(req, res, remoteOrigin) {
         {
           method: req.method || 'GET',
           headers: forwardHeaders,
-          timeout: 8000,
+          timeout: 10000,
         },
         proxyRes => {
           const outHeaders = { ...proxyRes.headers };
           delete outHeaders['transfer-encoding'];
+          delete outHeaders.connection;
+          delete outHeaders['keep-alive'];
+          delete outHeaders['proxy-connection'];
           res.writeHead(proxyRes.statusCode || 502, outHeaders);
           proxyRes.pipe(res);
         }
@@ -371,7 +424,7 @@ function startLocalDistServer(distDir) {
 
     if (cleanUrlPath === '/api/desktop-network') {
       const status = await probeRemoteNetwork(remoteApiOrigin);
-      res.writeHead(200, {
+      res.writeHead(status.serverReachable ? 200 : 503, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
       });
@@ -380,49 +433,50 @@ function startLocalDistServer(distDir) {
     }
 
     if (cleanUrlPath.startsWith('/api/')) {
-      if (cleanUrlPath === '/api/health') {
-        let serverReachable = false;
-        try {
-          const probe = await probeRemoteNetwork(remoteApiOrigin);
-          serverReachable = probe.serverReachable;
-        } catch {
-          serverReachable = false;
-        }
-        res.writeHead(200, {
-          'Content-Type': 'application/json; charset=utf-8',
-          'Cache-Control': 'no-store',
-        });
-        res.end(
-          JSON.stringify({
-            ok: true,
-            service: 'mender-desktop-local-server',
-            version: app.getVersion(),
-            runtime: 'electron-desktop',
-            localServerActive: true,
-            serverReachable,
-            remoteOrigin: remoteApiOrigin,
-            customAuthConfigured: true,
-            turnConfigured: true,
-          })
-        );
-        return;
-      }
-
       if (remoteApiOrigin) {
         proxyRemoteApi(req, res, remoteApiOrigin);
         return;
       }
 
-      res.writeHead(200, {
+      if (cleanUrlPath === '/api/health') {
+        res.writeHead(503, {
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': 'no-store',
+        });
+        res.end(
+          JSON.stringify({
+            ok: false,
+            offline: true,
+            error: 'REMOTE_API_NOT_CONFIGURED',
+            networkError: true,
+            offlineFallback: true,
+            service: 'mender-desktop-local-server',
+            version: getAppVersionSafe(),
+            runtime: 'electron-desktop',
+            localServerActive: true,
+            serverReachable: false,
+            remoteOrigin: remoteApiOrigin,
+            customAuthConfigured: false,
+            turnConfigured: false,
+          })
+        );
+        return;
+      }
+
+      res.writeHead(503, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
       });
       res.end(
         JSON.stringify({
           ok: false,
+          offline: true,
           error: 'NETWORK_UNREACHABLE',
+          networkError: true,
           offlineFallback: true,
           localServerActive: true,
+          serverReachable: false,
+          customAuthConfigured: false,
           remoteOrigin: remoteApiOrigin,
         })
       );
@@ -480,17 +534,25 @@ function startLocalDistServer(distDir) {
         localServer = server;
 
         // Also mirror on IPv6 loopback (::1) on Windows so http://localhost:<port> connects instantaneously on both stacks
+        let v6Settled = false;
+        const finishResolve = () => {
+          if (v6Settled) return;
+          v6Settled = true;
+          resolve(`http://localhost:${boundPort}`);
+        };
         try {
           const v6 = http.createServer(handleRequest);
-          v6.on('error', () => {});
+          ipv6LocalServer = v6;
+          v6.once('error', () => {
+            if (ipv6LocalServer === v6) ipv6LocalServer = null;
+            finishResolve();
+          });
           v6.listen(boundPort, '::1', () => {
-            ipv6LocalServer = v6;
+            finishResolve();
           });
         } catch {
-          // ignore if IPv6 loopback is unavailable
+          finishResolve();
         }
-
-        resolve(`http://localhost:${boundPort}`);
       });
     };
     tryListen();
@@ -707,13 +769,17 @@ async function createMainWindow() {
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (
+    const isAuthPopup =
+      url === '' ||
+      url === 'about:blank' ||
       url.startsWith('https://accounts.google.com') ||
+      url.startsWith('https://accounts.youtube.com') ||
       url.includes('firebaseapp.com/__/auth') ||
       url.includes('web.app/__/auth') ||
       url.startsWith('http://localhost:') ||
-      url.startsWith(currentRemoteOrigin)
-    ) {
+      (currentRemoteOrigin && url.startsWith(currentRemoteOrigin));
+
+    if (isAuthPopup) {
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
@@ -726,6 +792,7 @@ async function createMainWindow() {
             partition: DESKTOP_PARTITION,
             contextIsolation: true,
             nodeIntegration: false,
+            sandbox: false,
           },
         },
       };
@@ -747,209 +814,384 @@ async function createMainWindow() {
   }
 }
 
-app.on('second-instance', () => {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
-  if (mainWindow.isMinimized()) mainWindow.restore();
-  mainWindow.show();
-  mainWindow.focus();
-});
+async function stopLocalDistServer() {
+  const closeServer = srv =>
+    new Promise(resolve => {
+      if (!srv) return resolve();
+      try {
+        srv.close(() => resolve());
+        if (typeof srv.closeAllConnections === 'function') {
+          srv.closeAllConnections();
+        }
+      } catch {
+        resolve();
+      }
+    });
+  await Promise.all([closeServer(localServer), closeServer(ipv6LocalServer)]);
+  localServer = null;
+  ipv6LocalServer = null;
+  await new Promise(resolve => setImmediate(resolve));
+}
 
-app.on('before-quit', () => {
-  isQuitting = true;
-  try {
-    session.fromPartition(DESKTOP_PARTITION).flushStorageData();
-  } catch {
-    // ignore
-  }
-  if (localServer) {
-    try {
-      localServer.close();
-    } catch {
-      // ignore
-    }
-    localServer = null;
-  }
-  if (ipv6LocalServer) {
-    try {
-      ipv6LocalServer.close();
-    } catch {
-      // ignore
-    }
-    ipv6LocalServer = null;
-  }
-});
-
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
-});
-
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    void createMainWindow();
-  } else if (mainWindow) {
+if (isElectronRuntime) {
+  app.on('second-instance', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
     mainWindow.show();
     mainWindow.focus();
-  }
-});
+  });
 
-// IPC handlers for Mender Desktop UI
-ipcMain.handle('mender:get-app-info', () => ({
-  version: app.getVersion(),
-  name: app.getName(),
-  platform: process.platform,
-  arch: process.arch,
-  userDataPath: app.getPath('userData'),
-  isPackaged: app.isPackaged,
-  remoteOrigin: currentRemoteOrigin,
-  localOrigin: boundLocalOrigin,
-}));
+  app.on('before-quit', () => {
+    isQuitting = true;
+    try {
+      session.fromPartition(DESKTOP_PARTITION).flushStorageData();
+    } catch {
+      // ignore
+    }
+    void stopLocalDistServer();
+  });
 
-ipcMain.handle('mender:get-remote-origin', () => currentRemoteOrigin);
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin') {
+      app.quit();
+    }
+  });
 
-ipcMain.handle('mender:set-remote-origin', async (_event, nextOrigin) => {
-  const saved = saveDesktopConfigOrigin(nextOrigin);
-  return probeRemoteNetwork(saved);
-});
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0) {
+      void createMainWindow();
+    } else if (mainWindow) {
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
 
-ipcMain.handle('mender:check-network', async () => {
-  return probeRemoteNetwork(currentRemoteOrigin);
-});
+  // IPC handlers for Mender Desktop UI
+  ipcMain.handle('mender:get-app-info', () => ({
+    version: app.getVersion(),
+    name: app.getName(),
+    platform: process.platform,
+    arch: process.arch,
+    userDataPath: app.getPath('userData'),
+    isPackaged: app.isPackaged,
+    remoteOrigin: currentRemoteOrigin,
+    localOrigin: boundLocalOrigin,
+  }));
 
-ipcMain.handle('mender:window-minimize', () => {
-  mainWindow?.minimize();
-});
+  ipcMain.handle('mender:get-remote-origin', () => currentRemoteOrigin);
 
-ipcMain.handle('mender:window-hide-to-tray', () => {
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    saveWindowState(mainWindow);
-    mainWindow.hide();
-  }
-});
+  ipcMain.handle('mender:set-remote-origin', async (_event, nextOrigin) => {
+    const saved = saveDesktopConfigOrigin(nextOrigin);
+    return probeRemoteNetwork(saved);
+  });
 
-ipcMain.handle('mender:window-toggle-maximize', () => {
-  if (!mainWindow) return false;
-  if (mainWindow.isMaximized()) {
-    mainWindow.unmaximize();
-    return false;
-  }
-  mainWindow.maximize();
-  return true;
-});
+  ipcMain.handle('mender:check-network', async () => {
+    return probeRemoteNetwork(currentRemoteOrigin);
+  });
 
-ipcMain.handle('mender:window-close', () => {
-  isQuitting = true;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.close();
-  }
-  app.quit();
-});
+  ipcMain.handle('mender:google-oauth-popup', () => {
+    return new Promise(resolve => {
+      const targetOrigin =
+        normalizeRemoteOrigin(currentRemoteOrigin)?.startsWith('https://')
+          ? normalizeRemoteOrigin(currentRemoteOrigin)
+          : DEFAULT_REMOTE_ORIGIN;
+      const bridgeUrl = `${targetOrigin}/?mender_desktop_oauth=1`;
+      let settled = false;
+      const finish = payload => {
+        if (settled) return;
+        settled = true;
+        resolve(payload);
+        try {
+          if (oauthWin && !oauthWin.isDestroyed()) {
+            oauthWin.close();
+          }
+        } catch {
+          // ignore
+        }
+      };
 
-ipcMain.handle('mender:app-quit', () => {
-  isQuitting = true;
-  app.quit();
-});
+      const oauthWin = new BrowserWindow({
+        parent: mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined,
+        modal: false,
+        width: 520,
+        height: 680,
+        center: true,
+        autoHideMenuBar: true,
+        title: 'Вход через Google — Mender',
+        icon: resolveAppIcon(),
+        backgroundColor: '#F6F7F9',
+        webPreferences: {
+          partition: DESKTOP_PARTITION,
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: false,
+        },
+      });
 
-ipcMain.handle('mender:window-is-maximized', () => {
-  return Boolean(mainWindow?.isMaximized());
-});
+      oauthWin.setMenuBarVisibility(false);
 
-ipcMain.handle('mender:show-notification', (_event, payload) => {
-  if (!Notification.isSupported()) return false;
-  try {
-    const targetChatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
-    const note = new Notification({
-      title: String(payload?.title || 'Mender').slice(0, 100),
-      body: String(payload?.body || '').slice(0, 300),
-      icon: resolveAppIcon(),
-      silent: Boolean(payload?.silent),
+      const tryHandleResultUrl = rawUrl => {
+        if (!rawUrl || !rawUrl.startsWith(`${targetOrigin}/__mender_desktop_oauth_result`)) {
+          return false;
+        }
+        try {
+          const parsed = new URL(rawUrl);
+          const hashParams = new URLSearchParams((parsed.hash || '').replace(/^#/, ''));
+          const queryParams = parsed.searchParams;
+          const cancelled =
+            hashParams.get('cancelled') === '1' || queryParams.get('cancelled') === '1';
+          const idToken = hashParams.get('idToken') || queryParams.get('idToken') || '';
+          const accessToken =
+            hashParams.get('accessToken') || queryParams.get('accessToken') || '';
+          const errMsg = hashParams.get('error') || queryParams.get('error') || '';
+          if (cancelled) {
+            finish({ cancelled: true });
+          } else if (idToken || accessToken) {
+            finish({ idToken, accessToken });
+          } else {
+            finish({ error: errMsg || 'GOOGLE_TOKEN_MISSING' });
+          }
+        } catch {
+          finish({ error: 'INVALID_OAUTH_RESULT' });
+        }
+        return true;
+      };
+
+      oauthWin.webContents.setWindowOpenHandler(({ url }) => {
+        const allowedPopup =
+          url === '' ||
+          url === 'about:blank' ||
+          url.startsWith('https://accounts.google.com') ||
+          url.startsWith('https://accounts.youtube.com') ||
+          url.includes('firebaseapp.com/__/auth') ||
+          url.includes('web.app/__/auth') ||
+          url.startsWith(targetOrigin);
+        if (allowedPopup) {
+          return {
+            action: 'allow',
+            overrideBrowserWindowOptions: {
+              parent: oauthWin,
+              width: 500,
+              height: 660,
+              center: true,
+              autoHideMenuBar: true,
+              webPreferences: {
+                partition: DESKTOP_PARTITION,
+                contextIsolation: true,
+                nodeIntegration: false,
+                sandbox: false,
+              },
+            },
+          };
+        }
+        return { action: 'deny' };
+      });
+
+      oauthWin.webContents.on('will-navigate', (event, url) => {
+        if (tryHandleResultUrl(url)) {
+          event.preventDefault();
+        }
+      });
+
+      oauthWin.webContents.on('will-redirect', (event, url) => {
+        if (tryHandleResultUrl(url)) {
+          event.preventDefault();
+        }
+      });
+
+      oauthWin.webContents.on('did-navigate', (_event, url) => {
+        tryHandleResultUrl(url);
+      });
+
+      oauthWin.webContents.on('did-finish-load', () => {
+        const currentUrl = oauthWin.webContents.getURL();
+        if (tryHandleResultUrl(currentUrl)) return;
+        if (currentUrl.startsWith(`${targetOrigin}/?mender_desktop_oauth=1`)) {
+          setTimeout(() => {
+            if (settled || oauthWin.isDestroyed()) return;
+            oauthWin.webContents
+              .executeJavaScript('Boolean(window.__MENDER_DESKTOP_OAUTH_ACTIVE)')
+              .then(active => {
+                if (!active && !settled) {
+                  finish({ error: 'WEB_BRIDGE_NOT_DEPLOYED', targetOrigin });
+                }
+              })
+              .catch(() => {});
+          }, 450);
+        }
+      });
+
+      oauthWin.webContents.on(
+        'did-fail-load',
+        (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
+          if (!isMainFrame || errorCode === -3) return;
+          finish({ error: `REMOTE_UNREACHABLE: ${errorDescription || errorCode}` });
+        }
+      );
+
+      oauthWin.on('closed', () => {
+        if (!settled) {
+          settled = true;
+          resolve({ cancelled: true });
+        }
+      });
+
+      oauthWin.loadURL(bridgeUrl).catch(err => {
+        finish({ error: err?.message || 'REMOTE_UNREACHABLE' });
+      });
     });
-    note.on('click', () => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        if (mainWindow.isMinimized()) mainWindow.restore();
-        mainWindow.show();
-        mainWindow.focus();
-        if (targetChatId) {
-          mainWindow.webContents.send('mender:notification-click', { chatId: targetChatId });
+  });
+
+  ipcMain.handle('mender:window-minimize', () => {
+    mainWindow?.minimize();
+  });
+
+  ipcMain.handle('mender:window-hide-to-tray', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      saveWindowState(mainWindow);
+      mainWindow.hide();
+    }
+  });
+
+  ipcMain.handle('mender:window-toggle-maximize', () => {
+    if (!mainWindow) return false;
+    if (mainWindow.isMaximized()) {
+      mainWindow.unmaximize();
+      return false;
+    }
+    mainWindow.maximize();
+    return true;
+  });
+
+  ipcMain.handle('mender:window-close', () => {
+    isQuitting = true;
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
+    app.quit();
+  });
+
+  ipcMain.handle('mender:app-quit', () => {
+    isQuitting = true;
+    app.quit();
+  });
+
+  ipcMain.handle('mender:window-is-maximized', () => {
+    return Boolean(mainWindow?.isMaximized());
+  });
+
+  ipcMain.handle('mender:show-notification', (_event, payload) => {
+    if (!Notification.isSupported()) return false;
+    try {
+      const targetChatId = typeof payload?.chatId === 'string' ? payload.chatId : '';
+      const note = new Notification({
+        title: String(payload?.title || 'Mender').slice(0, 100),
+        body: String(payload?.body || '').slice(0, 300),
+        icon: resolveAppIcon(),
+        silent: Boolean(payload?.silent),
+      });
+      note.on('click', () => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          if (mainWindow.isMinimized()) mainWindow.restore();
+          mainWindow.show();
+          mainWindow.focus();
+          if (targetChatId) {
+            mainWindow.webContents.send('mender:notification-click', { chatId: targetChatId });
+          }
+        }
+      });
+      note.show();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+
+  ipcMain.handle('mender:save-media-to-disk', async (_event, payload) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return { saved: false };
+    const suggestedName = String(payload?.filename || 'mender-media').replace(/[<>:"/\\|?*]+/g, '_');
+    const bytes = payload?.bytes;
+    const dataUrl = payload?.dataUrl;
+
+    const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+      title: 'Сохранить файл на компьютер',
+      defaultPath: path.join(app.getPath('downloads'), suggestedName),
+    });
+    if (canceled || !filePath) return { saved: false };
+
+    try {
+      if (Array.isArray(bytes) || bytes instanceof Uint8Array) {
+        fs.writeFileSync(filePath, Buffer.from(bytes));
+        return { saved: true, filePath };
+      }
+      if (typeof dataUrl === 'string' && dataUrl.includes(',')) {
+        const base64Part = dataUrl.split(',')[1] || '';
+        fs.writeFileSync(filePath, Buffer.from(base64Part, 'base64'));
+        return { saved: true, filePath };
+      }
+      return { saved: false };
+    } catch (err) {
+      return { saved: false, error: err?.message || 'Write failed' };
+    }
+  });
+
+  ipcMain.handle('mender:open-external', (_event, url) => {
+    if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
+      return shell.openExternal(url).then(() => true).catch(() => false);
+    }
+    return false;
+  });
+
+  ipcMain.on('mender:kv-read-sync', event => {
+    try {
+      const file = getDesktopKvFile();
+      if (!fs.existsSync(file)) {
+        event.returnValue = null;
+        return;
+      }
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      event.returnValue = parsed && typeof parsed === 'object' ? parsed : null;
+    } catch {
+      event.returnValue = null;
+    }
+  });
+
+  ipcMain.handle('mender:kv-sync-all', (_event, payload) => {
+    try {
+      if (!payload || typeof payload !== 'object') return false;
+      const clean = {};
+      for (const [k, v] of Object.entries(payload)) {
+        if (typeof k === 'string' && k.startsWith('mender_') && typeof v === 'string') {
+          clean[k] = v;
         }
       }
-    });
-    note.show();
-    return true;
-  } catch {
-    return false;
-  }
-});
-
-ipcMain.handle('mender:save-media-to-disk', async (_event, payload) => {
-  if (!mainWindow || mainWindow.isDestroyed()) return { saved: false };
-  const suggestedName = String(payload?.filename || 'mender-media').replace(/[<>:"/\\|?*]+/g, '_');
-  const bytes = payload?.bytes;
-  const dataUrl = payload?.dataUrl;
-
-  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
-    title: 'Сохранить файл на компьютер',
-    defaultPath: path.join(app.getPath('downloads'), suggestedName),
+      fs.writeFileSync(getDesktopKvFile(), JSON.stringify(clean), 'utf8');
+      return true;
+    } catch {
+      return false;
+    }
   });
-  if (canceled || !filePath) return { saved: false };
 
-  try {
-    if (Array.isArray(bytes) || bytes instanceof Uint8Array) {
-      fs.writeFileSync(filePath, Buffer.from(bytes));
-      return { saved: true, filePath };
-    }
-    if (typeof dataUrl === 'string' && dataUrl.includes(',')) {
-      const base64Part = dataUrl.split(',')[1] || '';
-      fs.writeFileSync(filePath, Buffer.from(base64Part, 'base64'));
-      return { saved: true, filePath };
-    }
-    return { saved: false };
-  } catch (err) {
-    return { saved: false, error: err?.message || 'Write failed' };
-  }
-});
+  app.whenReady().then(async () => {
+    currentRemoteOrigin = loadDesktopConfigOrigin();
+    configurePermissionsAndScreenCapture();
+    createTray();
+    await createMainWindow();
+  });
+}
 
-ipcMain.handle('mender:open-external', (_event, url) => {
-  if (typeof url === 'string' && /^https?:\/\//i.test(url)) {
-    return shell.openExternal(url).then(() => true).catch(() => false);
-  }
-  return false;
-});
-
-ipcMain.on('mender:kv-read-sync', event => {
-  try {
-    const file = getDesktopKvFile();
-    if (!fs.existsSync(file)) {
-      event.returnValue = null;
-      return;
-    }
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-    event.returnValue = parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    event.returnValue = null;
-  }
-});
-
-ipcMain.handle('mender:kv-sync-all', (_event, payload) => {
-  try {
-    if (!payload || typeof payload !== 'object') return false;
-    const clean = {};
-    for (const [k, v] of Object.entries(payload)) {
-      if (typeof k === 'string' && k.startsWith('mender_') && typeof v === 'string') {
-        clean[k] = v;
-      }
-    }
-    fs.writeFileSync(getDesktopKvFile(), JSON.stringify(clean), 'utf8');
-    return true;
-  } catch {
-    return false;
-  }
-});
-
-app.whenReady().then(async () => {
-  currentRemoteOrigin = loadDesktopConfigOrigin();
-  configurePermissionsAndScreenCapture();
-  createTray();
-  await createMainWindow();
-});
+if (typeof module !== 'undefined' && module.exports) {
+  module.exports = {
+    DEFAULT_REMOTE_ORIGIN,
+    startLocalDistServer,
+    stopLocalDistServer,
+    proxyRemoteApi,
+    probeRemoteNetwork,
+    normalizeRemoteOrigin,
+    getRemoteOrigin: () => currentRemoteOrigin,
+    setRemoteOrigin: nextOrigin => {
+      currentRemoteOrigin = normalizeRemoteOrigin(nextOrigin);
+      return currentRemoteOrigin;
+    },
+  };
+}

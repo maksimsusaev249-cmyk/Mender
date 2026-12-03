@@ -19,7 +19,7 @@
     "desktop:dev": "node scripts/generate-desktop-assets.mjs && electron .",
     "desktop:pack": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --dir --publish never",
     "desktop:win": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --win nsis --x64 --publish never",
-    "build:exe": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --win nsis --publish never",
+    "build:exe": "node scripts/generate-desktop-assets.mjs && vite build && electron-builder --win nsis --x64 --publish never",
     "deploy": "vite build && npx wrangler deploy",
     "deploy:pages": "vite build && npx wrangler pages deploy dist --project-name=mender"
   },

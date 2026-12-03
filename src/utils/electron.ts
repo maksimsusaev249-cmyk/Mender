@@ -34,6 +34,13 @@ export interface MenderDesktopBridge {
   getRemoteOrigin?: () => Promise<string>;
   setRemoteOrigin?: (origin: string) => Promise<DesktopNetworkCheckResult>;
   checkNetworkConnection?: () => Promise<DesktopNetworkCheckResult>;
+  loginWithGooglePopup?: () => Promise<{
+    idToken?: string;
+    accessToken?: string;
+    cancelled?: boolean;
+    error?: string;
+    targetOrigin?: string;
+  }>;
   minimizeWindow?: () => Promise<void>;
   minimizeToTray?: () => Promise<void>;
   toggleMaximizeWindow?: () => Promise<boolean>;

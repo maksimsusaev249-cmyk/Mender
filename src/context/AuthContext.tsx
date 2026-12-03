@@ -4,6 +4,8 @@ import {
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
+  signInWithCredential,
+  GoogleAuthProvider,
   getRedirectResult,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
@@ -2443,6 +2445,48 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     googlePopupInFlightRef.current = true;
     setAuthError(null);
     try {
+      const desktop = getMenderDesktop();
+      if (desktop?.loginWithGooglePopup) {
+        const oauthRes = await desktop.loginWithGooglePopup();
+        if (oauthRes?.idToken || oauthRes?.accessToken) {
+          const googleCred = GoogleAuthProvider.credential(
+            oauthRes.idToken || null,
+            oauthRes.accessToken || null
+          );
+          const cred = await signInWithCredential(auth, googleCred);
+          if (cred?.user) {
+            markSessionCreatedNow();
+            setIsPinVerified(false);
+            sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
+            setFirebaseUser(cred.user);
+            sendSystemLoginSecurityNotification(cred.user.uid).catch(() => {});
+          }
+          return;
+        }
+        if (oauthRes?.cancelled) {
+          const msg = 'Окно входа Google было закрыто до завершения входа.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (oauthRes?.error === 'WEB_BRIDGE_NOT_DEPLOYED') {
+          const msg =
+            'Обновите Web-сайт на Vercel (последний деплой с ?mender_desktop_oauth=1) или добавьте localhost в Authorized Domains Firebase, затем повторите вход через Google.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (oauthRes?.error?.startsWith('REMOTE_UNREACHABLE')) {
+          const msg =
+            'Не удалось открыть окно входа Google: нет связи с сервером. Проверьте интернет или войдите по Email и паролю.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (oauthRes?.error) {
+          const msg = `Ошибка входа через Google: ${oauthRes.error}`;
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+      }
+
       const cred = await signInWithPopup(auth, googleProvider);
       if (cred?.user) {
         markSessionCreatedNow();
@@ -2492,8 +2536,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('Окно входа Google было закрыто до завершения входа.');
-      } else if (code === 'auth/unauthorized-domain') {
-        setAuthError('Этот адрес ещё не добавлен в Authorized Domains Firebase. Войдите по Email + пароль.');
+      } else if (
+        code === 'auth/unauthorized-domain' ||
+        code === 'auth/bad-request' ||
+        errMsg.toLowerCase().includes('requested action is invalid')
+      ) {
+        setAuthError(
+          'Домен localhost ещё не добавлен в Firebase Authorized Domains. Используйте вход через Google с обновлённым Vercel или войдите по Email + пароль.'
+        );
       } else if (code === 'auth/network-request-failed') {
         setAuthError('Нет подключения к сети для входа через Google. Войдите по сохранённому паролю офлайн.');
       } else {
