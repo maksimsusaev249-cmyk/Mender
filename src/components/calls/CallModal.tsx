@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { ScreenShareOptions } from '../../types';
+import { Toggle } from '../common/Toggle';
 import {
   Phone,
   PhoneOff,
@@ -1007,9 +1008,17 @@ export const CallModal: React.FC = () => {
               </div>
 
               {/* System Audio Toggle */}
-              <label className="flex items-center justify-between p-3 rounded-2xl bg-white/5 border border-white/10 cursor-pointer">
-                <div className="flex items-center gap-2.5">
-                  <Sparkles className="w-4 h-4 text-[#A78BFA]" />
+              <div
+                onClick={() =>
+                  setScreenOptions(prev => ({
+                    ...prev,
+                    includeSystemAudio: !prev.includeSystemAudio,
+                  }))
+                }
+                className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-white/5 border border-white/10 cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <Sparkles className="w-4 h-4 text-[#A78BFA] shrink-0" />
                   <div>
                     <div className="text-xs font-bold text-white">Передавать звук компьютера</div>
                     <div className="text-[11px] text-[#9AA3D4]">
@@ -1017,18 +1026,21 @@ export const CallModal: React.FC = () => {
                     </div>
                   </div>
                 </div>
-                <input
-                  type="checkbox"
-                  checked={screenOptions.includeSystemAudio}
-                  onChange={e =>
-                    setScreenOptions(prev => ({
-                      ...prev,
-                      includeSystemAudio: e.target.checked,
-                    }))
-                  }
-                  className="w-4 h-4 accent-[#6351FF]"
-                />
-              </label>
+                <div onClick={e => e.stopPropagation()} className="shrink-0">
+                  <Toggle
+                    size="sm"
+                    dark
+                    checked={screenOptions.includeSystemAudio}
+                    ariaLabel="Передавать звук компьютера"
+                    onChange={checked =>
+                      setScreenOptions(prev => ({
+                        ...prev,
+                        includeSystemAudio: checked,
+                      }))
+                    }
+                  />
+                </div>
+              </div>
 
               {/* Actions */}
               <div className="flex items-center gap-3 pt-1">

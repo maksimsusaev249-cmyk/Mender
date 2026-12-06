@@ -20,18 +20,17 @@ import {
   ArrowLeft,
   MessageSquare,
   Heart,
-  Play,
-  Pause,
-  Upload,
   Folder,
   CheckCircle2,
   UserPlus,
   X,
   Newspaper,
   User,
-  Volume2,
-  Trash2,
   QrCode,
+  FileText,
+  HardDrive,
+  Bot,
+  Moon,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -43,8 +42,9 @@ import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { VideoCard } from '../video/VideoCard';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
+import { Toggle } from '../common/Toggle';
 
-type MenuSubSection = 'hub' | 'contacts' | 'favorites' | 'music';
+type MenuSubSection = 'hub' | 'contacts' | 'favorites';
 type SearchCategory =
   | 'all'
   | 'people'
@@ -54,33 +54,23 @@ type SearchCategory =
   | 'posts'
   | 'videos';
 
-interface LocalAudioTrack {
+interface HubCardItem {
   id: string;
   title: string;
-  artist: string;
-  durationLabel: string;
-  url: string;
-  addedAt: string;
+  subtitle: string;
+  icon: React.ComponentType<{ className?: string }>;
+  color: string;
+  meta: string;
+  badge?: string;
+  onClick: () => void;
 }
 
-const DEFAULT_MENDER_TRACKS: LocalAudioTrack[] = [
-  {
-    id: 'mender_synth_1',
-    title: 'Mender Ambient Wave (Официальная тема)',
-    artist: 'Mender Sound Lab',
-    durationLabel: '0:18',
-    url: '',
-    addedAt: 'Встроенный трек',
-  },
-  {
-    id: 'mender_synth_2',
-    title: 'Night Messenger Lo-Fi',
-    artist: 'Mender Audio',
-    durationLabel: '0:24',
-    url: '',
-    addedAt: 'Встроенный трек',
-  },
-];
+interface HubSectionGroup {
+  id: string;
+  title: string;
+  subtitle: string;
+  items: HubCardItem[];
+}
 
 export const MenuHubView: React.FC = () => {
   const {
@@ -96,12 +86,18 @@ export const MenuHubView: React.FC = () => {
     setActiveChatId,
     openUserProfile,
     startDirectChatWithUser,
-    startCall,
     toggleLikePost,
   } = useChat();
 
-  const { profile, themeMode, privateData, isUserBlocked, isSubscribed, toggleSubscription } =
-    useAuth();
+  const {
+    profile,
+    themeMode,
+    setThemeMode,
+    privateData,
+    isUserBlocked,
+    isSubscribed,
+    toggleSubscription,
+  } = useAuth();
 
   const {
     publicVideos,
@@ -109,7 +105,6 @@ export const MenuHubView: React.FC = () => {
     allAccessibleVideos,
     myPlaylists,
     openVideoPlayer,
-    openUploadStudio,
     setVideoSubView,
   } = useVideo();
 
@@ -124,131 +119,11 @@ export const MenuHubView: React.FC = () => {
     'direct' | 'group' | 'channel' | null
   >(null);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
+  const [upcomingNotice, setUpcomingNotice] = useState<string | null>(null);
 
-  // Music & Audio Player state
-  const [customTracks, setCustomTracks] = useState<LocalAudioTrack[]>(() => {
-    try {
-      const saved = localStorage.getItem('mender_custom_audio_tracks_v1');
-      return saved ? JSON.parse(saved) : [];
-    } catch {
-      return [];
-    }
-  });
-  const [playingTrackId, setPlayingTrackId] = useState<string | null>(null);
-  const audioRef = useRef<HTMLAudioElement | null>(null);
-  const synthCtxRef = useRef<AudioContext | null>(null);
-  const synthTimerRef = useRef<number | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const audioFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDark = themeMode === 'dark' || Boolean(privateData?.darkMode);
-
-  const stopAllAudio = () => {
-    if (audioRef.current) {
-      audioRef.current.pause();
-    }
-    if (synthTimerRef.current) {
-      window.clearInterval(synthTimerRef.current);
-      synthTimerRef.current = null;
-    }
-    if (synthCtxRef.current) {
-      synthCtxRef.current.close().catch(() => {});
-      synthCtxRef.current = null;
-    }
-    setPlayingTrackId(null);
-  };
-
-  const handlePlayTrack = (track: LocalAudioTrack) => {
-    if (playingTrackId === track.id) {
-      stopAllAudio();
-      return;
-    }
-    stopAllAudio();
-
-    if (track.url) {
-      const audio = new Audio(track.url);
-      audioRef.current = audio;
-      setPlayingTrackId(track.id);
-      audio.onended = () => setPlayingTrackId(null);
-      audio.play().catch(() => setPlayingTrackId(null));
-      return;
-    }
-
-    // Web Audio API ambient synth for built-in Mender tracks (works 100% offline without external MP3 dependencies)
-    try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      const ctx = new AudioCtx();
-      synthCtxRef.current = ctx;
-      setPlayingTrackId(track.id);
-
-      const notes =
-        track.id === 'mender_synth_1'
-          ? [261.63, 329.63, 392.0, 523.25, 392.0, 329.63]
-          : [220.0, 277.18, 329.63, 440.0, 329.63, 277.18];
-      let step = 0;
-
-      const playNote = () => {
-        if (!synthCtxRef.current) return;
-        const osc = ctx.createOscillator();
-        const gain = ctx.createGain();
-        osc.type = 'sine';
-        osc.frequency.setValueAtTime(notes[step % notes.length], ctx.currentTime);
-        gain.gain.setValueAtTime(0.08, ctx.currentTime);
-        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.55);
-        osc.connect(gain);
-        gain.connect(ctx.destination);
-        osc.start();
-        osc.stop(ctx.currentTime + 0.55);
-        step += 1;
-        if (step >= 24) {
-          stopAllAudio();
-        }
-      };
-
-      playNote();
-      synthTimerRef.current = window.setInterval(playNote, 600);
-    } catch {
-      setPlayingTrackId(null);
-    }
-  };
-
-  const handleUploadAudioFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const url = URL.createObjectURL(file);
-    const cleanName = file.name.replace(/\.[^/.]+$/, '');
-    const newTrack: LocalAudioTrack = {
-      id: `aud_${Date.now()}`,
-      title: cleanName || 'Аудиозапись',
-      artist: profile?.displayName || 'Моя медиатека',
-      durationLabel: 'Аудиофайл',
-      url,
-      addedAt: new Date().toLocaleDateString('ru-RU'),
-    };
-    setCustomTracks(prev => {
-      const next = [newTrack, ...prev];
-      try {
-        localStorage.setItem('mender_custom_audio_tracks_v1', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-    if (e.target) e.target.value = '';
-  };
-
-  const handleDeleteAudioTrack = (id: string) => {
-    if (playingTrackId === id) stopAllAudio();
-    setCustomTracks(prev => {
-      const next = prev.filter(t => t.id !== id);
-      try {
-        localStorage.setItem('mender_custom_audio_tracks_v1', JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return next;
-    });
-  };
 
   // Search filtering logic across ALL Mender entities
   const q = searchQuery.trim().toLowerCase();
@@ -327,9 +202,6 @@ export const MenuHubView: React.FC = () => {
     : [];
 
   const likedPostsList = posts.filter(p => Boolean(postLikesByMe[p.postId]));
-  const voiceAndAudioMessages = messages.filter(
-    m => m.type === 'voice' || (m.mediaUrl && m.mediaUrl.match(/\.(mp3|wav|ogg|m4a|webm)$/i))
-  );
 
   const openOfficialCommunity = () => {
     try {
@@ -375,14 +247,26 @@ export const MenuHubView: React.FC = () => {
     );
 
     return (
-      <div className="flex-1 bg-[#EDEEF0] p-3 sm:p-6 overflow-y-auto select-none text-[#19191A]">
+      <div
+        className={`flex-1 p-3 sm:p-6 overflow-y-auto select-none transition-colors ${
+          isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
+        }`}
+      >
         <div className="max-w-3xl mx-auto space-y-4">
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 flex items-center justify-between gap-3 shadow-xs">
+          <div
+            className={`rounded-2xl border p-4 flex items-center justify-between gap-3 shadow-xs ${
+              isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+            }`}
+          >
             <div className="flex items-center gap-3">
               <button
                 type="button"
                 onClick={() => setSubSection('hub')}
-                className="p-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] cursor-pointer"
+                className={`p-2 rounded-xl cursor-pointer transition-colors ${
+                  isDark
+                    ? 'bg-[#2C2D30] hover:bg-[#3A3B3E] text-[#E1E3E6]'
+                    : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A]'
+                }`}
               >
                 <ArrowLeft className="w-4 h-4" />
               </button>
@@ -403,7 +287,11 @@ export const MenuHubView: React.FC = () => {
             </button>
           </div>
 
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-3.5 shadow-xs">
+          <div
+            className={`rounded-2xl border p-3.5 shadow-xs ${
+              isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+            }`}
+          >
             <div className="relative flex items-center">
               <Search className="w-4 h-4 text-[#818C99] absolute left-3.5" />
               <input
@@ -417,7 +305,11 @@ export const MenuHubView: React.FC = () => {
           </div>
 
           {contactsList.length === 0 ? (
-            <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-2">
+            <div
+              className={`rounded-2xl border p-8 text-center space-y-2 ${
+                isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+              }`}
+            >
               <UserCheck className="w-10 h-10 text-[#0077FF]/60 mx-auto" />
               <div className="text-sm font-bold">Контакты не найдены</div>
               <p className="text-xs text-[#818C99]">
@@ -431,7 +323,9 @@ export const MenuHubView: React.FC = () => {
                 return (
                   <div
                     key={user.uid}
-                    className="bg-white border border-[#E1E3E6] rounded-2xl p-3.5 flex items-center justify-between gap-3 shadow-xs"
+                    className={`rounded-2xl border p-3.5 flex items-center justify-between gap-3 shadow-xs ${
+                      isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                    }`}
                   >
                     <div
                       onClick={() => openUserProfile(user)}
@@ -454,7 +348,11 @@ export const MenuHubView: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => toggleSubscription(user.uid, 'user')}
-                        className="px-2.5 py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold text-[#2C3138] cursor-pointer"
+                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                          isDark
+                            ? 'bg-[#2C2D30] hover:bg-[#3A3B3E] text-[#E1E3E6]'
+                            : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#2C3138]'
+                        }`}
                         title={subscribed ? 'Вы подписаны' : 'Подписаться'}
                       >
                         {subscribed ? 'Подписка ✓' : '+ Подписаться'}
@@ -491,15 +389,27 @@ export const MenuHubView: React.FC = () => {
   // Sub-view: FAVORITES (⭐ Избранное)
   if (subSection === 'favorites') {
     return (
-      <div className="flex-1 bg-[#EDEEF0] p-3 sm:p-6 overflow-y-auto select-none text-[#19191A]">
+      <div
+        className={`flex-1 p-3 sm:p-6 overflow-y-auto select-none transition-colors ${
+          isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
+        }`}
+      >
         <div className="max-w-3xl mx-auto space-y-4">
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-3 shadow-xs">
+          <div
+            className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
+              isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+            }`}
+          >
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setSubSection('hub')}
-                  className="p-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] cursor-pointer"
+                  className={`p-2 rounded-xl cursor-pointer transition-colors ${
+                    isDark
+                      ? 'bg-[#2C2D30] hover:bg-[#3A3B3E] text-[#E1E3E6]'
+                      : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A]'
+                  }`}
                 >
                   <ArrowLeft className="w-4 h-4" />
                 </button>
@@ -512,14 +422,20 @@ export const MenuHubView: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-1.5 p-1 bg-[#F0F2F5] rounded-xl">
+            <div
+              className={`flex items-center gap-1.5 p-1 rounded-xl ${
+                isDark ? 'bg-[#1C1D21]' : 'bg-[#F0F2F5]'
+              }`}
+            >
               <button
                 type="button"
                 onClick={() => setFavoritesTab('posts')}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   favoritesTab === 'posts'
-                    ? 'bg-white text-[#0077FF] shadow-xs'
-                    : 'text-[#5C6470] hover:text-[#19191A]'
+                    ? isDark
+                      ? 'bg-[#2C2D30] text-[#4DA3FF] shadow-xs'
+                      : 'bg-white text-[#0077FF] shadow-xs'
+                    : 'text-[#818C99] hover:text-[#19191A]'
                 }`}
               >
                 Публикации ({likedPostsList.length})
@@ -529,8 +445,10 @@ export const MenuHubView: React.FC = () => {
                 onClick={() => setFavoritesTab('videos')}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   favoritesTab === 'videos'
-                    ? 'bg-white text-[#0077FF] shadow-xs'
-                    : 'text-[#5C6470] hover:text-[#19191A]'
+                    ? isDark
+                      ? 'bg-[#2C2D30] text-[#4DA3FF] shadow-xs'
+                      : 'bg-white text-[#0077FF] shadow-xs'
+                    : 'text-[#818C99] hover:text-[#19191A]'
                 }`}
               >
                 Плейлисты ({myPlaylists.length})
@@ -540,8 +458,10 @@ export const MenuHubView: React.FC = () => {
                 onClick={() => setFavoritesTab('folders')}
                 className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
                   favoritesTab === 'folders'
-                    ? 'bg-white text-[#0077FF] shadow-xs'
-                    : 'text-[#5C6470] hover:text-[#19191A]'
+                    ? isDark
+                      ? 'bg-[#2C2D30] text-[#4DA3FF] shadow-xs'
+                      : 'bg-white text-[#0077FF] shadow-xs'
+                    : 'text-[#818C99] hover:text-[#19191A]'
                 }`}
               >
                 Папки ({myProfileFolders.length})
@@ -552,7 +472,11 @@ export const MenuHubView: React.FC = () => {
           {favoritesTab === 'posts' && (
             <div className="space-y-3">
               {likedPostsList.length === 0 ? (
-                <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-2">
+                <div
+                  className={`rounded-2xl border p-8 text-center space-y-2 ${
+                    isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                  }`}
+                >
                   <Heart className="w-10 h-10 text-[#E64646]/60 mx-auto" />
                   <div className="text-sm font-bold">В избранном пока нет публикаций</div>
                   <p className="text-xs text-[#818C99]">
@@ -563,7 +487,9 @@ export const MenuHubView: React.FC = () => {
                 likedPostsList.map(post => (
                   <div
                     key={post.postId}
-                    className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-3 shadow-xs"
+                    className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
+                      isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                    }`}
                   >
                     <div className="flex items-center justify-between">
                       <div
@@ -590,7 +516,7 @@ export const MenuHubView: React.FC = () => {
                       </button>
                     </div>
                     {post.content && (
-                      <p className="text-sm text-[#19191A] whitespace-pre-wrap">{post.content}</p>
+                      <p className="text-sm whitespace-pre-wrap">{post.content}</p>
                     )}
                     <PostMediaViewer post={post} />
                   </div>
@@ -602,7 +528,11 @@ export const MenuHubView: React.FC = () => {
           {favoritesTab === 'videos' && (
             <div className="space-y-3">
               {myPlaylists.length === 0 ? (
-                <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-3">
+                <div
+                  className={`rounded-2xl border p-8 text-center space-y-3 ${
+                    isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                  }`}
+                >
                   <Film className="w-10 h-10 text-[#0077FF]/60 mx-auto" />
                   <div className="text-sm font-bold">У вас пока нет плейлистов</div>
                   <p className="text-xs text-[#818C99]">
@@ -625,10 +555,12 @@ export const MenuHubView: React.FC = () => {
                         setActiveTab('video');
                         setVideoSubView('playlists');
                       }}
-                      className="bg-white border border-[#E1E3E6] rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40 transition-colors"
+                      className={`rounded-2xl border p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40 transition-colors ${
+                        isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                      }`}
                     >
                       <div>
-                        <div className="text-sm font-bold text-[#19191A]">{pl.title}</div>
+                        <div className="text-sm font-bold">{pl.title}</div>
                         <div className="text-xs text-[#818C99] mt-0.5">
                           Видеороликов: {pl.videoIds.length}
                         </div>
@@ -644,7 +576,11 @@ export const MenuHubView: React.FC = () => {
           {favoritesTab === 'folders' && (
             <div className="space-y-3">
               {myProfileFolders.length === 0 ? (
-                <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-3">
+                <div
+                  className={`rounded-2xl border p-8 text-center space-y-3 ${
+                    isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                  }`}
+                >
                   <Folder className="w-10 h-10 text-[#0077FF]/60 mx-auto" />
                   <div className="text-sm font-bold">Папок пока нет</div>
                   <p className="text-xs text-[#818C99]">
@@ -664,7 +600,9 @@ export const MenuHubView: React.FC = () => {
                     <div
                       key={folder.folderId}
                       onClick={() => openSettingsSection('profile')}
-                      className="bg-white border border-[#E1E3E6] rounded-2xl p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40"
+                      className={`rounded-2xl border p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40 ${
+                        isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                      }`}
                     >
                       <div className="flex items-center gap-3">
                         <Folder className="w-5 h-5 text-[#0077FF]" />
@@ -687,262 +625,226 @@ export const MenuHubView: React.FC = () => {
     );
   }
 
-  // Sub-view: MUSIC & AUDIO (🎵 Музыка)
-  if (subSection === 'music') {
-    const allTracks = [...customTracks, ...DEFAULT_MENDER_TRACKS];
-    return (
-      <div className="flex-1 bg-[#EDEEF0] p-3 sm:p-6 overflow-y-auto select-none text-[#19191A]">
-        <div className="max-w-3xl mx-auto space-y-4">
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 flex items-center justify-between gap-3 shadow-xs flex-wrap">
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  stopAllAudio();
-                  setSubSection('hub');
-                }}
-                className="p-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] cursor-pointer"
-              >
-                <ArrowLeft className="w-4 h-4" />
-              </button>
-              <div>
-                <h1 className="text-base sm:text-lg font-bold">Музыка и аудиотека</h1>
-                <p className="text-xs text-[#818C99]">
-                  Ваши аудиофайлы, встроенные темы Mender и голосовые записи
-                </p>
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={() => audioFileInputRef.current?.click()}
-              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-            >
-              <Upload className="w-4 h-4" />
-              <span>Добавить аудиофайл</span>
-            </button>
-            <input
-              ref={audioFileInputRef}
-              type="file"
-              accept="audio/*"
-              onChange={handleUploadAudioFile}
-              className="hidden"
-            />
-          </div>
-
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-2.5 shadow-xs">
-            <h2 className="text-xs font-bold text-[#818C99]">
-              Аудиозаписи ({allTracks.length})
-            </h2>
-            <div className="space-y-2">
-              {allTracks.map(track => {
-                const isPlaying = playingTrackId === track.id;
-                const isCustom = track.id.startsWith('aud_');
-                return (
-                  <div
-                    key={track.id}
-                    className={`p-3 rounded-xl border flex items-center justify-between gap-3 transition-colors ${
-                      isPlaying
-                        ? 'bg-[#EBF3FF]/70 border-[#0077FF]/40'
-                        : 'bg-[#F7F8FA] border-[#E1E3E6]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <button
-                        type="button"
-                        onClick={() => handlePlayTrack(track)}
-                        className="w-10 h-10 rounded-full bg-[#0077FF] hover:bg-[#0066EA] text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs"
-                      >
-                        {isPlaying ? (
-                          <Pause className="w-4 h-4" />
-                        ) : (
-                          <Play className="w-4 h-4 ml-0.5" />
-                        )}
-                      </button>
-                      <div className="min-w-0">
-                        <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
-                          {track.title}
-                        </div>
-                        <div className="text-[11px] text-[#818C99] truncate">
-                          {track.artist} · {track.addedAt}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className="text-[11px] font-mono text-[#5C6470]">
-                        {track.durationLabel}
-                      </span>
-                      {isCustom && (
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteAudioTrack(track.id)}
-                          className="p-1.5 rounded-lg text-[#818C99] hover:text-red-600 cursor-pointer"
-                          title="Удалить аудиозапись"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-
-          {voiceAndAudioMessages.length > 0 && (
-            <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-2.5 shadow-xs">
-              <h2 className="text-xs font-bold text-[#818C99]">
-                Голосовые сообщения из открытого чата ({voiceAndAudioMessages.length})
-              </h2>
-              <div className="space-y-2">
-                {voiceAndAudioMessages.map(msg => (
-                  <div
-                    key={msg.messageId}
-                    className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Volume2 className="w-4 h-4 text-[#0077FF] shrink-0" />
-                      <span className="text-xs font-semibold truncate">{msg.senderName}</span>
-                    </div>
-                    {msg.mediaUrl && (
-                      <audio controls src={msg.mediaUrl} className="h-8 max-w-[200px]" />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  // Main Hub Cards Configuration
-  const menuCards = [
+  // Grouped Mender 8.0 Ecosystem Hub Sections
+  const hubGroups: HubSectionGroup[] = [
     {
-      id: 'search',
-      title: 'Поиск',
-      subtitle: 'Люди, чаты, группы, каналы, записи и видео',
-      icon: Search,
-      color: 'bg-[#0077FF]/12 text-[#0077FF]',
-      meta: 'Глобальный',
-      onClick: () => {
-        searchInputRef.current?.focus();
-      },
-    },
-    {
-      id: 'video',
-      title: 'Видео',
-      subtitle: 'Платформа Mender Video, плеер, студия и плейлисты',
-      icon: Film,
-      color: 'bg-[#E64646]/12 text-[#E64646]',
-      meta: `${publicVideos.length + myVideos.length} видео`,
-      onClick: () => setActiveTab('video'),
-    },
-    {
-      id: 'music',
-      title: 'Музыка',
-      subtitle: 'Платформа Mender Music, плеер, альбомы, плейлисты и загрузка',
-      icon: Music,
-      color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
-      meta: `${musicTracks.length} треков`,
-      onClick: () => setActiveTab('music'),
+      id: 'communication',
+      title: 'Общение',
+      subtitle: 'Личные диалоги, контакты, звонки и сохранённое',
+      items: [
+        {
+          id: 'chats',
+          title: 'Чаты',
+          subtitle: 'Личные переписки, голосовые и стикеры',
+          icon: MessageSquare,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: `${chats.filter(c => !c.isArchived).length} активных`,
+          onClick: () => setActiveTab('chats'),
+        },
+        {
+          id: 'contacts',
+          title: 'Люди и контакты',
+          subtitle: 'Пользователи Mender, подписки и быстрые чаты',
+          icon: UserCheck,
+          color: 'bg-[#06B6D4]/12 text-[#06B6D4]',
+          meta: `${usersDirectory.length} чел.`,
+          onClick: () => setSubSection('contacts'),
+        },
+        {
+          id: 'calls',
+          title: 'Звонки',
+          subtitle: 'Аудио- и видеозвонки WebRTC, показ экрана',
+          icon: PhoneCall,
+          color: 'bg-[#2EA043]/12 text-[#2EA043]',
+          meta: callHistory.length > 0 ? `${callHistory.length} в истории` : 'HD-связь',
+          onClick: () => setActiveTab('calls'),
+        },
+        {
+          id: 'favorites',
+          title: 'Избранное',
+          subtitle: 'Сохранённые записи, плейлисты и папки профиля',
+          icon: Star,
+          color: 'bg-[#F59E0B]/15 text-[#D97706]',
+          meta: `${likedPostsList.length} записей`,
+          onClick: () => setSubSection('favorites'),
+        },
+      ],
     },
     {
       id: 'communities',
       title: 'Сообщества',
-      subtitle: 'Официальное сообщество Mender и открытые группы',
-      icon: Users,
-      color: 'bg-[#0077FF]/12 text-[#0077FF]',
-      meta: 'Официальное + группы',
-      onClick: () => openChannelsWithFilter('groups'),
+      subtitle: 'Группы, каналы и новостная лента',
+      items: [
+        {
+          id: 'communities',
+          title: 'Группы и сообщества',
+          subtitle: 'Открытые и приватные чаты по интересам',
+          icon: Users,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: 'Группы',
+          onClick: () => openChannelsWithFilter('groups'),
+        },
+        {
+          id: 'channels',
+          title: 'Каналы',
+          subtitle: 'Публичные и авторские ленты новостей',
+          icon: Radio,
+          color: 'bg-[#F59E0B]/12 text-[#F59E0B]',
+          meta: 'Подписки',
+          onClick: () => openChannelsWithFilter('channels'),
+        },
+        {
+          id: 'feed',
+          title: 'Новостная лента',
+          subtitle: 'Посты друзей, фото и обсуждения',
+          icon: Newspaper,
+          color: 'bg-[#3B82F6]/12 text-[#3B82F6]',
+          meta: `${posts.length} публикаций`,
+          onClick: () => setActiveTab('feed'),
+        },
+        {
+          id: 'official_mender',
+          title: 'Сообщество Mender',
+          subtitle: `Официальные новости и релизы (${APP_VERSION_FULL})`,
+          icon: Sparkles,
+          color: 'bg-[#0077FF]/15 text-[#0077FF]',
+          meta: `${OFFICIAL_MENDER_NEWS_POSTS.length} новостей`,
+          onClick: openOfficialCommunity,
+        },
+      ],
     },
     {
-      id: 'channels',
-      title: 'Каналы',
-      subtitle: 'Публичные и авторские каналы новостей',
-      icon: Radio,
-      color: 'bg-[#F59E0B]/12 text-[#F59E0B]',
-      meta: 'Лента каналов',
-      onClick: () => openChannelsWithFilter('channels'),
+      id: 'multimedia',
+      title: 'Мультимедиа',
+      subtitle: 'Видеоплатформа и музыкальная библиотека',
+      items: [
+        {
+          id: 'video',
+          title: 'Mender Видео',
+          subtitle: 'Плеер, ролики сообщества и рекомендации',
+          icon: Film,
+          color: 'bg-[#E64646]/12 text-[#E64646]',
+          meta: `${publicVideos.length + myVideos.length} видео`,
+          onClick: () => setActiveTab('video'),
+        },
+        {
+          id: 'music',
+          title: 'Mender Музыка',
+          subtitle: 'Треки, альбомы, плейлисты и загрузка аудио',
+          icon: Music,
+          color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
+          meta: `${musicTracks.length} треков`,
+          onClick: () => setActiveTab('music'),
+        },
+        {
+          id: 'video_studio',
+          title: 'Видеостудия',
+          subtitle: 'Загрузка роликов и статистика просмотров',
+          icon: BarChart3,
+          color: 'bg-[#10B981]/12 text-[#10B981]',
+          meta: 'Для авторов',
+          onClick: () => {
+            setActiveTab('video');
+            setVideoSubView('analytics');
+          },
+        },
+      ],
     },
     {
-      id: 'calls',
-      title: 'Звонки',
-      subtitle: 'Аудио- и видеозвонки WebRTC, демонстрация экрана',
-      icon: PhoneCall,
-      color: 'bg-[#2EA043]/12 text-[#2EA043]',
-      meta: callHistory.length > 0 ? `${callHistory.length} в истории` : 'Связь HD',
-      onClick: () => setActiveTab('calls'),
-    },
-    {
-      id: 'contacts',
-      title: 'Люди',
-      subtitle: 'Пользователи Mender, статусы в сети, подписки и звонки',
-      icon: UserCheck,
-      color: 'bg-[#06B6D4]/12 text-[#06B6D4]',
-      meta: `${usersDirectory.length} чел.`,
-      onClick: () => setActiveTab('people'),
-    },
-    {
-      id: 'favorites',
-      title: 'Избранное',
-      subtitle: 'Понравившиеся записи, плейлисты и папки профиля',
-      icon: Star,
-      color: 'bg-[#F59E0B]/15 text-[#D97706]',
-      meta: `${likedPostsList.length} записей`,
-      onClick: () => setSubSection('favorites'),
-    },
-    {
-      id: 'qr_link',
-      title: 'Подключить ПК (QR)',
-      subtitle: 'Сканировать QR-код для безопасного входа на компьютере',
-      icon: QrCode,
-      color: 'bg-[#0077FF]/12 text-[#0077FF]',
-      meta: 'Сканер QR',
-      onClick: () => setShowQrScannerModal(true),
+      id: 'tools',
+      title: 'Инструменты',
+      subtitle: 'Поиск, связка устройств и модули экосистемы 8.0',
+      items: [
+        {
+          id: 'search',
+          title: 'Глобальный поиск',
+          subtitle: 'Люди, диалоги, группы, посты и видео',
+          icon: Search,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: 'Быстрый переход',
+          onClick: () => {
+            searchInputRef.current?.focus();
+          },
+        },
+        {
+          id: 'qr_link',
+          title: 'Подключить ПК (QR)',
+          subtitle: 'Безопасный вход на компьютер по QR-коду',
+          icon: QrCode,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: 'Сканер QR',
+          onClick: () => setShowQrScannerModal(true),
+        },
+        {
+          id: 'notes_8',
+          title: 'Заметки',
+          subtitle: 'Личные облачные заметки и быстрые списки',
+          icon: FileText,
+          color: 'bg-[#F59E0B]/12 text-[#D97706]',
+          meta: 'Mender 8.0',
+          badge: 'Скоро',
+          onClick: () =>
+            setUpcomingNotice('Раздел «Заметки» появится в ближайшем обновлении Mender 8.0.'),
+        },
+        {
+          id: 'drive_8',
+          title: 'Mender Диск',
+          subtitle: 'Удобное хранилище файлов и документов из чатов',
+          icon: HardDrive,
+          color: 'bg-[#0EA5E9]/12 text-[#0EA5E9]',
+          meta: 'Mender 8.0',
+          badge: 'Скоро',
+          onClick: () =>
+            setUpcomingNotice('Раздел «Mender Диск» появится в ближайшем обновлении Mender 8.0.'),
+        },
+        {
+          id: 'ai_8',
+          title: 'AI-помощник',
+          subtitle: 'Сводки обсуждений и умный поиск по переписке',
+          icon: Bot,
+          color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
+          meta: 'Mender 8.0',
+          badge: 'Скоро',
+          onClick: () =>
+            setUpcomingNotice('Раздел «AI-помощник» появится в ближайшем обновлении Mender 8.0.'),
+        },
+      ],
     },
     {
       id: 'settings',
       title: 'Настройки',
-      subtitle: 'Безопасность, 2FA, активные устройства, приватность и APK',
-      icon: Settings,
-      color: 'bg-[#64748B]/12 text-[#475569]',
-      meta: APP_VERSION_FULL,
-      onClick: () => openSettingsSection('settings'),
-    },
-    {
-      id: 'official_mender',
-      title: 'Сообщество Mender',
-      subtitle: `Официальные новости и релизы (${APP_VERSION_FULL})`,
-      icon: Sparkles,
-      color: 'bg-[#0077FF]/15 text-[#0077FF]',
-      meta: `${OFFICIAL_MENDER_NEWS_POSTS.length} новостей`,
-      onClick: openOfficialCommunity,
-    },
-    {
-      id: 'video_studio',
-      title: 'Видеостудия и аналитика',
-      subtitle: 'Загрузка роликов, черновики и статистика просмотров',
-      icon: BarChart3,
-      color: 'bg-[#10B981]/12 text-[#10B981]',
-      meta: 'Для авторов',
-      onClick: () => {
-        setActiveTab('video');
-        setVideoSubView('analytics');
-      },
-    },
-    {
-      id: 'wallpapers',
-      title: 'Темы и оформление',
-      subtitle: 'Светлая, тёмная тема и студия фонов чатов',
-      icon: Smartphone,
-      color: 'bg-[#EC4899]/12 text-[#EC4899]',
-      meta: `APK ${APK_SIZE_LABEL}`,
-      onClick: () => {
-        window.dispatchEvent(new CustomEvent('mender:open-wallpapers'));
-      },
+      subtitle: 'Профиль, безопасность, темы и оформление',
+      items: [
+        {
+          id: 'profile',
+          title: 'Моя страница',
+          subtitle: 'Профиль, папки записей и статус в сети',
+          icon: User,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: `@${profile?.username || 'user'}`,
+          onClick: () => openSettingsSection('profile'),
+        },
+        {
+          id: 'settings',
+          title: 'Настройки и 2FA',
+          subtitle: 'Защитный 6-код, устройства, приватность и звук',
+          icon: Settings,
+          color: 'bg-[#64748B]/12 text-[#475569]',
+          meta: APP_VERSION_FULL,
+          onClick: () => openSettingsSection('settings'),
+        },
+        {
+          id: 'wallpapers',
+          title: 'Темы и оформление',
+          subtitle: 'Светлая, тёмная тема, обои чатов и APK',
+          icon: Smartphone,
+          color: 'bg-[#EC4899]/12 text-[#EC4899]',
+          meta: `APK ${APK_SIZE_LABEL}`,
+          onClick: () => {
+            window.dispatchEvent(new CustomEvent('mender:open-wallpapers'));
+          },
+        },
+      ],
     },
   ];
 
@@ -962,7 +864,7 @@ export const MenuHubView: React.FC = () => {
         isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
       }`}
     >
-      <div className="max-w-4xl mx-auto space-y-4 pb-6">
+      <div className="max-w-4xl mx-auto space-y-5 pb-8">
         {/* Top Profile & Quick Status Banner */}
         <div
           className={`rounded-2xl border p-4 flex items-center justify-between gap-3 flex-wrap shadow-xs ${
@@ -995,12 +897,32 @@ export const MenuHubView: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-[#818C99] truncate">
-                {profile?.displayName} (@{profile?.username}) — все разделы и глобальный поиск
+                {profile?.displayName} (@{profile?.username}) — экосистема и глобальный поиск
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div
+              onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
+              className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-2 cursor-pointer transition-colors ${
+                isDark
+                  ? 'bg-[#2C2D30] border-[#3A3B3E] text-[#E1E3E6]'
+                  : 'bg-[#F5F6F8] border-[#E1E3E6] text-[#2C3138]'
+              }`}
+              title="Переключить тёмную тему"
+            >
+              <Moon className="w-3.5 h-3.5 text-[#0077FF]" />
+              <span className="text-xs font-semibold hidden sm:inline">Тема</span>
+              <div onClick={e => e.stopPropagation()} className="flex items-center">
+                <Toggle
+                  size="sm"
+                  checked={themeMode === 'dark'}
+                  ariaLabel="Тёмная тема"
+                  onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
+                />
+              </div>
+            </div>
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
@@ -1033,7 +955,30 @@ export const MenuHubView: React.FC = () => {
           </div>
         </div>
 
-        {/* 3. УНИВЕРСАЛЬНАЯ СТРОКА ПОИСКА В МЕНЮ */}
+        {upcomingNotice && (
+          <div
+            className={`rounded-2xl border px-4 py-3 flex items-center justify-between gap-3 text-xs font-semibold ${
+              isDark
+                ? 'bg-[#1D283A] border-[#2A3F5F] text-[#93C5FD]'
+                : 'bg-[#EBF3FF] border-[#C7DFFE] text-[#0057C2]'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <Sparkles className="w-4 h-4 shrink-0" />
+              <span>{upcomingNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setUpcomingNotice(null)}
+              className="p-1 rounded-lg hover:bg-black/10 cursor-pointer shrink-0"
+              aria-label="Закрыть уведомление"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* УНИВЕРСАЛЬНАЯ СТРОКА ПОИСКА В МЕНЮ */}
         <div
           className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
             isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
@@ -1340,49 +1285,65 @@ export const MenuHubView: React.FC = () => {
           )}
         </div>
 
-        {/* 2. СЕТКА ВСЕХ РАЗДЕЛОВ MENDER (Карточки с иконками и названиями) */}
-        <div className="space-y-2.5">
-          <div className="flex items-center justify-between px-1">
-            <h2 className="text-sm font-bold">Все разделы Mender</h2>
-            <span className="text-xs text-[#818C99]">Нажмите на карточку для перехода</span>
-          </div>
+        {/* 2. СТРУКТУРИРОВАННЫЕ РАЗДЕЛЫ ЭКОСИСТЕМЫ MENDER 8.0 */}
+        <div className="space-y-5">
+          {hubGroups.map(group => (
+            <section key={group.id} className="space-y-2.5">
+              <div className="flex items-baseline justify-between gap-2 px-1">
+                <div>
+                  <h2 className="text-sm font-bold">{group.title}</h2>
+                  <p className="text-[11px] text-[#818C99]">{group.subtitle}</p>
+                </div>
+                <span className="text-[11px] font-medium text-[#818C99] tabular-nums">
+                  {group.items.length}
+                </span>
+              </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
-            {menuCards.map(card => {
-              const Icon = card.icon;
-              return (
-                <button
-                  key={card.id}
-                  type="button"
-                  onClick={card.onClick}
-                  className={`p-3.5 sm:p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition-all cursor-pointer active:scale-[0.98] shadow-xs ${
-                    isDark
-                      ? 'bg-[#242526] hover:bg-[#2C2D30] border-[#363738]'
-                      : 'bg-white hover:bg-[#F9FAFC] border-[#E1E3E6] hover:border-[#0077FF]/40'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2 w-full">
-                    <div
-                      className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
+              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
+                {group.items.map(card => {
+                  const Icon = card.icon;
+                  return (
+                    <button
+                      key={card.id}
+                      type="button"
+                      onClick={card.onClick}
+                      className={`p-3.5 sm:p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition-all cursor-pointer active:scale-[0.98] shadow-xs ${
+                        isDark
+                          ? 'bg-[#242526] hover:bg-[#2C2D30] border-[#363738]'
+                          : 'bg-white hover:bg-[#F9FAFC] border-[#E1E3E6] hover:border-[#0077FF]/40'
+                      }`}
                     >
-                      <Icon className="w-5 h-5" />
-                    </div>
-                    <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0 mt-1" />
-                  </div>
+                      <div className="flex items-start justify-between gap-2 w-full">
+                        <div
+                          className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
+                        >
+                          <Icon className="w-5 h-5" />
+                        </div>
 
-                  <div className="space-y-1 w-full">
-                    <div className="text-sm font-bold leading-snug truncate">{card.title}</div>
-                    <div className="text-[11px] text-[#818C99] line-clamp-2 leading-relaxed">
-                      {card.subtitle}
-                    </div>
-                    <div className="pt-1 text-[10px] font-semibold text-[#0077FF] truncate">
-                      {card.meta}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+                        {card.badge ? (
+                          <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
+                            {card.badge}
+                          </span>
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0 mt-1" />
+                        )}
+                      </div>
+
+                      <div className="space-y-1 w-full">
+                        <div className="text-sm font-bold leading-snug truncate">{card.title}</div>
+                        <div className="text-[11px] text-[#818C99] line-clamp-2 leading-relaxed">
+                          {card.subtitle}
+                        </div>
+                        <div className="pt-1 text-[10px] font-semibold text-[#0077FF] truncate">
+                          {card.meta}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </section>
+          ))}
         </div>
       </div>
 

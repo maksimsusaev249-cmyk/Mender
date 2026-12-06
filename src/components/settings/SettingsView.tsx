@@ -44,7 +44,9 @@ import {
   HelpCircle,
   QrCode,
   Copy,
+  Volume2,
 } from 'lucide-react';
+import { ToggleRow } from '../common/Toggle';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
   isElectronApp,
@@ -1844,6 +1846,16 @@ export const SettingsView: React.FC = () => {
                       </p>
                     </div>
 
+                    <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                      <ToggleRow
+                        label="Тёмная тема Mender"
+                        description="Мгновенное переключение между светлой и тёмной палитрой интерфейса"
+                        icon={<Moon className="w-4 h-4 text-[#0077FF]" />}
+                        checked={themeMode === 'dark'}
+                        onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
+                      />
+                    </div>
+
                     <div className="grid grid-cols-3 gap-2.5">
                       <button
                         type="button"
@@ -2179,120 +2191,84 @@ export const SettingsView: React.FC = () => {
                       {/* Блок тумблеров защиты */}
                       <div className="space-y-2.5">
                         {/* Тумблер 1: Запрашивать защитный 6-код при входе */}
-                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
-                              <Shield className="w-4 h-4 text-[#0077FF] shrink-0" />
-                              <span>Запрашивать защитный 6-код при входе в аккаунт</span>
-                            </div>
-                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
-                              Если тумблер включён, при любом входе в аккаунт (по паролю, Google или QR) потребуется просто ввести ваш секретный код. Слово «код» в чате больше не выдаёт коды без проверки вашего секретного кода.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={isLoginCodeEnabled}
-                            disabled={twoFactorToggleBusy || !privateData}
-                            onClick={async () => {
-                              if (!privateData) return;
-                              setPinErrorMessage(null);
-                              setPinSavedMessage(null);
-                              if (!hasPin) {
-                                setPinErrorMessage(
-                                  'Сначала введите и сохраните новый 6-значный код в поле ниже — тумблер включится автоматически.'
-                                );
-                                return;
-                              }
-                              const nextEnabled = !isLoginCodeEnabled;
-                              if (!nextEnabled && currentPin.length < 4) {
-                                setPinErrorMessage(
-                                  'Чтобы выключить запрос кода при входе, сначала введите ваш текущий защитный код в поле ниже.'
-                                );
-                                return;
-                              }
-                              setTwoFactorToggleBusy(true);
-                              try {
-                                await toggleTwoFactorPin(nextEnabled, currentPin);
-                                setCurrentPin('');
-                                setPinSavedMessage(
-                                  nextEnabled
-                                    ? 'Тумблер включён: теперь при каждом входе запрашивается ваш защитный 6-код!'
-                                    : 'Тумблер выключен: вход выполняется без запроса дополнительного кода.'
-                                );
-                              } catch (err: any) {
-                                setPinErrorMessage(
-                                  err?.message || 'Не удалось переключить тумблер защиты входа'
-                                );
-                              } finally {
-                                setTwoFactorToggleBusy(false);
-                              }
-                            }}
-                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
-                              isLoginCodeEnabled ? 'bg-[#0077FF]' : 'bg-[#CED4DA]'
-                            }`}
-                            title={
-                              isLoginCodeEnabled
-                                ? 'Выключить запрос 6-кода при входе'
-                                : 'Включить запрос 6-кода при входе'
+                        <ToggleRow
+                          label="Запрашивать защитный 6-код при входе в аккаунт"
+                          description="Если тумблер включён, при любом входе в аккаунт (по паролю, Google или QR) потребуется ввести ваш секретный код. Слово «код» в чате больше не выдаёт коды без проверки вашего секретного кода."
+                          icon={<Shield className="w-4 h-4 text-[#0077FF]" />}
+                          checked={isLoginCodeEnabled}
+                          disabled={!privateData}
+                          loading={twoFactorToggleBusy}
+                          className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                          title={
+                            isLoginCodeEnabled
+                              ? 'Выключить запрос 6-кода при входе'
+                              : 'Включить запрос 6-кода при входе'
+                          }
+                          onChange={async nextEnabled => {
+                            if (!privateData) return;
+                            setPinErrorMessage(null);
+                            setPinSavedMessage(null);
+                            if (!hasPin) {
+                              setPinErrorMessage(
+                                'Сначала введите и сохраните новый 6-значный код в поле ниже — тумблер включится автоматически.'
+                              );
+                              return;
                             }
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                                isLoginCodeEnabled ? 'translate-x-5' : 'translate-x-0'
-                              }`}
-                            />
-                          </button>
-                        </div>
+                            if (!nextEnabled && currentPin.length < 4) {
+                              setPinErrorMessage(
+                                'Чтобы выключить запрос кода при входе, сначала введите ваш текущий защитный код в поле ниже.'
+                              );
+                              return;
+                            }
+                            setTwoFactorToggleBusy(true);
+                            try {
+                              await toggleTwoFactorPin(nextEnabled, currentPin);
+                              setCurrentPin('');
+                              setPinSavedMessage(
+                                nextEnabled
+                                  ? 'Тумблер включён: теперь при каждом входе запрашивается ваш защитный 6-код!'
+                                  : 'Тумблер выключен: вход выполняется без запроса дополнительного кода.'
+                              );
+                            } catch (err: any) {
+                              setPinErrorMessage(
+                                err?.message || 'Не удалось переключить тумблер защиты входа'
+                              );
+                            } finally {
+                              setTwoFactorToggleBusy(false);
+                            }
+                          }}
+                        />
 
                         {/* Тумблер 2: Запрашивать одноразовый 6-код при входе по QR */}
-                        <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
-                              <QrCode className="w-4 h-4 text-[#0077FF] shrink-0" />
-                              <span>Запрашивать одноразовый 6-код при входе по QR</span>
-                            </div>
-                            <p className="text-[11px] text-[#818C99] mt-0.5 leading-relaxed">
-                              Если тумблер включён, после сканирования QR-кода компьютер дополнительно запросит одноразовый 6-значный код с телефона перед входом.
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            role="switch"
-                            aria-checked={Boolean(privateData?.qr6CodeEnabled)}
-                            disabled={qr6CodeBusy || !privateData}
-                            onClick={async () => {
-                              if (!privateData) return;
-                              const nextVal = !Boolean(privateData.qr6CodeEnabled);
-                              setQr6CodeBusy(true);
-                              setQr6CodeSavedMessage(null);
-                              try {
-                                await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
-                                setQr6CodeSavedMessage(
-                                  nextVal
-                                    ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
-                                    : 'Тумблер выключен: 6-код при входе по QR отключён.'
-                                );
-                              } finally {
-                                setQr6CodeBusy(false);
-                              }
-                            }}
-                            className={`relative inline-flex h-7 w-12 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out disabled:opacity-50 ${
-                              privateData?.qr6CodeEnabled ? 'bg-[#0077FF]' : 'bg-[#CED4DA]'
-                            }`}
-                            title={
-                              privateData?.qr6CodeEnabled
-                                ? 'Выключить 6-код для QR'
-                                : 'Включить 6-код для QR'
+                        <ToggleRow
+                          label="Запрашивать одноразовый 6-код при входе по QR"
+                          description="Если тумблер включён, после сканирования QR-кода компьютер дополнительно запросит одноразовый 6-значный код с телефона перед входом."
+                          icon={<QrCode className="w-4 h-4 text-[#0077FF]" />}
+                          checked={Boolean(privateData?.qr6CodeEnabled)}
+                          disabled={!privateData}
+                          loading={qr6CodeBusy}
+                          className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                          title={
+                            privateData?.qr6CodeEnabled
+                              ? 'Выключить 6-код для QR'
+                              : 'Включить 6-код для QR'
+                          }
+                          onChange={async nextVal => {
+                            if (!privateData) return;
+                            setQr6CodeBusy(true);
+                            setQr6CodeSavedMessage(null);
+                            try {
+                              await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
+                              setQr6CodeSavedMessage(
+                                nextVal
+                                  ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
+                                  : 'Тумблер выключен: 6-код при входе по QR отключён.'
+                              );
+                            } finally {
+                              setQr6CodeBusy(false);
                             }
-                          >
-                            <span
-                              className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm ring-0 transition duration-200 ease-in-out ${
-                                privateData?.qr6CodeEnabled ? 'translate-x-5' : 'translate-x-0'
-                              }`}
-                            />
-                          </button>
-                        </div>
+                          }}
+                        />
 
                         {qr6CodeSavedMessage && (
                           <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
@@ -2818,26 +2794,31 @@ export const SettingsView: React.FC = () => {
                       </div>
 
                       <div className="divide-y divide-[#E1E3E6]">
-                        <label className="flex items-center justify-between py-3 cursor-pointer text-sm text-[#19191A]">
-                          <div className="pr-3">
-                            <div className="font-semibold text-xs sm:text-sm">
-                              Уведомления о сообщениях и звонках
-                            </div>
-                            <div className="text-[11px] text-[#818C99]">
-                              Звуковые и всплывающие оповещения о новых событиях
-                            </div>
-                          </div>
-                          <input
-                            type="checkbox"
-                            checked={privateData?.notificationsEnabled ?? true}
-                            onChange={e =>
-                              updatePrivatePreferences({
-                                notificationsEnabled: e.target.checked,
-                              })
-                            }
-                            className="w-4 h-4 accent-[#0077FF] cursor-pointer shrink-0"
-                          />
-                        </label>
+                        <ToggleRow
+                          label="Уведомления о сообщениях и звонках"
+                          description="Всплывающие оповещения о новых сообщениях и входящих звонках"
+                          icon={<Bell className="w-4 h-4 text-[#0077FF]" />}
+                          checked={privateData?.notificationsEnabled ?? true}
+                          onChange={enabled =>
+                            updatePrivatePreferences({
+                              notificationsEnabled: enabled,
+                            })
+                          }
+                          className="py-3"
+                        />
+
+                        <ToggleRow
+                          label="Звуковые эффекты и сигналы"
+                          description="Звук отправки/получения сообщений и рингтонов внутри приложения"
+                          icon={<Volume2 className="w-4 h-4 text-[#0077FF]" />}
+                          checked={privateData?.soundEnabled ?? true}
+                          onChange={enabled =>
+                            updatePrivatePreferences({
+                              soundEnabled: enabled,
+                            })
+                          }
+                          className="py-3"
+                        />
 
                         <div className="flex items-center justify-between py-3 gap-3">
                           <div>

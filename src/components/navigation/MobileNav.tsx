@@ -47,6 +47,8 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'chats'
               ? 'text-[#0077FF] font-semibold'
+              : isDarkMode
+              ? 'text-[#8C95A6] hover:text-white'
               : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
@@ -63,6 +65,8 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'people'
               ? 'text-[#0077FF] font-semibold'
+              : isDarkMode
+              ? 'text-[#8C95A6] hover:text-white'
               : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
@@ -77,7 +81,11 @@ export const MobileNav: React.FC = () => {
           aria-label="Создать"
           className="flex flex-col items-center justify-center min-h-[48px] text-[#0077FF] font-semibold cursor-pointer active:scale-95 transition-transform"
         >
-          <div className="w-9 h-9 rounded-full bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center">
+          <div
+            className={`w-9 h-9 rounded-full flex items-center justify-center ${
+              isDarkMode ? 'bg-[#0077FF]/20 text-[#4DA3FF]' : 'bg-[#EBF3FF] text-[#0077FF]'
+            }`}
+          >
             <Plus className="w-4.5 h-4.5 stroke-[2.25]" />
           </div>
         </button>
@@ -89,6 +97,8 @@ export const MobileNav: React.FC = () => {
           className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             activeTab === 'feed'
               ? 'text-[#0077FF] font-semibold'
+              : isDarkMode
+              ? 'text-[#8C95A6] hover:text-white'
               : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
@@ -100,13 +110,20 @@ export const MobileNav: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('menu')}
-          className={`flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
+          className={`relative flex flex-col items-center justify-center min-h-[48px] transition-colors cursor-pointer ${
             isMenuSectionActive
               ? 'text-[#0077FF] font-semibold'
+              : isDarkMode
+              ? 'text-[#8C95A6] hover:text-white'
               : 'text-[#717B8C] hover:text-[#18191C]'
           }`}
         >
-          <LayoutGrid className="w-5 h-5 mb-0.5 shrink-0" />
+          <div className="relative">
+            <LayoutGrid className="w-5 h-5 mb-0.5 shrink-0" />
+            <span className="absolute -top-1 -right-3 px-1 rounded-full bg-[#0077FF] text-[#FFFFFF] text-[8px] font-bold leading-[12px]">
+              8.0
+            </span>
+          </div>
           <span className="text-[11px] leading-tight whitespace-nowrap">Меню</span>
         </button>
       </nav>

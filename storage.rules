@@ -2,12 +2,31 @@ rules_version = '2';
 
 service firebase.storage {
   match /b/{bucket}/o {
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isSignedIn() {
-      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+      return request.auth != null && isValidId(request.auth.uid);
+    }
+
+    function isVerified() {
+      return isSignedIn() && (
+        request.auth.token.email_verified == true
+        || (
+          'firebase' in request.auth.token
+          && 'sign_in_provider' in request.auth.token.firebase
+          && request.auth.token.firebase.sign_in_provider in ['phone', 'custom']
+        )
+      );
     }
 
     function isOwner(userId) {
-      return isSignedIn() && request.auth.uid == userId;
+      return isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    function isSafeFileName(fileName) {
+      return fileName is string && fileName.size() >= 1 && fileName.size() <= 255;
     }
 
     function isSafeImageContentType() {
@@ -62,56 +81,56 @@ service firebase.storage {
 
     match /mender_wallpapers/{userId}/{fileName} {
       allow read: if isOwner(userId);
-      allow create, update: if isOwner(userId) && isValidWallpaperImage();
-      allow delete: if isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidWallpaperImage();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_avatars/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidAvatarImage();
-      allow delete: if isOwner(userId);
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidAvatarImage();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_messages/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidChatMedia();
-      allow delete: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidChatMedia();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_documents/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidChatMedia();
-      allow delete: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidChatMedia();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_posts/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidChatMedia();
-      allow delete: if isOwner(userId);
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidChatMedia();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_voice/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isSafeAudioContentType() && request.resource.size <= 25 * 1024 * 1024;
-      allow delete: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isSafeAudioContentType() && request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_video_circles/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isSafeVideoContentType() && request.resource.size <= 25 * 1024 * 1024;
-      allow delete: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isSafeVideoContentType() && request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_videos/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidMenderVideo();
-      allow delete: if isOwner(userId);
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidMenderVideo();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /mender_music/{userId}/{fileName} {
-      allow read: if isSignedIn();
-      allow create, update: if isOwner(userId) && isValidMenderMusic();
-      allow delete: if isOwner(userId);
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidMenderMusic();
+      allow delete: if isVerified() && isOwner(userId);
     }
 
     match /{allPaths=**} {

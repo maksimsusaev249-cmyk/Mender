@@ -56,6 +56,18 @@ service cloud.firestore {
         );
     }
 
+    function canReadChat(chatId) {
+      return isChatMember(chatId)
+        || (
+          exists(/databases/$(database)/documents/chats/$(chatId))
+          && (
+            get(/databases/$(database)/documents/chats/$(chatId)).data.visibility == 'public'
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.peerUserId == request.auth.uid
+          )
+        );
+    }
+
     // =========================================================================
     // 2. ENTITY VALIDATION BLUEPRINTS (Anti-Update-Gap)
     // =========================================================================
@@ -327,7 +339,7 @@ service cloud.firestore {
       && (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80))
       && (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 500))
       && (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 80))
-      && (!('deletedForUserIds' in data) || (data.deletedForUserIds is list && data.deletedForUserIds.size() <= 100))
+      && (!('deletedForUserIds' in data) || (data.deletedForUserIds is list && data.deletedForUserIds.size() <= 100 && (data.deletedForUserIds.size() == 0 || data.deletedForUserIds[0] is string)))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -1242,7 +1254,8 @@ service cloud.firestore {
 
         allow list: if isSignedIn()
           && existing().chatId == chatId
-          && existing().role in ['owner', 'admin', 'moderator', 'member'];
+          && existing().role in ['owner', 'admin', 'moderator', 'member']
+          && canReadChat(chatId);
 
         allow create: if isVerified()
           && isValidId(chatId)
@@ -1314,6 +1327,7 @@ service cloud.firestore {
             existing().chatVisibility == 'public'
             || isOwner(existing().senderId)
             || isOwner(existing().recipientId)
+            || isChatMember(chatId)
           );
 
         allow create: if isVerified()
@@ -1383,13 +1397,22 @@ service cloud.firestore {
                 (
                   incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'updatedAt'])
                   && (
+                    incoming().status == existing().status
+                    || (!isOwner(existing().senderId) && incoming().status in ['delivered', 'read'])
+                  )
+                  && (
                     incoming().likesCount == existing().likesCount
                     || incoming().likesCount == existing().likesCount + 1
                     || incoming().likesCount == existing().likesCount - 1
                   )
                 )
                 ||
-                incoming().diff(existing()).affectedKeys().hasOnly(['deletedForUserIds', 'updatedAt'])
+                (
+                  incoming().diff(existing()).affectedKeys().hasOnly(['deletedForUserIds', 'updatedAt'])
+                  && incoming().deletedForUserIds is list
+                  && request.auth.uid in incoming().deletedForUserIds
+                  && (!('deletedForUserIds' in existing()) || incoming().deletedForUserIds.hasAll(existing().deletedForUserIds))
+                )
               )
             )
           );
@@ -1399,10 +1422,15 @@ service cloud.firestore {
           && isValidId(messageId)
           && (
             isOwner(existing().senderId)
-            || isOwner(existing().recipientId)
             || (exists(/databases/$(database)/documents/chats/$(chatId)) && (
-              get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
-              || (get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'direct' && get(/databases/$(database)/documents/chats/$(chatId)).data.peerUserId == request.auth.uid)
+              isChatAdmin(chatId)
+              || (
+                get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'direct'
+                && (
+                  isOwner(existing().recipientId)
+                  || get(/databases/$(database)/documents/chats/$(chatId)).data.peerUserId == request.auth.uid
+                )
+              )
             ))
           );
       }
@@ -1411,16 +1439,12 @@ service cloud.firestore {
         allow get: if isSignedIn()
           && isValidId(chatId)
           && isValidId(typingUserId)
-          && (
-            get(/databases/$(database)/documents/chats/$(chatId)).data.visibility == 'public'
-            || get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
-            || get(/databases/$(database)/documents/chats/$(chatId)).data.peerUserId == request.auth.uid
-            || isChatMember(chatId)
-          );
+          && canReadChat(chatId);
 
         allow list: if isSignedIn()
           && existing().chatId == chatId
-          && existing().isTyping is bool;
+          && existing().isTyping is bool
+          && canReadChat(chatId);
 
         allow create: if isVerified()
           && isValidId(chatId)

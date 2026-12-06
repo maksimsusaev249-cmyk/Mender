@@ -24,6 +24,7 @@ import { UserProfileModal } from './components/profile/UserProfileModal';
 import { PeopleView } from './components/people/PeopleView';
 import { Avatar } from './components/common/Avatar';
 import { DesktopTitleBar } from './components/desktop/DesktopTitleBar';
+import { Toggle } from './components/common/Toggle';
 
 import {
   Search,
@@ -879,15 +880,20 @@ const MainMessenger: React.FC = () => {
                 </button>
               </div>
 
-              <label className="flex items-center gap-2 text-xs text-[#3B4E66] cursor-pointer select-none pt-1">
-                <input
-                  type="checkbox"
-                  checked={confirmedSavedRecoveryCodes}
-                  onChange={e => setConfirmedSavedRecoveryCodes(e.target.checked)}
-                  className="w-4 h-4 rounded accent-[#0077FF]"
-                />
+              <div
+                onClick={() => setConfirmedSavedRecoveryCodes(prev => !prev)}
+                className="flex items-center justify-between gap-3 text-xs text-[#3B4E66] cursor-pointer select-none pt-1"
+              >
                 <span>Я сохранил резервные коды в надёжном месте</span>
-              </label>
+                <div onClick={e => e.stopPropagation()} className="shrink-0">
+                  <Toggle
+                    size="sm"
+                    checked={confirmedSavedRecoveryCodes}
+                    ariaLabel="Я сохранил резервные коды в надёжном месте"
+                    onChange={setConfirmedSavedRecoveryCodes}
+                  />
+                </div>
+              </div>
 
               <button
                 type="button"

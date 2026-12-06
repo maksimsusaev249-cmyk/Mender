@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { CustomSticker } from '../../types';
+import { Toggle } from '../common/Toggle';
 
 interface StickerStudioModalProps {
   onClose: () => void;
@@ -594,25 +595,35 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-1">
-                  <label className="flex items-center gap-2 text-xs font-medium text-[#18191C] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={whiteOutline}
-                      onChange={e => setWhiteOutline(e.target.checked)}
-                      className="rounded accent-[#0077FF]"
-                    />
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                  <div
+                    onClick={() => setWhiteOutline(prev => !prev)}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs font-medium text-[#18191C] cursor-pointer"
+                  >
                     <span>Белая контурная обводка</span>
-                  </label>
-                  <label className="flex items-center gap-2 text-xs font-medium text-[#18191C] cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={removeLightBg}
-                      onChange={e => setRemoveLightBg(e.target.checked)}
-                      className="rounded accent-[#0077FF]"
-                    />
+                    <div onClick={e => e.stopPropagation()}>
+                      <Toggle
+                        size="sm"
+                        checked={whiteOutline}
+                        ariaLabel="Белая контурная обводка"
+                        onChange={setWhiteOutline}
+                      />
+                    </div>
+                  </div>
+                  <div
+                    onClick={() => setRemoveLightBg(prev => !prev)}
+                    className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs font-medium text-[#18191C] cursor-pointer"
+                  >
                     <span>Убрать белый фон</span>
-                  </label>
+                    <div onClick={e => e.stopPropagation()}>
+                      <Toggle
+                        size="sm"
+                        checked={removeLightBg}
+                        ariaLabel="Убрать белый фон"
+                        onChange={setRemoveLightBg}
+                      />
+                    </div>
+                  </div>
                 </div>
 
                 {removeLightBg && (

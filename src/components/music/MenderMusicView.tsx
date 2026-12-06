@@ -2,6 +2,7 @@ import React, { useState, useRef, useMemo } from 'react';
 import { useMusic } from '../../context/MusicContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
+import { Toggle } from '../common/Toggle';
 import {
   MenderMusicTrack,
   MenderMusicAlbum,
@@ -1498,15 +1499,21 @@ export const MenderMusicView: React.FC = () => {
                       </div>
                     </div>
 
-                    <label className="flex items-start gap-2 cursor-pointer text-[11px] text-[#B0C0D8]">
-                      <input
-                        type="checkbox"
-                        checked={rightsConfirmed}
-                        onChange={e => setRightsConfirmed(e.target.checked)}
-                        className="mt-0.5 accent-[#0077FF]"
-                      />
+                    <div
+                      onClick={() => setRightsConfirmed(prev => !prev)}
+                      className="flex items-center justify-between gap-3 cursor-pointer text-[11px] text-[#B0C0D8] py-1"
+                    >
                       <span>Подтверждаю наличие прав на публикацию этого аудиофайла.</span>
-                    </label>
+                      <div onClick={e => e.stopPropagation()} className="shrink-0">
+                        <Toggle
+                          size="sm"
+                          dark
+                          checked={rightsConfirmed}
+                          ariaLabel="Подтверждаю наличие прав на публикацию этого аудиофайла"
+                          onChange={setRightsConfirmed}
+                        />
+                      </div>
+                    </div>
 
                     {isUploading && (
                       <div className="space-y-1">
