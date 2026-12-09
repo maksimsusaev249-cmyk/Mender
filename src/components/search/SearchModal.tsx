@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
-import { Search, X } from 'lucide-react';
+import { useCommunities } from '../../context/CommunityContext';
+import { Search, X, CheckCircle2, Lock } from 'lucide-react';
 import { Avatar } from '../common/Avatar';
 
 interface SearchModalProps {
@@ -19,21 +20,43 @@ export const SearchModal: React.FC<SearchModalProps> = ({ onClose }) => {
     setActiveChatId,
     setActiveTab,
   } = useChat();
-  const { profile, isUserBlocked } = useAuth();
+  const { profile, isUserBlocked, friendsUids } = useAuth();
+  const { communities, myRolesByCommunity, setSelectedCommunityId } = useCommunities();
   const [query, setQuery] = useState('');
 
   const q = query.trim().toLowerCase();
+  const friendsSet = new Set(friendsUids);
+  const userById = new Map(usersDirectory.map(u => [u.uid, u]));
   const allChats = Array.from(
     new Map([...chats, ...publicChannelsAndGroups].map(c => [c.chatId, c])).values()
   );
   const filteredChats = allChats.filter(c => c.name.toLowerCase().includes(q));
+  const filteredCommunities = communities.filter(c => {
+    const canSee = c.visibility === 'public' || Boolean(myRolesByCommunity[c.communityId]);
+    if (!canSee) return false;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.handle.toLowerCase().includes(q) ||
+      c.description.toLowerCase().includes(q)
+    );
+  });
   const filteredUsers = usersDirectory.filter(
     u =>
       u.uid !== profile?.uid &&
       !isUserBlocked(u.uid) &&
       (u.displayName.toLowerCase().includes(q) || u.username.toLowerCase().includes(q))
   );
-  const filteredPosts = posts.filter(p => p.content.toLowerCase().includes(q));
+  const filteredPosts = posts.filter(p => {
+    const postAuthor = userById.get(p.authorId);
+    if (
+      postAuthor?.isPrivateAccount &&
+      p.authorId !== profile?.uid &&
+      !friendsSet.has(p.authorId)
+    ) {
+      return false;
+    }
+    return p.content.toLowerCase().includes(q);
+  });
 
   return (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-start justify-center pt-3 sm:pt-16 p-2 sm:p-4 z-50">
@@ -92,9 +115,17 @@ export const SearchModal: React.FC<SearchModalProps> = ({ onClose }) => {
                             className="w-10 h-10 rounded-full border border-[#E1E3E6] shrink-0"
                           />
                           <div className="min-w-0">
-                            <h4 className="text-sm font-semibold text-[#2A5885] truncate">
-                              {foundUser.displayName}
-                            </h4>
+                            <div className="flex items-center gap-1 min-w-0">
+                              <h4 className="text-sm font-semibold text-[#2A5885] truncate">
+                                {foundUser.displayName}
+                              </h4>
+                              {foundUser.isPrivateAccount && (
+                                <Lock
+                                  className="w-3.5 h-3.5 text-[#818C99] shrink-0"
+                                  aria-label="Личный аккаунт"
+                                />
+                              )}
+                            </div>
                             <p className="text-xs text-[#818C99] truncate">
                               @{foundUser.username}
                             </p>
@@ -130,11 +161,52 @@ export const SearchModal: React.FC<SearchModalProps> = ({ onClose }) => {
                 </div>
               )}
 
+              {/* Communities */}
+              {filteredCommunities.length > 0 && (
+                <div className="bg-white border border-[#E1E3E6] rounded-xl p-3.5 space-y-2.5 shadow-xs">
+                  <h3 className="text-xs font-semibold text-[#818C99]">
+                    Сообщества ({filteredCommunities.length})
+                  </h3>
+                  <div className="space-y-1.5">
+                    {filteredCommunities.map(comm => (
+                      <div
+                        key={comm.communityId}
+                        onClick={() => {
+                          setSelectedCommunityId(comm.communityId);
+                          setActiveTab('channels');
+                          onClose();
+                        }}
+                        className="flex items-center gap-3 p-2 rounded-xl hover:bg-[#F5F6F8] cursor-pointer transition-colors"
+                      >
+                        <Avatar
+                          src={comm.avatarUrl}
+                          name={comm.name}
+                          className="w-10 h-10 rounded-xl border border-[#E1E3E6] shrink-0"
+                        />
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <h4 className="text-sm font-semibold text-[#19191A] truncate">
+                              {comm.name}
+                            </h4>
+                            {comm.isVerified && (
+                              <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                            )}
+                          </div>
+                          <p className="text-xs text-[#818C99] truncate">
+                            @{comm.handle} · {comm.membersCount} уч.
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Chats & Groups */}
               {filteredChats.length > 0 && (
                 <div className="bg-white border border-[#E1E3E6] rounded-xl p-3.5 space-y-2.5 shadow-xs">
                   <h3 className="text-xs font-semibold text-[#818C99]">
-                    Диалоги, беседы и сообщества ({filteredChats.length})
+                    Диалоги, беседы и каналы ({filteredChats.length})
                   </h3>
                   <div className="space-y-1.5">
                     {filteredChats.map(chat => (
@@ -191,18 +263,23 @@ export const SearchModal: React.FC<SearchModalProps> = ({ onClose }) => {
                           />
                           <span className="text-xs font-semibold text-[#2A5885]">{post.authorName}</span>
                         </div>
-                        <p className="text-xs text-[#19191A] line-clamp-2">{post.content}</p>
+                        <p className="text-xs text-[#19191A] line-clamp-2">
+                          {post.content || (post.mediaType === 'video' ? 'Видеозапись' : 'Фотопубликация')}
+                        </p>
                       </div>
                     ))}
                   </div>
                 </div>
               )}
 
-              {filteredUsers.length === 0 && filteredChats.length === 0 && filteredPosts.length === 0 && (
-                <div className="text-center py-12 text-[#818C99] bg-white border border-[#E1E3E6] rounded-xl">
-                  <p className="text-xs">Ничего не найдено по запросу «{query}»</p>
-                </div>
-              )}
+              {filteredUsers.length === 0 &&
+                filteredCommunities.length === 0 &&
+                filteredChats.length === 0 &&
+                filteredPosts.length === 0 && (
+                  <div className="text-center py-12 text-[#818C99] bg-white border border-[#E1E3E6] rounded-xl">
+                    <p className="text-xs">Ничего не найдено по запросу «{query}»</p>
+                  </div>
+                )}
             </>
           )}
         </div>

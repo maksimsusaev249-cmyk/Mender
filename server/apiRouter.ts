@@ -27,6 +27,12 @@ import {
   findMatchingRecoveryCodeServer,
 } from './firebaseAdminRest.js';
 
+import {
+  COMMUNITY_CATEGORIES,
+  normalizeCommunityHandle,
+  validateCommunityHandleAndName,
+} from '../src/data/communityCategories.js';
+
 export interface ApiRouterDeps {
   createFirestore?: (env: ServerEnv) => Promise<{
     db: FirestoreRestClient;
@@ -38,11 +44,85 @@ export interface ApiRouterDeps {
   fetchFn?: typeof fetch;
 }
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+const DEFAULT_ALLOWED_ORIGINS = [
+  'https://mender-sigma.vercel.app',
+  'https://localhost',
+  'http://localhost',
+  'capacitor://localhost',
+  'app://mender',
+];
+
+function isAllowedOrigin(origin: string, env: ServerEnv): boolean {
+  if (!origin) return false;
+  if (DEFAULT_ALLOWED_ORIGINS.includes(origin)) return true;
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(origin)) {
+    return true;
+  }
+  const extra = (env.ALLOWED_ORIGINS || '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  return extra.includes(origin);
+}
+
+export function buildCorsHeaders(request: Request, env: ServerEnv): Record<string, string> {
+  const origin = (request.headers.get('Origin') || '').trim();
+  const baseHeaders: Record<string, string> = {
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Mender-Admin-Secret',
+    Vary: 'Origin',
+  };
+  if (!origin) {
+    return {
+      ...baseHeaders,
+      'Access-Control-Allow-Origin': 'https://mender-sigma.vercel.app',
+    };
+  }
+  if (isAllowedOrigin(origin, env)) {
+    return {
+      ...baseHeaders,
+      'Access-Control-Allow-Origin': origin,
+    };
+  }
+  return baseHeaders;
+}
+
+const rateLimitStore = new Map<string, number[]>();
+
+export function resetRateLimiterForTests(): void {
+  rateLimitStore.clear();
+}
+
+function getClientIp(request: Request): string {
+  const fwd = request.headers.get('x-forwarded-for') || '';
+  if (fwd) {
+    return fwd.split(',')[0].trim().slice(0, 64) || 'unknown';
+  }
+  return (request.headers.get('x-real-ip') || 'unknown').trim().slice(0, 64);
+}
+
+function checkRateLimit(
+  bucketKey: string,
+  maxRequests: number,
+  windowMs: number
+): { allowed: boolean; retryAfterSec: number } {
+  const now = Date.now();
+  const cutoff = now - windowMs;
+  const existing = (rateLimitStore.get(bucketKey) || []).filter((ts) => ts > cutoff);
+  if (existing.length >= maxRequests) {
+    const oldest = existing[0] || now;
+    const retryAfterSec = Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+    rateLimitStore.set(bucketKey, existing);
+    return { allowed: false, retryAfterSec };
+  }
+  existing.push(now);
+  if (rateLimitStore.size > 5000) {
+    const firstKey = rateLimitStore.keys().next().value;
+    if (firstKey) rateLimitStore.delete(firstKey);
+  }
+  rateLimitStore.set(bucketKey, existing);
+  return { allowed: true, retryAfterSec: 0 };
+}
 
 function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(data), {
@@ -50,7 +130,6 @@ function jsonResponse(data: unknown, status = 200, extraHeaders: Record<string, 
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
-      ...CORS_HEADERS,
       ...extraHeaders,
     },
   });
@@ -835,12 +914,32 @@ export async function handleApiRequest(
   env: ServerEnv,
   deps?: ApiRouterDeps
 ): Promise<Response> {
+  const corsHeaders = buildCorsHeaders(request, env);
+  const res = await handleApiRequestInner(request, env, corsHeaders, deps);
+  const outHeaders = new Headers(res.headers);
+  for (const [key, val] of Object.entries(corsHeaders)) {
+    outHeaders.set(key, val);
+  }
+  return new Response(res.body, {
+    status: res.status,
+    statusText: res.statusText,
+    headers: outHeaders,
+  });
+}
+
+async function handleApiRequestInner(
+  request: Request,
+  env: ServerEnv,
+  corsHeaders: Record<string, string>,
+  deps?: ApiRouterDeps
+): Promise<Response> {
   const url = new URL(request.url);
   const pathname = url.pathname.replace(/\/+$/, '') || '/';
   const fetchImpl = deps?.fetchFn || fetch;
+  const clientIp = getClientIp(request);
 
   if (request.method === 'OPTIONS') {
-    return new Response(null, { status: 204, headers: CORS_HEADERS });
+    return new Response(null, { status: 204, headers: corsHeaders });
   }
 
   if (pathname === '/api/health' && request.method === 'GET') {
@@ -872,7 +971,65 @@ export async function handleApiRequest(
     });
   }
 
+  if (pathname === '/api/communities/check-handle' && request.method === 'GET') {
+    const rl = checkRateLimit(`comm_check:${clientIp}`, 60, 60_000);
+    if (!rl.allowed) {
+      return jsonResponse(
+        { error: 'Слишком много проверок адреса. Повторите через несколько секунд.', code: 'RATE_LIMIT_EXCEEDED' },
+        429,
+        { 'Retry-After': String(rl.retryAfterSec) }
+      );
+    }
+
+    const rawHandle = String(url.searchParams.get('handle') || '').trim();
+    const normalizedHandle = normalizeCommunityHandle(rawHandle);
+    const validation = validateCommunityHandleAndName('Сообщество', normalizedHandle);
+    if (!validation.ok) {
+      return jsonResponse({
+        available: false,
+        normalizedHandle,
+        restricted: true,
+        reason: validation.error,
+        code: 'HANDLE_RESTRICTED',
+      });
+    }
+
+    try {
+      const { db } = await getAdminContext(env, deps);
+      const existingHandle = await db.getDoc(`community_handles/${normalizedHandle}`);
+      if (existingHandle) {
+        return jsonResponse({
+          available: false,
+          normalizedHandle,
+          restricted: false,
+          reason: 'Этот @адрес уже занят другим сообществом.',
+          code: 'HANDLE_TAKEN',
+        });
+      }
+      return jsonResponse({
+        available: true,
+        normalizedHandle,
+        restricted: false,
+      });
+    } catch {
+      return jsonResponse({
+        available: true,
+        normalizedHandle,
+        restricted: false,
+        verificationMode: 'client',
+      });
+    }
+  }
+
   if (pathname === '/api/turn-credentials' && (request.method === 'GET' || request.method === 'POST')) {
+    const rl = checkRateLimit(`turn:${clientIp}`, 40, 60_000);
+    if (!rl.allowed) {
+      return jsonResponse(
+        { error: 'Слишком много запросов TURN-ключей. Подождите немного.', code: 'RATE_LIMIT_EXCEEDED' },
+        429,
+        { 'Retry-After': String(rl.retryAfterSec) }
+      );
+    }
     const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
     const authHeader = request.headers.get('Authorization') || '';
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -1038,9 +1195,324 @@ export async function handleApiRequest(
 
   try {
     // -----------------------------------------------------------------------
+    // POST /api/communities/create
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/communities/create') {
+      const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация для создания сообщества' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verifiedUser = await verifier(bearerToken, projectId);
+      if (!verifiedUser?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const rl = checkRateLimit(`comm_create:${verifiedUser.uid}:${clientIp}`, 10, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Слишком частые попытки создания сообществ. Повторите позже.', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const rawName = String(body.name || '').trim();
+      const rawHandle = String(body.handle || '').trim();
+      const validation = validateCommunityHandleAndName(rawName, rawHandle);
+      if (!validation.ok) {
+        return jsonResponse(
+          { error: validation.error || 'Некорректные данные сообщества', code: 'COMMUNITY_VALIDATION_FAILED' },
+          400
+        );
+      }
+
+      const categoryId = String(body.categoryId || 'cat_other').trim();
+      const category = COMMUNITY_CATEGORIES.find((c) => c.id === categoryId);
+      if (!category) {
+        return jsonResponse({ error: 'Указана недопустимая категория сообщества', code: 'INVALID_CATEGORY' }, 400);
+      }
+
+      const visibility = body.visibility === 'private' ? 'private' : 'public';
+      const postingPolicy =
+        body.postingPolicy === 'owner_admins' || body.postingPolicy === 'members' || body.postingPolicy === 'all'
+          ? body.postingPolicy
+          : 'owner_admins';
+      const invitePolicy = body.invitePolicy === 'members' ? 'members' : 'owner_admins';
+      const description = String(body.description || '').trim().slice(0, 600);
+      const rulesText = String(body.rulesText || '').trim().slice(0, 4000);
+      const avatarUrl = String(body.avatarUrl || '').trim().slice(0, 2000);
+      const coverUrl = String(body.coverUrl || '').trim().slice(0, 2000);
+      const preModerationEnabled = Boolean(body.preModerationEnabled);
+      const commentsEnabled = body.commentsEnabled !== false;
+      const reactionsEnabled = body.reactionsEnabled !== false;
+
+      const safeIdSuffix = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+      const communityId = `comm_${Date.now()}_${safeIdSuffix}`;
+
+      try {
+        const { db } = await getAdminContext(env, deps);
+        const existingHandle = await db.getDoc(`community_handles/${validation.normalizedHandle}`);
+        if (existingHandle) {
+          return jsonResponse(
+            { error: 'Этот @адрес уже занят другим сообществом.', code: 'HANDLE_TAKEN' },
+            409
+          );
+        }
+
+        const userPub = await db.getDoc(`users/${verifiedUser.uid}`);
+        const ownerName = String(userPub?.displayName || body.ownerName || 'Пользователь Mender').slice(0, 80);
+        const ownerUsername = String(userPub?.username || body.ownerUsername || 'user').slice(0, 40);
+        const ownerAvatar = String(userPub?.avatarUrl || body.ownerAvatar || '').slice(0, 2000);
+
+        try {
+          await db.setDoc(
+            `community_handles/${validation.normalizedHandle}`,
+            {
+              handle: validation.normalizedHandle,
+              communityId,
+              ownerId: verifiedUser.uid,
+              createdAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            undefined,
+            { exists: false }
+          );
+        } catch (handleErr: any) {
+          if (String(handleErr?.message || '').includes('FIRESTORE_PRECONDITION_FAILED')) {
+            return jsonResponse(
+              { error: 'Этот @адрес только что был занят.', code: 'HANDLE_TAKEN' },
+              409
+            );
+          }
+          throw handleErr;
+        }
+
+        const communityDoc = {
+          communityId,
+          name: validation.cleanName,
+          handle: validation.normalizedHandle,
+          description,
+          avatarUrl,
+          coverUrl,
+          categoryId: category.id,
+          categoryName: category.name,
+          visibility,
+          postingPolicy,
+          invitePolicy,
+          preModerationEnabled,
+          commentsEnabled,
+          reactionsEnabled,
+          rulesText,
+          ownerId: verifiedUser.uid,
+          ownerName,
+          ownerUsername,
+          membersCount: 1,
+          postsCount: 0,
+          isVerified: false,
+          status: 'active',
+          createdAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        };
+
+        await db.setDoc(`communities/${communityId}`, communityDoc);
+        await db.setDoc(`communities/${communityId}/members/${verifiedUser.uid}`, {
+          communityId,
+          userId: verifiedUser.uid,
+          displayName: ownerName,
+          username: ownerUsername,
+          avatarUrl: ownerAvatar,
+          role: 'owner',
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        await db.setDoc(`communities/${communityId}/audit_logs/log_init_${safeIdSuffix}`, {
+          logId: `log_init_${safeIdSuffix}`,
+          communityId,
+          actorId: verifiedUser.uid,
+          actorName: ownerName,
+          action: 'community_created',
+          targetId: communityId,
+          details: `Создано сообщество @${validation.normalizedHandle}`,
+          createdAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+
+        return jsonResponse({ ok: true, mode: 'server', community: communityDoc }, 201);
+      } catch (adminErr: any) {
+        const msg = String(adminErr?.message || '');
+        if (!msg.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
+          throw adminErr;
+        }
+        return jsonResponse({
+          ok: true,
+          mode: 'client_commit',
+          communityPayload: {
+            communityId,
+            name: validation.cleanName,
+            handle: validation.normalizedHandle,
+            description,
+            avatarUrl,
+            coverUrl,
+            categoryId: category.id,
+            categoryName: category.name,
+            visibility,
+            postingPolicy,
+            invitePolicy,
+            preModerationEnabled,
+            commentsEnabled,
+            reactionsEnabled,
+            rulesText,
+            ownerId: verifiedUser.uid,
+            membersCount: 1,
+            postsCount: 0,
+            isVerified: false,
+            status: 'active',
+          },
+        });
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/communities/report
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/communities/report') {
+      const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация для отправки жалобы' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verifiedUser = await verifier(bearerToken, projectId);
+      if (!verifiedUser?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const rl = checkRateLimit(`comm_report:${verifiedUser.uid}:${clientIp}`, 15, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Слишком много жалоб подряд. Повторите позже.', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const targetId = String(body.targetId || '').trim();
+      const targetType = body.targetType === 'community_post' ? 'community_post' : body.targetType === 'community' ? 'community' : '';
+      const reason = String(body.reason || '').trim().slice(0, 1000);
+      if (!targetId || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetId) || !targetType || reason.length < 3) {
+        return jsonResponse({ error: 'Укажите корректный объект и причину жалобы (от 3 символов)' }, 400);
+      }
+
+      const reportId = `rep_${Date.now()}_${crypto.randomUUID().replace(/-/g, '').slice(0, 8)}`;
+      try {
+        const { db } = await getAdminContext(env, deps);
+        await db.setDoc(`reports/${reportId}`, {
+          reportId,
+          reporterId: verifiedUser.uid,
+          targetId,
+          targetType,
+          reason,
+          status: 'open',
+          createdAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        return jsonResponse({ ok: true, mode: 'server', reportId }, 201);
+      } catch (err: any) {
+        if (String(err?.message || '').includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED')) {
+          return jsonResponse({ ok: true, mode: 'client_commit', reportId });
+        }
+        throw err;
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/communities/verify (Fail-closed platform admin endpoint)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/communities/verify') {
+      const rl = checkRateLimit(`comm_verify:${clientIp}`, 15, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Превышен лимит запросов верификации', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const projectId = env.FIREBASE_PROJECT_ID || getFirebaseProjectTargets(env).projectId;
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const adminSecretHeader = String(request.headers.get('X-Mender-Admin-Secret') || '').trim();
+
+      let callerUid: string | null = null;
+      if (bearerToken) {
+        const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+        const verifiedUser = await verifier(bearerToken, projectId);
+        callerUid = verifiedUser?.uid || null;
+      }
+
+      const configuredSecret = String(env.MENDER_ADMIN_SECRET || '').trim();
+      const configuredAdminUids = String(env.MENDER_ADMIN_UIDS || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      const secretMatched = Boolean(configuredSecret && adminSecretHeader && constantTimeEqual(adminSecretHeader, configuredSecret));
+      const uidMatched = Boolean(callerUid && configuredAdminUids.includes(callerUid));
+
+      if (!secretMatched && !uidMatched) {
+        return jsonResponse(
+          { error: 'Доступ запрещён: официальный статус сообщества может выдавать только администрация Mender.' },
+          403
+        );
+      }
+
+      const communityId = String(body.communityId || '').trim();
+      if (!communityId || !/^[a-zA-Z0-9_-]{1,128}$/.test(communityId)) {
+        return jsonResponse({ error: 'Некорректный ID сообщества' }, 400);
+      }
+
+      const nextVerified = typeof body.isVerified === 'boolean' ? body.isVerified : undefined;
+      const nextStatus = body.status === 'active' || body.status === 'suspended' ? body.status : undefined;
+      if (nextVerified === undefined && nextStatus === undefined) {
+        return jsonResponse({ error: 'Укажите isVerified или status для обновления' }, 400);
+      }
+
+      const { db } = await getAdminContext(env, deps);
+      const existingCommunity = await db.getDoc(`communities/${communityId}`);
+      if (!existingCommunity) {
+        return jsonResponse({ error: 'Сообщество не найдено' }, 404);
+      }
+
+      const patch: Record<string, unknown> = {
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+      const mask: string[] = ['updatedAt'];
+      if (nextVerified !== undefined) {
+        patch.isVerified = nextVerified;
+        mask.push('isVerified');
+      }
+      if (nextStatus !== undefined) {
+        patch.status = nextStatus;
+        mask.push('status');
+      }
+
+      await db.setDoc(`communities/${communityId}`, patch, mask);
+      return jsonResponse({ ok: true, communityId, isVerified: nextVerified ?? existingCommunity.isVerified, status: nextStatus ?? existingCommunity.status });
+    }
+
+    // -----------------------------------------------------------------------
     // POST /api/auth/login
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/login') {
+      const rl = checkRateLimit(`auth_login:${clientIp}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Слишком много попыток входа. Пожалуйста, подождите минуту.', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
       const rawIdentifier = String(body.identifier || '').trim();
       const rawPassword = String(body.password || '');
 

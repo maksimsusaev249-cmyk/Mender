@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { useCommunities } from '../../context/CommunityContext';
 import {
   Radio,
   Users,
@@ -19,8 +20,12 @@ import {
   Send,
   Trash2,
   Eye,
+  Compass,
 } from 'lucide-react';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
+import { CommunitiesCatalog } from '../communities/CommunitiesCatalog';
+import { CommunityPage } from '../communities/CommunityPage';
+import { CreateCommunityWizard } from '../communities/CreateCommunityWizard';
 import { Chat } from '../../types';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
@@ -42,13 +47,26 @@ interface CommunityComment {
   text: string;
 }
 
-const STORAGE_LIKES_KEY = 'mender_official_news_likes_v1';
-const STORAGE_COMMENTS_KEY = 'mender_official_news_comments_v1';
-const STORAGE_NOTIFY_KEY = 'mender_official_notify_v1';
+const getLikesStorageKey = (uid?: string) =>
+  `mender_official_news_likes_v1_${uid || 'guest'}`;
+const getCommentsStorageKey = (uid?: string) =>
+  `mender_official_news_comments_v1_${uid || 'guest'}`;
+const getNotifyStorageKey = (uid?: string) =>
+  `mender_official_notify_v1_${uid || 'guest'}`;
 
 export const ChannelsView: React.FC = () => {
   const { publicChannelsAndGroups, chats, setActiveChatId, setActiveTab, joinPublicChat, leaveChat } = useChat();
   const { profile, toggleSubscription, isSubscribed } = useAuth();
+  const {
+    officialCommunity,
+    selectedCommunityId,
+    setSelectedCommunityId,
+  } = useCommunities();
+
+  const currentUid = profile?.uid || 'guest';
+
+  const [hubSection, setHubSection] = useState<'communities' | 'chats'>('communities');
+  const [showCreateCommunityWizard, setShowCreateCommunityWizard] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState<'group' | 'channel' | null>(null);
   const [listFilter, setListFilter] = useState<'all' | 'groups' | 'channels'>(() => {
     try {
@@ -77,7 +95,7 @@ export const ChannelsView: React.FC = () => {
   const [communityTab, setCommunityTab] = useState<'all' | 'releases' | 'about'>('all');
   const [notificationsEnabled, setNotificationsEnabled] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(STORAGE_NOTIFY_KEY) !== '0';
+      return localStorage.getItem(getNotifyStorageKey(currentUid)) !== '0';
     } catch {
       return true;
     }
@@ -85,59 +103,97 @@ export const ChannelsView: React.FC = () => {
 
   const [likedPosts, setLikedPosts] = useState<Record<string, boolean>>(() => {
     try {
-      const raw = localStorage.getItem(STORAGE_LIKES_KEY);
-      return raw ? JSON.parse(raw) : { mender_news_welcome: true };
-    } catch {
-      return { mender_news_welcome: true };
-    }
-  });
-
-  const [customComments, setCustomComments] = useState<Record<string, CommunityComment[]>>(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_COMMENTS_KEY);
+      const raw = localStorage.getItem(getLikesStorageKey(currentUid));
       return raw ? JSON.parse(raw) : {};
     } catch {
       return {};
     }
   });
 
-  const [openCommentsMap, setOpenCommentsMap] = useState<Record<string, boolean>>({
-    mender_news_v740: true,
+  const [customComments, setCustomComments] = useState<Record<string, CommunityComment[]>>(() => {
+    try {
+      const raw = localStorage.getItem(getCommentsStorageKey(currentUid));
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
   });
+
+  const [openCommentsMap, setOpenCommentsMap] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      setNotificationsEnabled(localStorage.getItem(getNotifyStorageKey(currentUid)) !== '0');
+    } catch {
+      setNotificationsEnabled(true);
+    }
+    try {
+      const rawLikes = localStorage.getItem(getLikesStorageKey(currentUid));
+      setLikedPosts(rawLikes ? JSON.parse(rawLikes) : {});
+    } catch {
+      setLikedPosts({});
+    }
+    try {
+      const rawComments = localStorage.getItem(getCommentsStorageKey(currentUid));
+      setCustomComments(rawComments ? JSON.parse(rawComments) : {});
+    } catch {
+      setCustomComments({});
+    }
+  }, [currentUid]);
 
   useEffect(() => {
     const handleOpenOfficial = () => {
+      setSelectedCommunityId(null);
       setViewingOfficialCommunity(true);
     };
     const handleChannelsFilter = (e: Event) => {
       const custom = e as CustomEvent<string>;
       if (custom.detail === 'groups' || custom.detail === 'channels' || custom.detail === 'all') {
         setViewingOfficialCommunity(false);
+        setSelectedCommunityId(null);
+        setHubSection('chats');
         setListFilter(custom.detail);
+      }
+    };
+    const handleOpenCommunity = (e: Event) => {
+      const custom = e as CustomEvent<string>;
+      if (custom.detail) {
+        setViewingOfficialCommunity(false);
+        setHubSection('communities');
+        setSelectedCommunityId(custom.detail);
       }
     };
     window.addEventListener('mender:open-official-community', handleOpenOfficial);
     window.addEventListener('mender:channels-filter', handleChannelsFilter);
+    window.addEventListener('mender:open-community', handleOpenCommunity);
     return () => {
       window.removeEventListener('mender:open-official-community', handleOpenOfficial);
       window.removeEventListener('mender:channels-filter', handleChannelsFilter);
+      window.removeEventListener('mender:open-community', handleOpenCommunity);
     };
-  }, []);
+  }, [setSelectedCommunityId]);
 
   const isOfficialSubscribed = isSubscribed(OFFICIAL_MENDER_COMMUNITY_ID);
+  const officialRealMembersCount = officialCommunity?.membersCount ?? (isOfficialSubscribed ? 1 : 0);
   const cosmicBanner = MENDER_WALLPAPERS[0]?.svgDataUrl || '';
 
   const handleToggleOfficialSubscription = async () => {
-    await toggleSubscription(OFFICIAL_MENDER_COMMUNITY_ID, 'channel');
+    setActionError(null);
+    try {
+      await toggleSubscription(OFFICIAL_MENDER_COMMUNITY_ID, 'channel');
+    } catch (err: any) {
+      setActionError(err?.message || 'Не удалось обновить подписку на новости.');
+    }
   };
 
   const handleToggleNotify = () => {
     const next = !notificationsEnabled;
     setNotificationsEnabled(next);
     try {
-      localStorage.setItem(STORAGE_NOTIFY_KEY, next ? '1' : '0');
+      localStorage.setItem(getNotifyStorageKey(currentUid), next ? '1' : '0');
     } catch {
       // ignore
     }
@@ -147,7 +203,7 @@ export const ChannelsView: React.FC = () => {
     setLikedPosts(prev => {
       const next = { ...prev, [postId]: !prev[postId] };
       try {
-        localStorage.setItem(STORAGE_LIKES_KEY, JSON.stringify(next));
+        localStorage.setItem(getLikesStorageKey(currentUid), JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -173,7 +229,7 @@ export const ChannelsView: React.FC = () => {
       const list = prev[postId] || [];
       const next = { ...prev, [postId]: [...list, newComment] };
       try {
-        localStorage.setItem(STORAGE_COMMENTS_KEY, JSON.stringify(next));
+        localStorage.setItem(getCommentsStorageKey(currentUid), JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -188,7 +244,7 @@ export const ChannelsView: React.FC = () => {
       const list = (prev[postId] || []).filter(c => c.id !== commentId);
       const next = { ...prev, [postId]: list };
       try {
-        localStorage.setItem(STORAGE_COMMENTS_KEY, JSON.stringify(next));
+        localStorage.setItem(getCommentsStorageKey(currentUid), JSON.stringify(next));
       } catch {
         // ignore
       }
@@ -197,22 +253,41 @@ export const ChannelsView: React.FC = () => {
   };
 
   const handleShareNews = (postId: string, title: string) => {
-    try {
-      navigator.clipboard?.writeText(`${title} — Официальное сообщество Mender (${window.location.origin})`);
-    } catch {
-      // ignore
+    const text = `${title} — Официальное сообщество Mender (${window.location.origin})`;
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard
+        .writeText(text)
+        .then(() => {
+          setCopiedPostId(postId);
+          setTimeout(() => setCopiedPostId(null), 2000);
+        })
+        .catch(() => {});
     }
-    setCopiedPostId(postId);
-    setTimeout(() => setCopiedPostId(null), 2000);
   };
 
   const handleToggleMembership = async (channel: Chat, isMember: boolean) => {
-    if (isMember) {
-      await leaveChat(channel.chatId);
-    } else {
-      await joinPublicChat(channel);
+    setActionError(null);
+    try {
+      const alreadyInChat = chats.some(c => c.chatId === channel.chatId);
+      const alreadySubscribed = isSubscribed(channel.chatId);
+      if (isMember) {
+        if (alreadyInChat) {
+          await leaveChat(channel.chatId);
+        }
+        if (alreadySubscribed) {
+          await toggleSubscription(channel.chatId, 'channel');
+        }
+      } else {
+        if (!alreadyInChat) {
+          await joinPublicChat(channel);
+        }
+        if (!alreadySubscribed) {
+          await toggleSubscription(channel.chatId, 'channel');
+        }
+      }
+    } catch (err: any) {
+      setActionError(err?.message || 'Не удалось обновить подписку.');
     }
-    await toggleSubscription(channel.chatId, 'channel');
   };
 
   const filteredOfficialPosts = OFFICIAL_MENDER_NEWS_POSTS.filter(post => {
@@ -222,13 +297,16 @@ export const ChannelsView: React.FC = () => {
 
   if (viewingOfficialCommunity) {
     return (
-      <div className="flex-1 bg-[#EDEEF0] p-3 sm:p-6 overflow-y-auto select-none text-[#19191A] transition-colors duration-300">
+      <div className="flex-1 bg-[#EDEEF0] p-3 pb-24 sm:p-6 sm:pb-8 overflow-y-auto select-none text-[#19191A] transition-colors duration-300">
         <div className="max-w-[640px] mx-auto space-y-4">
           {/* Top navigation bar */}
           <div className="flex items-center justify-between bg-white border border-[#E1E3E6] rounded-xl px-4 py-3 shadow-xs">
             <button
               type="button"
-              onClick={() => setViewingOfficialCommunity(false)}
+              onClick={() => {
+                setViewingOfficialCommunity(false);
+                setSelectedCommunityId(null);
+              }}
               className="flex items-center gap-2 text-xs font-semibold text-[#2A5885] hover:text-[#0077FF] cursor-pointer"
             >
               <ArrowLeft className="w-4 h-4" />
@@ -238,6 +316,12 @@ export const ChannelsView: React.FC = () => {
               @mender_official
             </span>
           </div>
+
+          {actionError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+              {actionError}
+            </div>
+          )}
 
           {/* Community Cover & Profile Header */}
           <div className="bg-white border border-[#E1E3E6] rounded-xl overflow-hidden shadow-xs">
@@ -273,7 +357,7 @@ export const ChannelsView: React.FC = () => {
                       <CheckCircle2 className="w-4 h-4 text-[#0077FF] fill-[#0077FF]/20 shrink-0" />
                     </div>
                     <p className="text-xs text-[#818C99]">
-                      Официальное сообщество · {(18420 + (isOfficialSubscribed ? 1 : 0)).toLocaleString('ru-RU')} подписчиков
+                      Официальное сообщество · {officialRealMembersCount > 0 ? `${officialRealMembersCount.toLocaleString('ru-RU')} подписчиков` : 'Релиз-канал Mender'}
                     </p>
                   </div>
                 </div>
@@ -429,10 +513,12 @@ export const ChannelsView: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-1 text-[11px] text-[#818C99]">
-                        <Eye className="w-3.5 h-3.5" />
-                        <span>{post.viewsCount.toLocaleString('ru-RU')}</span>
-                      </div>
+                      {post.viewsCount > 0 && (
+                        <div className="flex items-center gap-1 text-[11px] text-[#818C99]">
+                          <Eye className="w-3.5 h-3.5" />
+                          <span>{post.viewsCount.toLocaleString('ru-RU')}</span>
+                        </div>
+                      )}
                     </div>
 
                     {/* Title & Body */}
@@ -454,7 +540,7 @@ export const ChannelsView: React.FC = () => {
                       </ul>
                     )}
 
-                    {post.id === 'mender_news_v740' && (
+                    {post.id === 'mender_news_v780' && (
                       <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-[#EBF3FF]/60 border border-[#B8D7FF]">
                         <div>
                           <div className="text-xs font-bold text-[#19191A]">
@@ -521,9 +607,9 @@ export const ChannelsView: React.FC = () => {
                         {allComments.length > 0 ? (
                           <div className="bg-[#F7F8FA] rounded-xl p-3 border border-[#E1E3E6] space-y-2">
                             {allComments.map(c => {
-                              const isOwn =
-                                Boolean(profile?.uid && (c as CommunityComment).authorId === profile.uid) ||
-                                c.id.startsWith('usr_c_');
+                              const isOwn = profile?.uid
+                                ? (c as CommunityComment).authorId === profile.uid
+                                : !(c as CommunityComment).authorId && c.id.startsWith('usr_c_');
                               return (
                                 <div
                                   key={c.id}
@@ -602,111 +688,159 @@ export const ChannelsView: React.FC = () => {
   });
 
   return (
-    <div className="flex-1 bg-[#EDEEF0] p-4 md:p-6 overflow-y-auto select-none text-[#19191A] transition-colors duration-300">
-      <div className="max-w-[620px] mx-auto space-y-4">
-        {/* Header */}
-        <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between gap-2 flex-wrap">
-            <div>
-              <h1 className="text-lg font-bold text-[#19191A]">
-                {listFilter === 'channels'
-                  ? 'Каналы'
-                  : listFilter === 'groups'
-                  ? 'Сообщества и группы'
-                  : 'Сообщества и каналы'}
-              </h1>
-              <p className="text-xs text-[#818C99]">
-                Официальные новости Mender, открытые группы и публичные каналы
-              </p>
-            </div>
+    <div className="flex-1 min-w-0 min-h-0 h-full bg-[#F7F9FC] p-3 pb-24 sm:p-5 sm:pb-8 overflow-y-auto overflow-x-hidden select-none text-[#18191C] transition-colors duration-200">
+      <div className="max-w-[740px] w-full min-w-0 mx-auto space-y-3.5">
+        {actionError && (
+          <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
+            {actionError}
           </div>
-
-          {/* Filter Tabs */}
-          <div className="flex items-center gap-1.5 p-1 bg-[#F0F2F5] rounded-xl">
-            <button
-              type="button"
-              onClick={() => setListFilter('all')}
-              className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                listFilter === 'all'
-                  ? 'bg-white text-[#0077FF] shadow-xs'
-                  : 'text-[#5C6470] hover:text-[#19191A]'
-              }`}
-            >
-              Все
-            </button>
-            <button
-              type="button"
-              onClick={() => setListFilter('groups')}
-              className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                listFilter === 'groups'
-                  ? 'bg-white text-[#0077FF] shadow-xs'
-                  : 'text-[#5C6470] hover:text-[#19191A]'
-              }`}
-            >
-              Сообщества и группы
-            </button>
-            <button
-              type="button"
-              onClick={() => setListFilter('channels')}
-              className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
-                listFilter === 'channels'
-                  ? 'bg-white text-[#0077FF] shadow-xs'
-                  : 'text-[#5C6470] hover:text-[#19191A]'
-              }`}
-            >
-              Каналы
-            </button>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => setShowCreateModal('channel')}
-              className="v7-btn"
-            >
-              <Plus className="w-4 h-4 shrink-0" />
-              <span>Создать канал</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowCreateModal('group')}
-              className="v7-btn-secondary"
-            >
-              <Users className="w-4 h-4 text-[#0077FF] shrink-0" />
-              <span>Создать группу</span>
-            </button>
-          </div>
+        )}
+        {/* Top Switcher between Mender Communities (8.0) and Public Chats/Channels */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-[#ECEFF4] rounded-2xl">
+          <button
+            type="button"
+            onClick={() => setHubSection('communities')}
+            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              hubSection === 'communities'
+                ? 'bg-[#0077FF] text-white'
+                : 'text-[#717B8C] hover:text-[#18191C]'
+            }`}
+          >
+            <Compass className="w-3.5 h-3.5 shrink-0" />
+            <span>Сообщества Mender</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedCommunityId(null);
+              setHubSection('chats');
+            }}
+            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              hubSection === 'chats'
+                ? 'bg-[#0077FF] text-white'
+                : 'text-[#717B8C] hover:text-[#18191C]'
+            }`}
+          >
+            <Radio className="w-3.5 h-3.5 shrink-0" />
+            <span>Группы и каналы</span>
+          </button>
         </div>
 
-        {/* Pinned Official Mender Community Card */}
-        <div className="bg-white border-2 border-[#0077FF]/30 rounded-xl p-4 flex flex-col gap-3 shadow-xs">
-          <div className="flex items-center justify-between gap-2">
-            <div
-              onClick={() => setViewingOfficialCommunity(true)}
-              className="flex items-center gap-3.5 cursor-pointer group"
-            >
-              <div className="w-12 h-12 rounded-2xl bg-[#0077FF] flex items-center justify-center text-white font-black text-xl shrink-0 shadow-xs">
-                M
-              </div>
-              <div>
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <h3 className="text-base font-bold text-[#2A5885] group-hover:underline">
-                    Mender — Официальное сообщество
-                  </h3>
-                  <CheckCircle2 className="w-4 h-4 text-[#0077FF] fill-[#0077FF]/20 shrink-0" />
-                  <span className="px-2 py-0.5 rounded bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
-                    Новости и обновления
-                  </span>
+        {hubSection === 'communities' ? (
+          selectedCommunityId ? (
+            <CommunityPage onBack={() => setSelectedCommunityId(null)} />
+          ) : (
+            <CommunitiesCatalog
+              onOpenWizard={() => setShowCreateCommunityWizard(true)}
+              onSelectCommunity={(cid) => setSelectedCommunityId(cid)}
+              onOpenOfficial={() => setViewingOfficialCommunity(true)}
+            />
+          )
+        ) : (
+          <>
+            {/* Header */}
+            <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <h1 className="text-lg font-bold text-[#19191A]">
+                    {listFilter === 'channels'
+                      ? 'Каналы'
+                      : listFilter === 'groups'
+                      ? 'Сообщества и группы'
+                      : 'Группы и каналы'}
+                  </h1>
+                  <p className="text-xs text-[#818C99]">
+                    Официальные новости Mender, открытые группы и публичные каналы
+                  </p>
                 </div>
-                <p className="text-xs text-[#818C99] mt-0.5 flex items-center gap-1.5">
-                  <Users className="w-3.5 h-3.5 text-[#0077FF]" />
-                  <span>
-                    {(18420 + (isOfficialSubscribed ? 1 : 0)).toLocaleString('ru-RU')} подписчиков · Актуальный релиз {APP_VERSION_FULL}
-                  </span>
-                </p>
+              </div>
+
+              {/* Filter Tabs */}
+              <div className="flex items-center gap-1.5 p-1 bg-[#F0F2F5] rounded-xl">
+                <button
+                  type="button"
+                  onClick={() => setListFilter('all')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    listFilter === 'all'
+                      ? 'bg-white text-[#0077FF] shadow-xs'
+                      : 'text-[#5C6470] hover:text-[#19191A]'
+                  }`}
+                >
+                  Все
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListFilter('groups')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    listFilter === 'groups'
+                      ? 'bg-white text-[#0077FF] shadow-xs'
+                      : 'text-[#5C6470] hover:text-[#19191A]'
+                  }`}
+                >
+                  Сообщества и группы
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setListFilter('channels')}
+                  className={`flex-1 py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                    listFilter === 'channels'
+                      ? 'bg-white text-[#0077FF] shadow-xs'
+                      : 'text-[#5C6470] hover:text-[#19191A]'
+                  }`}
+                >
+                  Каналы
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal('channel')}
+                  className="v7-btn"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  <span>Создать канал</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal('group')}
+                  className="v7-btn-secondary"
+                >
+                  <Users className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>Создать группу</span>
+                </button>
               </div>
             </div>
-          </div>
+
+            {/* Pinned Official Mender Community Card */}
+            <div className="bg-white border-2 border-[#0077FF]/30 rounded-xl p-4 flex flex-col gap-3 shadow-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  onClick={() => setViewingOfficialCommunity(true)}
+                  className="flex items-center gap-3.5 cursor-pointer group"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-[#0077FF] flex items-center justify-center text-white font-black text-xl shrink-0 shadow-xs">
+                    M
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <h3 className="text-base font-bold text-[#2A5885] group-hover:underline">
+                        Mender — Официальное сообщество
+                      </h3>
+                      <CheckCircle2 className="w-4 h-4 text-[#0077FF] fill-[#0077FF]/20 shrink-0" />
+                      <span className="px-2 py-0.5 rounded bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
+                        Новости и обновления
+                      </span>
+                    </div>
+                    <p className="text-xs text-[#818C99] mt-0.5 flex items-center gap-1.5">
+                      <Users className="w-3.5 h-3.5 text-[#0077FF]" />
+                      <span>
+                        {officialRealMembersCount > 0 ? `${officialRealMembersCount.toLocaleString('ru-RU')} подписчиков · ` : ''}Актуальный релиз {APP_VERSION_FULL}
+                      </span>
+                    </p>
+                  </div>
+                </div>
+              </div>
 
           <p className="text-xs text-[#19191A] leading-relaxed">
             Главное сообщество Mender: новости платформы, анонсы новых версий ({APP_VERSION_FULL} · Build #{APP_BUILD_NUMBER}), изменения офлайн-режима, плеера и свежие сборки Android APK.
@@ -812,9 +946,21 @@ export const ChannelsView: React.FC = () => {
                 </div>
               );
             })}
-          </div>
+              </div>
+            )}
+          </>
         )}
       </div>
+
+      {showCreateCommunityWizard && (
+        <CreateCommunityWizard
+          onClose={() => setShowCreateCommunityWizard(false)}
+          onCreated={(cid) => {
+            setHubSection('communities');
+            setSelectedCommunityId(cid);
+          }}
+        />
+      )}
 
       {showCreateModal && (
         <CreateGroupModal

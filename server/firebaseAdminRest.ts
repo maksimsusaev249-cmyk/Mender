@@ -17,6 +17,8 @@ export interface ServerEnv {
   TURN_CREDENTIAL?: string;
   TURN_SECRET?: string;
   ALLOWED_ORIGINS?: string;
+  MENDER_ADMIN_SECRET?: string;
+  MENDER_ADMIN_UIDS?: string;
 }
 
 export interface ServiceAccountCredentials {

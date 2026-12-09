@@ -12,7 +12,6 @@ import {
   Loader2,
   X,
   Search,
-  Share2,
   CheckCircle2,
   Pencil,
   ExternalLink,
@@ -22,6 +21,7 @@ import { Post, PostComment } from '../../types';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { WhatsNewComposer } from './WhatsNewComposer';
 import { PostMediaViewer } from './PostMediaViewer';
+import { useCommunities } from '../../context/CommunityContext';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
   APP_VERSION_FULL,
@@ -49,17 +49,19 @@ export const SocialFeed: React.FC = () => {
     usersDirectory,
     setActiveTab,
   } = useChat();
-  const { profile, toggleSubscription, isSubscribed, isUserBlocked } = useAuth();
+  const { profile, toggleSubscription, isSubscribed, isUserBlocked, friendsUids } = useAuth();
+  const { officialCommunity, communities, setSelectedCommunityId } = useCommunities();
 
   const [feedTab, setFeedTab] = useState<'recommended' | 'subscriptions' | 'liked'>('recommended');
   const [searchQuery, setSearchQuery] = useState('');
   const [showSearch, setShowSearch] = useState(false);
-  const [welcomeLiked, setWelcomeLiked] = useState(true);
-  const [welcomeLikesCount, setWelcomeLikesCount] = useState(12500);
 
   const isSubscribedToOfficial = isSubscribed(OFFICIAL_MENDER_COMMUNITY_ID);
 
   const openOfficialMenderCommunity = () => {
+    if (officialCommunity) {
+      setSelectedCommunityId(officialCommunity.communityId);
+    }
     try {
       sessionStorage.setItem('mender_open_official_community', '1');
     } catch {
@@ -98,8 +100,19 @@ export const SocialFeed: React.FC = () => {
 
   const cosmicBanner = MENDER_WALLPAPERS[0]?.svgDataUrl || '';
 
+  const friendsSet = new Set(friendsUids);
+  const userById = new Map(usersDirectory.map(u => [u.uid, u]));
+
   const visiblePosts = posts.filter(p => {
     if (isUserBlocked(p.authorId)) return false;
+    const postAuthor = userById.get(p.authorId);
+    if (
+      postAuthor?.isPrivateAccount &&
+      p.authorId !== profile?.uid &&
+      !friendsSet.has(p.authorId)
+    ) {
+      return false;
+    }
     if (feedTab === 'subscriptions' && !isSubscribed(p.authorId) && p.authorId !== profile?.uid) {
       return false;
     }
@@ -345,39 +358,21 @@ export const SocialFeed: React.FC = () => {
               </div>
 
               <div className="flex items-center justify-between gap-2 pt-1 flex-wrap">
-                <div className="flex items-center gap-2.5 text-xs font-semibold">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setWelcomeLiked(prev => !prev);
-                      setWelcomeLikesCount(prev => (welcomeLiked ? prev - 1 : prev + 1));
-                    }}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full transition-colors cursor-pointer ${
-                      welcomeLiked
-                        ? 'bg-[#FFEAEA] text-[#E64646]'
-                        : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#818C99]'
-                    }`}
-                  >
-                    <Heart className={`w-4 h-4 ${welcomeLiked ? 'fill-current' : ''}`} />
-                    <span>{(welcomeLikesCount / 1000).toFixed(1)}K</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openOfficialMenderCommunity}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#818C99] transition-colors cursor-pointer"
-                    title="Открыть комментарии в официальном сообществе"
-                  >
-                    <MessageSquare className="w-4 h-4" />
-                    <span>742</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={openOfficialMenderCommunity}
-                    className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#818C99] transition-colors cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    <span>1.1K</span>
-                  </button>
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#717B8C] tabular-nums">
+                  {officialCommunity ? (
+                    <>
+                      <span className="px-2.5 py-1 rounded-full bg-[#F3F5F8]">
+                        Участников: {officialCommunity.membersCount}
+                      </span>
+                      <span className="px-2.5 py-1 rounded-full bg-[#F3F5F8]">
+                        Записей: {officialCommunity.postsCount}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="px-2.5 py-1 rounded-full bg-[#F3F5F8]">
+                      Сообществ в каталоге: {communities.length}
+                    </span>
+                  )}
                 </div>
 
                 <button
@@ -452,6 +447,7 @@ export const SocialFeed: React.FC = () => {
                       <img
                         src={post.authorAvatar}
                         alt={post.authorName}
+                        loading="lazy"
                         className="w-10 h-10 rounded-full object-cover shrink-0"
                       />
                       <div className="min-w-0">

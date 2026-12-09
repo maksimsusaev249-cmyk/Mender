@@ -6,6 +6,7 @@ const SNAPSHOT_STORE = 'snapshots';
 
 export interface OfflineOutboxMessage {
   messageId: string;
+  operation?: 'send' | 'edit' | 'forward' | 'deleteForEveryone';
   chatId: string;
   chatVisibility: VisibilityType;
   senderId: string;
@@ -184,3 +185,53 @@ export function sanitizeForSnapshot<T>(val: T): T {
     return val;
   }
 }
+
+const CHAT_DRAFTS_KEY_PREFIX = 'mender_chat_drafts_v1_';
+
+export function listChatDrafts(uid?: string | null): Record<string, string> {
+  if (!uid || typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(`${CHAT_DRAFTS_KEY_PREFIX}${uid}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return {};
+    const out: Record<string, string> = {};
+    for (const [chatId, value] of Object.entries(parsed)) {
+      if (typeof value === 'string' && value.trim().length > 0) {
+        out[chatId] = value.slice(0, 4000);
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+export function getChatDraft(uid: string | undefined | null, chatId: string | undefined | null): string {
+  if (!uid || !chatId) return '';
+  const all = listChatDrafts(uid);
+  return all[chatId] || '';
+}
+
+export function saveChatDraft(uid: string | undefined | null, chatId: string | undefined | null, text: string): void {
+  if (!uid || !chatId || typeof localStorage === 'undefined') return;
+  try {
+    const all = listChatDrafts(uid);
+    const cleaned = text.slice(0, 4000);
+    if (!cleaned.trim()) {
+      if (!(chatId in all)) return;
+      delete all[chatId];
+    } else {
+      all[chatId] = cleaned;
+    }
+    localStorage.setItem(`${CHAT_DRAFTS_KEY_PREFIX}${uid}`, JSON.stringify(all));
+    window.dispatchEvent(new CustomEvent('mender:drafts-updated', { detail: { uid, chatId } }));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function clearChatDraft(uid: string | undefined | null, chatId: string | undefined | null): void {
+  saveChatDraft(uid, chatId, '');
+}
+

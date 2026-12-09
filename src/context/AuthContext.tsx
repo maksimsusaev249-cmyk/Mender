@@ -376,6 +376,7 @@ interface AuthContextType {
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
+    isPrivateAccount?: boolean;
     avatarFile?: File | null;
   }) => Promise<void>;
   updatePrivatePreferences: (updates: {
@@ -384,6 +385,9 @@ interface AuthContextType {
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
     qr6CodeEnabled?: boolean;
+    navOrder?: string[];
+    navButtonShape?: string;
+    navPlusStyle?: string;
   }) => Promise<void>;
   blockUser: (targetUid: string, reason?: string) => Promise<void>;
   unblockUser: (targetUid: string) => Promise<void>;
@@ -392,7 +396,15 @@ interface AuthContextType {
   isSubscribed: (targetId: string) => boolean;
   submitReport: (
     targetId: string,
-    targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment',
+    targetType:
+      | 'user'
+      | 'chat'
+      | 'post'
+      | 'message'
+      | 'video'
+      | 'video_comment'
+      | 'community'
+      | 'community_post',
     reason: string
   ) => Promise<void>;
   userSessions: UserSessionDoc[];
@@ -4233,6 +4245,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
+    isPrivateAccount?: boolean;
     avatarFile?: File | null;
   }) => {
     if (!firebaseUser || !profile) return;
@@ -4262,6 +4275,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyLastSeen: updates.privacyLastSeen ?? profile.privacyLastSeen,
       privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
       privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
+      isPrivateAccount: updates.isPrivateAccount ?? Boolean(profile.isPrivateAccount),
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
 
@@ -4296,6 +4310,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyLastSeen: nextProfile.privacyLastSeen,
         privacyPhoto: nextProfile.privacyPhoto,
         privacyCalls: nextProfile.privacyCalls,
+        isPrivateAccount: Boolean(nextProfile.isPrivateAccount),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -4309,6 +4324,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
     qr6CodeEnabled?: boolean;
+    navOrder?: string[];
+    navButtonShape?: string;
+    navPlusStyle?: string;
   }) => {
     if (!firebaseUser || !privateData) return;
     const uid = firebaseUser.uid;
@@ -4320,6 +4338,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
       soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
       qr6CodeEnabled: updates.qr6CodeEnabled ?? Boolean(privateData.qr6CodeEnabled),
+      navOrder: updates.navOrder ?? privateData.navOrder,
+      navButtonShape: updates.navButtonShape ?? privateData.navButtonShape,
+      navPlusStyle: updates.navPlusStyle ?? privateData.navPlusStyle,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
     setPrivateData(nextPriv);
@@ -4351,14 +4372,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!isCloudAuthUser(uid)) return;
 
     try {
-      await updateDoc(doc(db, 'users_private', uid), {
+      const payload: Record<string, any> = {
         phone: nextPriv.phone,
         darkMode: nextPriv.darkMode,
         notificationsEnabled: nextPriv.notificationsEnabled,
         soundEnabled: nextPriv.soundEnabled,
         qr6CodeEnabled: Boolean(nextPriv.qr6CodeEnabled),
         updatedAt: serverTimestamp(),
-      });
+      };
+      if (Array.isArray(nextPriv.navOrder)) {
+        payload.navOrder = nextPriv.navOrder;
+      }
+      if (typeof nextPriv.navButtonShape === 'string') {
+        payload.navButtonShape = nextPriv.navButtonShape;
+      }
+      if (typeof nextPriv.navPlusStyle === 'string') {
+        payload.navPlusStyle = nextPriv.navPlusStyle;
+      }
+      await updateDoc(doc(db, 'users_private', uid), payload);
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
     }
@@ -4737,7 +4768,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const submitReport = async (
     targetId: string,
-    targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment',
+    targetType:
+      | 'user'
+      | 'chat'
+      | 'post'
+      | 'message'
+      | 'video'
+      | 'video_comment'
+      | 'community'
+      | 'community_post',
     reason: string
   ) => {
     if (!firebaseUser || !isCloudAuthUser(firebaseUser.uid)) return;

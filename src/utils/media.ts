@@ -583,13 +583,14 @@ export function getSyncCachedMediaUrl(rawUrl?: string | null, mediaIdHint?: stri
 export async function uploadMediaFile(
   fileOrBlob: File | Blob,
   uid: string,
-  folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents',
+  folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents' | 'communities',
   filename = 'media',
   maxDataUrlChars = 760000,
   precomputedDataUrl?: string
 ): Promise<string> {
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
-  const storagePath = `mender_${folder}/${uid}/${Date.now()}_${safeName}`;
+  const folderPrefix = folder === 'communities' ? 'mender_community_media' : `mender_${folder}`;
+  const storagePath = `${folderPrefix}/${uid}/${Date.now()}_${safeName}`;
   const isImage =
     fileOrBlob.type.startsWith('image/') ||
     /\.(jpe?g|png|webp|gif|bmp|heic)$/i.test(filename);
@@ -618,9 +619,10 @@ export async function uploadMediaFile(
 
     // Store full video/audio/document Blob in IndexedDB + memory cache so large files work instantaneously
     const mediaId = `media_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const localObjUrl = URL.createObjectURL(fileOrBlob);
+    const normalizedBlob = normalizePlayableBlob(fileOrBlob, fileOrBlob.type || 'video/mp4');
+    const localObjUrl = URL.createObjectURL(normalizedBlob);
     memoryBlobUrlCache.set(mediaId, localObjUrl);
-    await saveBlobToIdb(mediaId, fileOrBlob);
+    await saveBlobToIdb(mediaId, normalizedBlob);
 
     if (fileOrBlob.type.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(filename)) {
       const posterDataUrl = await extractVideoPosterDataUrl(fileOrBlob, 540, 0.62);

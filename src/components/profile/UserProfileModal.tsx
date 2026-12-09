@@ -16,6 +16,7 @@ import {
   Folder,
   Pencil,
   Trash2,
+  Lock,
 } from 'lucide-react';
 import { Post, PostComment } from '../../types';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
@@ -70,8 +71,12 @@ export const UserProfileModal: React.FC = () => {
   const subscribed = isSubscribed(viewedUserProfile.uid);
   const blocked = isUserBlocked(viewedUserProfile.uid);
   const friendStatus = getFriendStatus(viewedUserProfile.uid);
+  const isPrivateRestricted =
+    Boolean(viewedUserProfile.isPrivateAccount) && !isMe && friendStatus !== 'friends';
 
-  const userPosts = posts.filter(p => p.authorId === viewedUserProfile.uid);
+  const userPosts = isPrivateRestricted
+    ? []
+    : posts.filter(p => p.authorId === viewedUserProfile.uid);
   const activeFolder = viewedUserFolders.find(f => f.folderId === selectedFolderId);
   const displayedPosts =
     selectedFolderId === 'all' || !activeFolder
@@ -170,9 +175,17 @@ export const UserProfileModal: React.FC = () => {
             </div>
 
             <div className="flex-1 text-center sm:text-left min-w-0">
-              <h3 className="text-lg font-bold text-[#19191A] truncate">
-                {viewedUserProfile.displayName}
-              </h3>
+              <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
+                <h3 className="text-lg font-bold text-[#19191A] truncate">
+                  {viewedUserProfile.displayName}
+                </h3>
+                {viewedUserProfile.isPrivateAccount && (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
+                    <Lock className="w-3 h-3" />
+                    <span>Личный аккаунт</span>
+                  </span>
+                )}
+              </div>
               <p className="text-xs text-[#818C99]">
                 @{viewedUserProfile.username} ·{' '}
                 {viewedUserProfile.privacyLastSeen === 'nobody'
@@ -187,12 +200,21 @@ export const UserProfileModal: React.FC = () => {
                 </p>
               )}
               <div className="flex items-center justify-center sm:justify-start gap-4 mt-2.5 text-xs text-[#818C99]">
-                <span>
-                  Записей: <strong className="text-[#19191A]">{userPosts.length}</strong>
-                </span>
-                <span>
-                  Папок: <strong className="text-[#19191A]">{viewedUserFolders.length}</strong>
-                </span>
+                {isPrivateRestricted ? (
+                  <span className="inline-flex items-center gap-1 text-[#717B8C]">
+                    <Lock className="w-3.5 h-3.5 text-[#0077FF]" />
+                    Записи и папки доступны только друзьям
+                  </span>
+                ) : (
+                  <>
+                    <span>
+                      Записей: <strong className="text-[#19191A]">{userPosts.length}</strong>
+                    </span>
+                    <span>
+                      Папок: <strong className="text-[#19191A]">{viewedUserFolders.length}</strong>
+                    </span>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -291,6 +313,44 @@ export const UserProfileModal: React.FC = () => {
             </div>
           )}
 
+          {isPrivateRestricted ? (
+            <div className="bg-white border border-[#E1E3E6] rounded-xl p-6 text-center space-y-3 shadow-xs">
+              <div className="w-12 h-12 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                <Lock className="w-6 h-6" />
+              </div>
+              <div className="space-y-1">
+                <h4 className="text-sm font-bold text-[#19191A]">Это личный аккаунт</h4>
+                <p className="text-xs text-[#717B8C] max-w-sm mx-auto leading-relaxed">
+                  Пользователь @{viewedUserProfile.username} скрыл свои публикации и папки от посторонних. Добавьтесь в друзья, чтобы видеть записи на стене.
+                </p>
+              </div>
+              {friendStatus === 'incoming_pending' ? (
+                <button
+                  type="button"
+                  onClick={() => void acceptFriendRequest(viewedUserProfile.uid)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Check className="w-4 h-4" />
+                  <span>Принять заявку в друзья</span>
+                </button>
+              ) : friendStatus === 'outgoing_pending' ? (
+                <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F2F3F5] text-xs font-semibold text-[#717B8C]">
+                  <Clock className="w-4 h-4" />
+                  <span>Заявка в друзья отправлена</span>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void sendFriendRequest(viewedUserProfile)}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
+                >
+                  <UserPlus className="w-4 h-4" />
+                  <span>Добавить в друзья</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
           {/* Папки профиля пользователя */}
           <div className="bg-white border border-[#E1E3E6] rounded-xl p-3.5 space-y-2 shadow-xs">
             <div className="text-xs font-semibold text-[#818C99]">Папки и записи на стене</div>
@@ -532,6 +592,8 @@ export const UserProfileModal: React.FC = () => {
               })
             )}
           </div>
+            </>
+          )}
         </div>
       </div>
     </div>

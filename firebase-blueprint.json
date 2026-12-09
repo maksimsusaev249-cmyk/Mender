@@ -14,6 +14,7 @@
         "privacyLastSeen": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "privacyPhoto": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "privacyCalls": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
+        "isPrivateAccount": { "type": "boolean" },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -174,6 +175,7 @@
         "lastMessageText": { "type": "string", "maxLength": 500 },
         "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "lastMessageSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -291,7 +293,7 @@
         "authorUsername": { "type": "string", "maxLength": 40 },
         "authorAvatar": { "type": "string", "maxLength": 2000 },
         "visibility": { "type": "string", "enum": ["public", "private"] },
-        "content": { "type": "string", "minLength": 1, "maxLength": 3000 },
+        "content": { "type": "string", "maxLength": 3000 },
         "mediaUrl": { "type": "string", "maxLength": 800000 },
         "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
         "likesCount": { "type": "integer" },
@@ -423,7 +425,7 @@
         "reportId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "reporterId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "targetId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "targetType": { "type": "string", "enum": ["user", "chat", "post", "message", "video", "video_comment"] },
+        "targetType": { "type": "string", "enum": ["user", "chat", "post", "message", "video", "video_comment", "community", "community_post"] },
         "reason": { "type": "string", "minLength": 3, "maxLength": 1000 },
         "status": { "type": "string", "enum": ["open", "resolved"] },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -860,6 +862,195 @@
         "expiresAtMs",
         "createdAtMs"
       ]
+    },
+    "LikedPostIndex": {
+      "title": "LikedPostIndex",
+      "description": "User index of liked social feed posts to avoid N+1 per-post reads.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "userId", "createdAt"]
+    },
+    "CommunityCategory": {
+      "title": "CommunityCategory",
+      "description": "Canonical catalog category for Mender Communities.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "maxLength": 64 },
+        "name": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 240 },
+        "icon": { "type": "string", "maxLength": 40 },
+        "order": { "type": "integer" }
+      },
+      "required": ["id", "slug", "name", "description", "icon", "order"]
+    },
+    "CommunityHandle": {
+      "title": "CommunityHandle",
+      "description": "Atomic unique @handle reservation record for Mender Communities.",
+      "type": "object",
+      "properties": {
+        "handle": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["handle", "communityId", "ownerId", "createdAt"]
+    },
+    "Community": {
+      "title": "Community",
+      "description": "Mender 8.0 Community with anti-fake verification and role controls.",
+      "type": "object",
+      "properties": {
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 3, "maxLength": 80 },
+        "handle": { "type": "string", "minLength": 3, "maxLength": 32, "pattern": "^[a-z0-9_]+$" },
+        "description": { "type": "string", "maxLength": 600 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "coverUrl": { "type": "string", "maxLength": 2000 },
+        "categoryId": { "type": "string", "maxLength": 64 },
+        "categoryName": { "type": "string", "maxLength": 80 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "postingPolicy": { "type": "string", "enum": ["owner_admins", "members", "all"] },
+        "invitePolicy": { "type": "string", "enum": ["owner_admins", "members"] },
+        "preModerationEnabled": { "type": "boolean" },
+        "commentsEnabled": { "type": "boolean" },
+        "reactionsEnabled": { "type": "boolean" },
+        "rulesText": { "type": "string", "maxLength": 4000 },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 80 },
+        "ownerUsername": { "type": "string", "maxLength": 40 },
+        "membersCount": { "type": "integer" },
+        "postsCount": { "type": "integer" },
+        "isVerified": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "communityId", "name", "handle", "description", "avatarUrl", "coverUrl",
+        "categoryId", "categoryName", "visibility", "postingPolicy", "invitePolicy",
+        "preModerationEnabled", "commentsEnabled", "reactionsEnabled", "rulesText",
+        "ownerId", "ownerName", "ownerUsername", "membersCount", "postsCount",
+        "isVerified", "status", "createdAt", "updatedAt"
+      ]
+    },
+    "CommunityMember": {
+      "title": "CommunityMember",
+      "description": "Membership and RBAC role inside a Mender Community.",
+      "type": "object",
+      "properties": {
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "username": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member"] },
+        "joinedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["communityId", "userId", "displayName", "username", "avatarUrl", "role", "joinedAt", "updatedAt"]
+    },
+    "CommunityPost": {
+      "title": "CommunityPost",
+      "description": "Publication, announcement, or poll inside a Mender Community.",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorUsername": { "type": "string", "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "maxLength": 4000 },
+        "mediaUrl": { "type": "string", "maxLength": 900000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "video"] },
+        "isPinned": { "type": "boolean" },
+        "isAnnouncement": { "type": "boolean" },
+        "moderationStatus": { "type": "string", "enum": ["approved", "pending", "rejected"] },
+        "reactions": { "type": "object" },
+        "commentsCount": { "type": "integer" },
+        "poll": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "postId", "communityId", "authorId", "authorName", "authorUsername",
+        "authorAvatar", "content", "mediaUrl", "mediaType", "isPinned",
+        "isAnnouncement", "moderationStatus", "reactions", "commentsCount",
+        "createdAt", "updatedAt"
+      ]
+    },
+    "CommunityPostComment": {
+      "title": "CommunityPostComment",
+      "description": "Comment on a community publication.",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "postId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorUsername": { "type": "string", "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "postId", "communityId", "authorId", "authorName", "authorUsername", "authorAvatar", "content", "createdAt"]
+    },
+    "CommunityJoinRequest": {
+      "title": "CommunityJoinRequest",
+      "description": "Membership request for a private Mender Community.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "username": { "type": "string", "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "message": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requestId", "communityId", "userId", "displayName", "username", "avatarUrl", "message", "status", "createdAt", "updatedAt"]
+    },
+    "CommunityAuditLog": {
+      "title": "CommunityAuditLog",
+      "description": "Immutable moderation and governance audit entry for a Community.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorName": { "type": "string", "maxLength": 80 },
+        "action": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 },
+        "details": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "communityId", "actorId", "actorName", "action", "targetId", "details", "createdAt"]
+    },
+    "CommunityFolder": {
+      "title": "CommunityFolder",
+      "description": "Thematic folder inside a Mender Community (e.g. 'Общение с клиентами').",
+      "type": "object",
+      "properties": {
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "description": { "type": "string", "maxLength": 200 },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "order": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["folderId", "communityId", "name", "description", "createdBy", "order", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -986,6 +1177,46 @@
     "/friend_requests/{requestId}": {
       "schema": "FriendRequest",
       "description": "Cross-platform incoming/outgoing friend requests and accepted friends list."
+    },
+    "/users/{userId}/liked_posts/{postId}": {
+      "schema": "LikedPostIndex",
+      "description": "User index of liked social feed posts."
+    },
+    "/community_categories/{categoryId}": {
+      "schema": "CommunityCategory",
+      "description": "Canonical 16 catalog categories for Mender Communities."
+    },
+    "/community_handles/{handle}": {
+      "schema": "CommunityHandle",
+      "description": "Atomic unique @handle reservations for Mender Communities."
+    },
+    "/communities/{communityId}": {
+      "schema": "Community",
+      "description": "Mender Communities directory and community settings."
+    },
+    "/communities/{communityId}/members/{userId}": {
+      "schema": "CommunityMember",
+      "description": "Members and roles within a Mender Community."
+    },
+    "/communities/{communityId}/posts/{postId}": {
+      "schema": "CommunityPost",
+      "description": "Publications, announcements, and polls inside a Mender Community."
+    },
+    "/communities/{communityId}/posts/{postId}/comments/{commentId}": {
+      "schema": "CommunityPostComment",
+      "description": "Comments on a Mender Community post."
+    },
+    "/communities/{communityId}/join_requests/{userId}": {
+      "schema": "CommunityJoinRequest",
+      "description": "Pending and reviewed join requests for private Mender Communities."
+    },
+    "/communities/{communityId}/audit_logs/{logId}": {
+      "schema": "CommunityAuditLog",
+      "description": "Moderation and governance audit trail for a Mender Community."
+    },
+    "/communities/{communityId}/folders/{folderId}": {
+      "schema": "CommunityFolder",
+      "description": "Thematic folders inside a Mender Community for grouping discussions and posts."
     },
     "/qr_link_sessions/{sessionId}": {
       "schema": "QrLinkSession",

@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { handleApiRequest } from '../server/apiRouter.js';
+import { handleApiRequest, buildCorsHeaders, resetRateLimiterForTests } from '../server/apiRouter.js';
 import {
   FirestoreRestClient,
   ServiceAccountCredentials,
   createFirebaseCustomToken,
 } from '../server/firebaseAdminRest.js';
-import { dirtyDozenTestCases } from '../firestore.rules.test';
+import { dirtyDozenTestCases, communitiesDirtyTestCases } from '../firestore.rules.test';
 
 const root = path.resolve(process.cwd());
 
@@ -186,10 +186,17 @@ async function testRulesStaticHardening() {
   assert.match(stRules, /15 \* 1024 \* 1024/);
   assert.equal(stRules.includes("contentType.matches('image/.*')"), false, 'Wildcard image/* allowing SVG must not be used');
 
-  // 5. Ensure Dirty Dozen list has all 12 cases covered
+  // 5. Ensure Dirty Dozen + Communities security cases are covered & community rules hardened
   assert.equal(dirtyDozenTestCases.length, 12, 'All 12 Dirty Dozen cases must exist');
+  assert.ok(communitiesDirtyTestCases.length >= 4, 'All Communities security cases must exist');
+  assert.match(fsRules, /match \/communities\/\{communityId\}/);
+  assert.match(fsRules, /match \/community_handles\/\{handle\}/);
+  assert.match(fsRules, /match \/community_categories\/\{categoryId\}/);
+  assert.match(fsRules, /match \/liked_posts\/\{postId\}/);
+  assert.match(fsRules, /incoming\(\)\.isVerified == false/);
+  assert.match(fsRules, /incoming\(\)\.membersCount == 1/);
 
-  console.log('✅ [1/5] Static security audit on firestore.rules & storage.rules passed (all bypasses removed, Dirty Dozen guards present)');
+  console.log('✅ [1/6] Static security audit on firestore.rules & storage.rules passed (all bypasses removed, Dirty Dozen + Communities guards present)');
 }
 
 function testVersionSynchronization() {
@@ -1644,13 +1651,242 @@ async function testQr6DigitCodeVerification() {
   console.log('✅ [7/7] 6-digit QR confirmation code (/confirm -> awaiting_code -> /verify-code, attempt lockout, anti-leak) passed');
 }
 
+async function testCommunitiesSecurityAndCorsAndRateLimit() {
+  resetRateLimiterForTests();
+  const { sa } = await generateEphemeralServiceAccount();
+  const memDb = new InMemoryFirestoreRest();
+  const env = {
+    FIREBASE_PROJECT_ID: 'optical-quill-dcf5x',
+    MENDER_ADMIN_UIDS: 'uid_platform_admin',
+    MENDER_ADMIN_SECRET: 'super-secret-admin-key-80',
+  };
+  const ownerUid = 'uid_comm_creator_1';
+  await memDb.asClient().setDoc(`users/${ownerUid}`, {
+    uid: ownerUid,
+    displayName: 'Артём Разработчик',
+    username: 'artem_dev',
+    avatarUrl: 'https://example.com/u.png',
+    bio: 'Dev',
+    status: 'online',
+    privacyLastSeen: 'everyone',
+    privacyPhoto: 'everyone',
+    privacyCalls: 'everyone',
+    followersCount: 0,
+    followingCount: 0,
+  });
+
+  const deps = {
+    createFirestore: async () => ({
+      db: memDb.asClient(),
+      sa,
+      projectId: env.FIREBASE_PROJECT_ID,
+    }),
+    verifyIdToken: async (token: string) =>
+      token === 'creator-token'
+        ? { uid: ownerUid }
+        : token === 'admin-token'
+        ? { uid: 'uid_platform_admin' }
+        : null,
+  };
+
+  // 1. Strict CORS allowlist verification
+  const prodCors = buildCorsHeaders(
+    new Request('https://mender-sigma.vercel.app/api/health', {
+      headers: { Origin: 'https://mender-sigma.vercel.app' },
+    }),
+    env
+  );
+  assert.equal(prodCors['Access-Control-Allow-Origin'], 'https://mender-sigma.vercel.app');
+  assert.equal(prodCors.Vary, 'Origin');
+
+  const localCors = buildCorsHeaders(
+    new Request('http://localhost:47831/api/health', {
+      headers: { Origin: 'http://localhost:47831' },
+    }),
+    env
+  );
+  assert.equal(localCors['Access-Control-Allow-Origin'], 'http://localhost:47831');
+
+  const evilCors = buildCorsHeaders(
+    new Request('https://mender-sigma.vercel.app/api/health', {
+      headers: { Origin: 'https://evil-phish.example' },
+    }),
+    env
+  );
+  assert.equal('Access-Control-Allow-Origin' in evilCors, false);
+
+  // 2. Check handle blocks impersonation & accepts clean handle
+  const blockedHandleRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/check-handle?handle=@mender'),
+    env,
+    deps
+  );
+  assert.equal(blockedHandleRes.status, 200);
+  const blockedHandleJson = (await blockedHandleRes.json()) as any;
+  assert.equal(blockedHandleJson.available, false);
+  assert.equal(blockedHandleJson.restricted, true);
+  assert.equal(blockedHandleJson.code, 'HANDLE_RESTRICTED');
+
+  const okHandleRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/check-handle?handle=@Almaty_Tech'),
+    env,
+    deps
+  );
+  assert.equal(okHandleRes.status, 200);
+  const okHandleJson = (await okHandleRes.json()) as any;
+  assert.equal(okHandleJson.available, true);
+  assert.equal(okHandleJson.normalizedHandle, 'almaty_tech');
+
+  // 3. Create community: reject unauthenticated (401) & impersonation (400), accept valid (201) & reject duplicate (409)
+  const unauthCreate = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Almaty Tech', handle: 'almaty_tech', categoryId: 'cat_tech' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(unauthCreate.status, 401);
+
+  const impCreate = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer creator-token' },
+      body: JSON.stringify({ name: 'Fake Admin', handle: 'mender_official', categoryId: 'cat_tech' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(impCreate.status, 400);
+
+  const validCreate = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer creator-token' },
+      body: JSON.stringify({
+        name: 'Almaty Tech',
+        handle: '@Almaty_Tech',
+        categoryId: 'cat_tech',
+        description: 'Сообщество разработчиков',
+        visibility: 'public',
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(validCreate.status, 201);
+  const createdJson = (await validCreate.json()) as any;
+  assert.equal(createdJson.ok, true);
+  assert.equal(createdJson.community.isVerified, false);
+  assert.equal(createdJson.community.handle, 'almaty_tech');
+  assert.equal(createdJson.community.membersCount, 1);
+
+  const dupCreate = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer creator-token' },
+      body: JSON.stringify({ name: 'Duplicate', handle: 'almaty_tech', categoryId: 'cat_tech' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(dupCreate.status, 409);
+
+  // 4. Report endpoint validates payload & creates report
+  const badReport = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer creator-token' },
+      body: JSON.stringify({ targetId: createdJson.community.communityId, targetType: 'community', reason: 'ab' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(badReport.status, 400);
+
+  const okReport = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/report', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer creator-token' },
+      body: JSON.stringify({
+        targetId: createdJson.community.communityId,
+        targetType: 'community',
+        reason: 'Тестовая жалоба на проверку модерации',
+      }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(okReport.status, 201);
+
+  // 5. Verify endpoint fails closed for normal user (403) and succeeds for platform admin (200)
+  const nonAdminVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer creator-token',
+        'x-forwarded-for': '203.0.113.10',
+      },
+      body: JSON.stringify({ communityId: createdJson.community.communityId, isVerified: true }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(nonAdminVerify.status, 403);
+
+  const adminVerify = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/communities/verify', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer admin-token',
+        'x-forwarded-for': '203.0.113.11',
+      },
+      body: JSON.stringify({ communityId: createdJson.community.communityId, isVerified: true }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(adminVerify.status, 200);
+  assert.equal(((await adminVerify.json()) as any).isVerified, true);
+
+  // 6. Sliding-window rate limit check (15/min on /verify from same IP -> 16th returns 429)
+  let hit429 = false;
+  for (let i = 0; i < 16; i++) {
+    const rlRes = await handleApiRequest(
+      new Request('https://mender.pages.dev/api/communities/verify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Mender-Admin-Secret': env.MENDER_ADMIN_SECRET,
+          'x-forwarded-for': '203.0.113.99',
+        },
+        body: JSON.stringify({ communityId: createdJson.community.communityId, isVerified: true }),
+      }),
+      env,
+      deps
+    );
+    if (rlRes.status === 429) {
+      hit429 = true;
+      break;
+    }
+  }
+  assert.equal(hit429, true, 'Sliding-window rate limiter must return 429 after burst threshold');
+  resetRateLimiterForTests();
+
+  console.log('✅ [8/8] Mender Communities API (handle reservation, impersonation block, fail-closed verify, reports), strict CORS & IP rate-limiting passed');
+}
+
 async function main() {
   await testRulesStaticHardening();
   testVersionSynchronization();
   await testCustomAuthAndRecoveryApi();
   await testQrSessionRelayFallback();
   await testQr6DigitCodeVerification();
-  console.log('\n🎉 All Mender v7.6.0 security, version, Custom Auth, QR linking, 6-digit OTP, and TURN verification checks passed.');
+  await testCommunitiesSecurityAndCorsAndRateLimit();
+  console.log('\n🎉 All Mender 8.0 security, version, Custom Auth, QR linking, 6-digit OTP, Communities, CORS, rate-limit, and TURN verification checks passed.');
 }
 
 main().catch(err => {

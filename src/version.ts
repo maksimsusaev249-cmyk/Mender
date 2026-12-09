@@ -135,6 +135,23 @@ export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
 
 export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
   {
+    id: 'mender_news_v780',
+    title: 'Вышло обновление Mender v7.8.0-lite (Build #12) — Сообщества Mender, Telegram-grade безопасность и единый интерфейс!',
+    versionTag: 'v7.8.0-lite · Build #12',
+    date: '02 дек 2026 в 12:00',
+    category: 'release',
+    content:
+      'Встречайте крупное обновление Mender v7.8.0-lite! Мы запустили экосистему «Сообщества Mender» с пошаговым мастером создания, обновили светлую и тёмную тему интерфейса, усилили защиту аккаунтов и обновили клиент для Web, Windows и Android.',
+    bullets: [
+      'Сообщества Mender: 16 тематических категорий, пошаговый мастер создания, предмодерация, опросы, роли и пригласительные ссылки.',
+      'Telegram-подобная безопасность: 2FA PIN (PBKDF2-SHA256), доверенные устройства, одноразовые коды MND-XXXX-XXXX и QR-вход.',
+      'Свежая облегчённая сборка Mender-v7.8.0-lite-Android.apk (3.52 МБ) и синхронизация с Mender Desktop для Windows.',
+    ],
+    likesCount: 0,
+    viewsCount: 0,
+    initialComments: [],
+  },
+  {
     id: 'mender_news_v760',
     title: 'Вышло обновление Mender v7.6.0-lite (Build #11) — Mender Desktop для Windows (.exe), стабильная сеть и улучшенный офлайн!',
     versionTag: 'v7.6.0-lite · Build #11',
@@ -148,8 +165,8 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
       'Надёжная работа онлайн и офлайн: сохранённые чаты, медиа и очередь сообщений синхронизируются автоматически при восстановлении сети.',
       'Устранены дублирующие подписки Firestore (Target ID) и улучшен поиск сети через mender-sigma.vercel.app.',
     ],
-    likesCount: 640,
-    viewsCount: 3890,
+    likesCount: 0,
+    viewsCount: 0,
     initialComments: [],
   },
   {
@@ -167,24 +184,9 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
       'Универсальный видеоплеер для iOS Safari, Android, APK WebView и компьютеров с поддержкой жестов ±10 сек, скорости 0.5x–2x и PiP.',
       'Облегчённая сборка Mender-Lite-Android.apk весит всего 0.49 МБ (лимит до 20 МБ).',
     ],
-    likesCount: 1480,
-    viewsCount: 9420,
-    initialComments: [
-      {
-        id: 'c_740_1',
-        authorName: 'Алексей Громов',
-        authorUsername: 'gromov_dev',
-        date: '13 ноя в 14:12',
-        text: 'Отличное обновление! Офлайн-режим и сохранение видео без интернета работают супер быстро 🔥',
-      },
-      {
-        id: 'c_740_2',
-        authorName: 'Марина Соколова',
-        authorUsername: 'marina_s',
-        date: '13 ноя в 14:25',
-        text: 'Наконец-то можно сразу зайти в официальное сообщество из новостей! Спасибо команде Mender 💙',
-      },
-    ],
+    likesCount: 0,
+    viewsCount: 0,
+    initialComments: [],
   },
   {
     id: 'mender_news_v730',
@@ -199,17 +201,9 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
       'Строгая изоляция микрофона и камеры в звонках: при отключении микрофона или камеры звук полностью глушится (0%).',
       'Готовый APK-файл весом 0.46 МБ (в 40 раз легче порога 20 МБ) доступен в «Настройках».',
     ],
-    likesCount: 985,
-    viewsCount: 6810,
-    initialComments: [
-      {
-        id: 'c_730_1',
-        authorName: 'Дмитрий К.',
-        authorUsername: 'dmitry_k',
-        date: '11 ноя в 19:05',
-        text: 'На телефоне теперь пользоваться видеостудией одно удовольствие, ничего не съезжает!',
-      },
-    ],
+    likesCount: 0,
+    viewsCount: 0,
+    initialComments: [],
   },
   {
     id: 'mender_news_v720',
@@ -224,8 +218,8 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
       'Демонстрация всего экрана, отдельного окна или вкладки браузера в 1 клик.',
       'Режимы «Картинка в картинке» и «Сетка участников» как в Discord и Zoom.',
     ],
-    likesCount: 1120,
-    viewsCount: 7540,
+    likesCount: 0,
+    viewsCount: 0,
     initialComments: [],
   },
   {
@@ -241,8 +235,8 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
       'Персональные страницы авторов с подписками, плейлистами и кнопкой «Написать сообщение».',
       'Древовидные комментарии с ответами, лайками и защитой прав автора.',
     ],
-    likesCount: 1640,
-    viewsCount: 11200,
+    likesCount: 0,
+    viewsCount: 0,
     initialComments: [],
   },
   {
@@ -252,17 +246,9 @@ export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
     category: 'announcement',
     content:
       'Добро пожаловать в Mender! Это официальное сообщество разработчиков платформы. Подпишитесь на сообщество, чтобы первыми узнавать о новых версиях, функциях мессенджера, обновлениях Mender Video и скачивать свежие сборки APK.',
-    likesCount: 12500,
-    viewsCount: 45800,
-    initialComments: [
-      {
-        id: 'c_wel_1',
-        authorName: 'Команда Mender',
-        authorUsername: 'mender_official',
-        date: '01 ноя в 10:05',
-        text: 'Пишите ваши идеи и пожелания в комментариях под новостями — мы читаем каждое сообщение!',
-      },
-    ],
+    likesCount: 0,
+    viewsCount: 0,
+    initialComments: [],
   },
 ];
 

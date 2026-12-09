@@ -1731,8 +1731,16 @@ export const SettingsView: React.FC = () => {
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="text-sm font-bold text-[#19191A] truncate">
-                          {profile?.displayName || 'Пользователь'}
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <div className="text-sm font-bold text-[#19191A] truncate">
+                            {profile?.displayName || 'Пользователь'}
+                          </div>
+                          {profile?.isPrivateAccount && (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
+                              <Lock className="w-3 h-3" />
+                              <span>Личный аккаунт</span>
+                            </span>
+                          )}
                         </div>
                         <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
                         <button
@@ -2794,6 +2802,19 @@ export const SettingsView: React.FC = () => {
                       </div>
 
                       <div className="divide-y divide-[#E1E3E6]">
+                        <ToggleRow
+                          label="Приватный (личный) аккаунт"
+                          description="Ваши записи, папки и личная стена будут видны только вам и подтверждённым друзьям"
+                          icon={<Lock className="w-4 h-4 text-[#0077FF]" />}
+                          checked={Boolean(profile?.isPrivateAccount)}
+                          onChange={enabled =>
+                            updatePublicProfile({
+                              isPrivateAccount: enabled,
+                            })
+                          }
+                          className="py-3"
+                        />
+
                         <ToggleRow
                           label="Уведомления о сообщениях и звонках"
                           description="Всплывающие оповещения о новых сообщениях и входящих звонках"

@@ -46,6 +46,9 @@ export const CallModal: React.FC = () => {
     cameraFacingMode,
     availableCameras,
     selectedCameraId,
+    availableMics,
+    selectedMicId,
+    callConnectionState,
     groupCallParticipants,
     usersDirectory,
     acceptIncomingCall,
@@ -56,6 +59,9 @@ export const CallModal: React.FC = () => {
     stopScreenShare,
     switchCamera,
     refreshAvailableCameras,
+    switchMicrophone,
+    refreshAvailableMics,
+    reconnectCall,
     toggleSpeakerphone,
   } = useChat();
   const { profile } = useAuth();
@@ -66,6 +72,7 @@ export const CallModal: React.FC = () => {
   const [fitContain, setFitContain] = useState(false);
   const [showScreenShareModal, setShowScreenShareModal] = useState(false);
   const [showCameraMenu, setShowCameraMenu] = useState(false);
+  const [showMicMenu, setShowMicMenu] = useState(false);
   const [screenOptions, setScreenOptions] = useState<ScreenShareOptions>({
     surface: 'monitor',
     resolution: '1080p',
@@ -143,6 +150,12 @@ export const CallModal: React.FC = () => {
 
     return () => clearInterval(timer);
   }, [activeCall?.callId, activeCall?.status]);
+
+  useEffect(() => {
+    if (activeCall) {
+      void refreshAvailableMics();
+    }
+  }, [activeCall?.callId, refreshAvailableMics]);
 
   // Automatically switch to fit-contain when anyone shares screen so text/UI is never cropped
   useEffect(() => {
@@ -557,11 +570,34 @@ export const CallModal: React.FC = () => {
                 </span>
               )}
             </div>
-            <p className="text-xs sm:text-sm text-[#D5DAFF] font-mono mt-0.5">
-              {activeCall.status === 'connected'
-                ? formatDuration(durationSeconds)
-                : 'Вызов...'}
-            </p>
+            <div className="flex items-center justify-center gap-2 mt-0.5 flex-wrap">
+              <p className="text-xs sm:text-sm text-[#D5DAFF] font-mono">
+                {activeCall.status === 'connected'
+                  ? formatDuration(durationSeconds)
+                  : 'Вызов...'}
+              </p>
+              {callConnectionState === 'connecting' && (
+                <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-semibold text-indigo-200">
+                  Соединение…
+                </span>
+              )}
+              {callConnectionState === 'reconnecting' && (
+                <span className="px-2 py-0.5 rounded-full bg-amber-500/25 text-[10px] font-semibold text-amber-200">
+                  Переподключение…
+                </span>
+              )}
+              {callConnectionState === 'failed' && (
+                <button
+                  type="button"
+                  onClick={() => void reconnectCall()}
+                  className="px-2.5 py-0.5 rounded-full bg-rose-500/85 hover:bg-rose-500 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer"
+                  title="Повторить подключение WebRTC"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Переподключить</span>
+                </button>
+              )}
+            </div>
           </div>
 
           <button
@@ -697,18 +733,82 @@ export const CallModal: React.FC = () => {
             5. Демонстрация экрана (WebRTC выбор источника)
             6. Завершить вызов */}
         <div className="relative z-20 flex items-center justify-center gap-3 sm:gap-4 px-4 pb-6 sm:pb-8 pt-4 flex-wrap">
-          <button
-            type="button"
-            onClick={toggleMuteAudio}
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-              isAudioMuted
-                ? 'bg-red-500 text-white shadow-lg shadow-red-500/40'
-                : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
-            }`}
-            title={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
-          >
-            {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-          </button>
+          <div className="relative">
+            <button
+              type="button"
+              onClick={toggleMuteAudio}
+              onContextMenu={e => {
+                e.preventDefault();
+                void refreshAvailableMics();
+                setShowMicMenu(prev => !prev);
+              }}
+              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                isAudioMuted
+                  ? 'bg-red-500 text-white shadow-lg shadow-red-500/40'
+                  : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
+              }`}
+              title={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+            >
+              {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+            </button>
+
+            {availableMics.length > 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void refreshAvailableMics();
+                  setShowMicMenu(prev => !prev);
+                }}
+                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#6351FF] text-white text-[10px] font-bold flex items-center justify-center border border-white/30 shadow cursor-pointer"
+                title="Выбрать микрофон"
+              >
+                {availableMics.length}
+              </button>
+            )}
+
+            {showMicMenu && (
+              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 w-64 rounded-2xl bg-[#11142D]/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl text-left z-30">
+                <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
+                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
+                    <Mic className="w-3.5 h-3.5 text-[#A78BFA]" />
+                    <span>Выбор микрофона</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowMicMenu(false)}
+                    className="text-white/60 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                <div className="space-y-1">
+                  {availableMics.map((mic, idx) => (
+                    <button
+                      key={mic.deviceId || idx}
+                      type="button"
+                      onClick={async () => {
+                        await switchMicrophone(mic.deviceId);
+                        setShowMicMenu(false);
+                      }}
+                      className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
+                        selectedMicId === mic.deviceId
+                          ? 'bg-[#6351FF]/30 text-white font-semibold'
+                          : 'hover:bg-white/10 text-white/80'
+                      }`}
+                    >
+                      <span className="truncate pr-2">
+                        {mic.label || `Микрофон #${idx + 1}`}
+                      </span>
+                      {selectedMicId === mic.deviceId && (
+                        <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
 
           <button
             type="button"

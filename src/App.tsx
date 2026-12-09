@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatProvider, useChat } from './context/ChatContext';
 import { VideoProvider } from './context/VideoContext';
 import { MusicProvider, useMusic } from './context/MusicContext';
+import { CommunityProvider } from './context/CommunityContext';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { Sidebar } from './components/navigation/Sidebar';
 import { MobileNav } from './components/navigation/MobileNav';
@@ -168,6 +169,7 @@ const MainMessenger: React.FC = () => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
     const handleOpenSearch = () => setShowSearchModal(true);
+    const handleOpenCommunityTab = () => setActiveTab('channels');
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -177,14 +179,16 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-wallpapers', handleOpenWallpapers);
     window.addEventListener('mender:open-versions', handleOpenVersions);
     window.addEventListener('mender:open-search', handleOpenSearch);
+    window.addEventListener('mender:open-community', handleOpenCommunityTab);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
       window.removeEventListener('mender:open-search', handleOpenSearch);
+      window.removeEventListener('mender:open-community', handleOpenCommunityTab);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, []);
+  }, [setActiveTab]);
 
   // Native Android (Capacitor) lifecycle, status bar, hardware back button & network listener
   useEffect(() => {
@@ -915,11 +919,13 @@ export default function App() {
   return (
     <AuthProvider>
       <ChatProvider>
-        <VideoProvider>
-          <MusicProvider>
-            <MainMessenger />
-          </MusicProvider>
-        </VideoProvider>
+        <CommunityProvider>
+          <VideoProvider>
+            <MusicProvider>
+              <MainMessenger />
+            </MusicProvider>
+          </VideoProvider>
+        </CommunityProvider>
       </ChatProvider>
     </AuthProvider>
   );

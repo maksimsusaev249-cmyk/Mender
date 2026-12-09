@@ -9,6 +9,7 @@ import {
   deleteDoc,
   query,
   where,
+  limit,
   onSnapshot,
   writeBatch,
   serverTimestamp,
@@ -35,6 +36,7 @@ import {
   UserPublic,
   UserMembership,
   CallSession,
+  CallConnectionState,
   ScreenShareOptions,
   IceCandidateDoc,
   VisibilityType,
@@ -217,6 +219,8 @@ interface ChatContextType {
   activeChat: Chat | null;
   activeChatMembers: ChatMember[];
   messages: Message[];
+  hasMoreMessages: boolean;
+  loadMoreMessages: () => void;
   typingUsersByChat: Record<string, TypingStatus[]>;
   messageLikesByMe: Record<string, boolean>;
   messageReactions: Record<string, string>;
@@ -256,6 +260,7 @@ interface ChatContextType {
   activeCall: CallSession | null;
   incomingCall: CallSession | null;
   callHistory: CallSession[];
+  callConnectionState: CallConnectionState;
   localStream: MediaStream | null;
   localCameraStream: MediaStream | null;
   localScreenStream: MediaStream | null;
@@ -267,6 +272,8 @@ interface ChatContextType {
   cameraFacingMode: 'user' | 'environment';
   availableCameras: MediaDeviceInfo[];
   selectedCameraId: string;
+  availableMics: MediaDeviceInfo[];
+  selectedMicId: string;
   groupCallParticipants: GroupCallParticipant[];
   // Offline & Sync state
   isOnline: boolean;
@@ -308,6 +315,7 @@ interface ChatContextType {
   ) => Promise<void>;
   removeMemberFromChat: (chatId: string, memberUid: string) => Promise<void>;
   togglePinChat: (chatId: string) => Promise<void>;
+  pinChatMessage: (chatId: string, messageId: string | null) => Promise<void>;
   toggleMuteChat: (chatId: string) => Promise<void>;
   toggleArchiveChat: (chatId: string) => Promise<void>;
   deleteChatForMe: (chatId: string) => Promise<void>;
@@ -367,6 +375,9 @@ interface ChatContextType {
   stopScreenShare: () => Promise<void>;
   switchCamera: (targetDeviceId?: string) => Promise<void>;
   refreshAvailableCameras: () => Promise<void>;
+  switchMicrophone: (targetDeviceId?: string) => Promise<void>;
+  refreshAvailableMics: () => Promise<void>;
+  reconnectCall: () => Promise<void>;
   toggleSpeakerphone: () => void;
 }
 
@@ -392,6 +403,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
   const [activeChatMembers, setActiveChatMembers] = useState<ChatMember[]>([]);
   const [rawMessages, setRawMessages] = useState<Message[]>([]);
+  const [messagesLimit, setMessagesLimit] = useState<number>(80);
   const [rawTypingMap, setRawTypingMap] = useState<Record<string, TypingStatus[]>>({});
   const [typingNowMs, setTypingNowMs] = useState<number>(() => Date.now());
   const [chatPrefs, setChatPrefs] = useState<
@@ -425,6 +437,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setCommentLikesCount(readUidScopedStorageJson('mender_comment_likes_count', uid, {}));
   }, [firebaseUser?.uid]);
 
+  useEffect(() => {
+    setMessagesLimit(80);
+  }, [activeChatId]);
+
   const [activeTab, setActiveTab] = useState<'chats' | 'feed' | 'people' | 'video' | 'music' | 'calls' | 'channels' | 'settings' | 'menu'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
   const [myProfileFolders, setMyProfileFolders] = useState<ProfileFolder[]>([]);
@@ -435,6 +451,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [activeCall, setActiveCall] = useState<CallSession | null>(null);
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [callHistory, setCallHistory] = useState<CallSession[]>([]);
+  const [callConnectionState, setCallConnectionState] = useState<CallConnectionState>('idle');
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [localCameraStream, setLocalCameraStream] = useState<MediaStream | null>(null);
   const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
@@ -446,6 +463,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+  const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>('');
   const [groupCallParticipants, setGroupCallParticipants] = useState<GroupCallParticipant[]>([]);
 
   // Offline & Automatic Firebase Outbox Sync State
@@ -472,6 +491,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isAudioMutedRef = useRef<boolean>(false);
   const isVideoMutedRef = useRef<boolean>(false);
   const isScreenSharingRef = useRef<boolean>(false);
+  const iceRestartAttemptedRef = useRef<boolean>(false);
   const commentUnsubsRef = useRef<Record<string, () => void>>({});
   const callUnsubRef = useRef<(() => void) | null>(null);
   const candidatesUnsubRef = useRef<(() => void) | null>(null);
@@ -829,7 +849,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Users Directory (deduplicated strictly by uid so distinct users with same name never disappear)
     const usersQuery = query(
       collection(db, 'users'),
-      where('status', 'in', ['online', 'offline', 'busy'])
+      where('status', 'in', ['online', 'offline', 'busy']),
+      limit(250)
     );
     const unsubUsers = subscribeWithRecovery(
       onErr =>
@@ -942,7 +963,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Owned chats
-    const ownedQuery = query(collection(db, 'chats'), where('ownerId', '==', uid));
+    const ownedQuery = query(collection(db, 'chats'), where('ownerId', '==', uid), limit(200));
     const unsubOwned = subscribeWithRecovery(
       onErr =>
         onSnapshot(
@@ -961,7 +982,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Direct peer chats
-    const peerQuery = query(collection(db, 'chats'), where('peerUserId', '==', uid));
+    const peerQuery = query(collection(db, 'chats'), where('peerUserId', '==', uid), limit(200));
     const unsubPeer = subscribeWithRecovery(
       onErr =>
         onSnapshot(
@@ -980,7 +1001,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Public channels & groups
-    const publicQuery = query(collection(db, 'chats'), where('visibility', '==', 'public'));
+    const publicQuery = query(collection(db, 'chats'), where('visibility', '==', 'public'), limit(150));
     const unsubPublic = subscribeWithRecovery(
       onErr =>
         onSnapshot(
@@ -999,12 +1020,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Real-time automatic posts feed (public posts + user's own posts)
-    const publicPostsQuery = query(collection(db, 'posts'), where('visibility', '==', 'public'));
-    const myPostsQuery = query(collection(db, 'posts'), where('authorId', '==', uid));
+    const publicPostsQuery = query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(100));
+    const myPostsQuery = query(collection(db, 'posts'), where('authorId', '==', uid), limit(100));
 
     let pubPostsList: Post[] = [];
     let ownPostsList: Post[] = [];
-    const checkedLikesSet = new Set<string>();
 
     const syncMergedPosts = () => {
       const mergedMap = new Map<string, Post>();
@@ -1017,18 +1037,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return tb - ta;
       });
       setPosts(sorted);
-
-      sorted.forEach(post => {
-        if (!checkedLikesSet.has(post.postId)) {
-          checkedLikesSet.add(post.postId);
-          getDoc(doc(db, 'posts', post.postId, 'likes', uid))
-            .then(likeSnap => {
-              setPostLikesByMe(prev => ({ ...prev, [post.postId]: likeSnap.exists() }));
-            })
-            .catch(() => {});
-        }
-      });
     };
+
+    const likedPostsQuery = query(collection(db, 'users', uid, 'liked_posts'), limit(200));
+    const unsubLikedPosts = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          likedPostsQuery,
+          snap => {
+            const likesMap: Record<string, boolean> = {};
+            snap.docs.forEach(d => {
+              likesMap[d.id] = true;
+            });
+            setPostLikesByMe(likesMap);
+          },
+          onErr
+        ),
+      () => {}
+    );
 
     const unsubPosts = subscribeWithRecovery(
       onErr =>
@@ -1058,8 +1084,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Outgoing & incoming calls
-    const callerCallsQuery = query(collection(db, 'calls'), where('callerId', '==', uid));
-    const calleeCallsQuery = query(collection(db, 'calls'), where('calleeId', '==', uid));
+    const callerCallsQuery = query(collection(db, 'calls'), where('callerId', '==', uid), limit(50));
+    const calleeCallsQuery = query(collection(db, 'calls'), where('calleeId', '==', uid), limit(50));
 
     let callerCalls: CallSession[] = [];
     let calleeCalls: CallSession[] = [];
@@ -1109,7 +1135,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // User's own profile folders
     const foldersQuery = query(
       collection(db, 'users', uid, 'profile_folders'),
-      where('userId', '==', uid)
+      where('userId', '==', uid),
+      limit(100)
     );
     const unsubFolders = subscribeWithRecovery(
       onErr =>
@@ -1136,6 +1163,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubOwned();
       unsubPeer();
       unsubPublic();
+      unsubLikedPosts();
       unsubPosts();
       unsubMyPosts();
       unsubCallerCalls();
@@ -1373,7 +1401,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser?.uid, activeChatId]);
 
-  const messages: Message[] = React.useMemo(() => {
+  const allFilteredMessages: Message[] = React.useMemo(() => {
     if (!activeChatId) return rawMessages;
     const mem = memberships[activeChatId];
     const pref = chatPrefs[activeChatId];
@@ -1419,6 +1447,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!clearedAtMs) return combined;
     return combined.filter(m => extractTimestampMs(m.createdAt, m.messageId) > clearedAtMs);
   }, [rawMessages, pendingOutbox, activeChatId, memberships, chatPrefs]);
+
+  const hasMoreMessages = allFilteredMessages.length > messagesLimit;
+  const messages: Message[] = React.useMemo(() => {
+    if (allFilteredMessages.length <= messagesLimit) return allFilteredMessages;
+    return allFilteredMessages.slice(-messagesLimit);
+  }, [allFilteredMessages, messagesLimit]);
+
+  const loadMoreMessages = useCallback(() => {
+    setMessagesLimit(prev => prev + 60);
+  }, []);
 
   const publicChannelsAndGroups: Chat[] = React.useMemo(() => {
     return Object.values(publicChatsMap).sort((a, b) => (b.membersCount || 0) - (a.membersCount || 0));
@@ -2628,6 +2666,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     await upsertChatPreference(chatId, { isPinned: !currentPinned });
   };
 
+  const pinChatMessage = async (chatId: string, messageId: string | null) => {
+    if (!firebaseUser) return;
+    const cleanMsgId = messageId ? sanitizeId(messageId) : '';
+    try {
+      const storageKey = `mender_pinned_msg_${chatId}`;
+      if (cleanMsgId) localStorage.setItem(storageKey, cleanMsgId);
+      else localStorage.removeItem(storageKey);
+    } catch {
+      // ignore storage errors
+    }
+
+    const patchChatMap = (setter: React.Dispatch<React.SetStateAction<Record<string, Chat>>>) => {
+      setter(prev => {
+        if (!prev[chatId]) return prev;
+        return {
+          ...prev,
+          [chatId]: { ...prev[chatId], pinnedMessageId: cleanMsgId || undefined },
+        };
+      });
+    };
+    patchChatMap(setOwnedChatsMap);
+    patchChatMap(setPeerChatsMap);
+    patchChatMap(setMemberFetchedChatsMap);
+    patchChatMap(setPublicChatsMap);
+
+    if (!hasCloudAuth || chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) {
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, 'chats', chatId), {
+        pinnedMessageId: cleanMsgId,
+        updatedAt: serverTimestamp(),
+      });
+    } catch {
+      // Ignore permission rejection if non-admin in public channel (local pin still saved)
+    }
+  };
+
   const toggleMuteChat = async (chatId: string) => {
     const current = chats.find(c => c.chatId === chatId);
     const currentMuted = Boolean(
@@ -3801,6 +3878,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       uploadedItems[0]?.type || 'none';
     const layout: 'carousel' | 'grid' = params.mediaLayout || 'carousel';
 
+    const cleanContent = params.content.trim().slice(0, 3000);
+    if (!cleanContent && uploadedItems.length === 0) return;
+
     const newPostObj: Post = {
       postId,
       authorId: myUid,
@@ -3808,7 +3888,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authorUsername: profile.username.slice(0, 40),
       authorAvatar: profile.avatarUrl.slice(0, 2000),
       visibility: params.visibility || 'public',
-      content: (params.content.trim() || 'Медиапубликация').slice(0, 3000),
+      content: cleanContent,
       mediaUrl: primaryUrl.slice(0, 800000),
       mediaType: primaryType,
       mediaItems: uploadedItems.length === 1 ? [] : uploadedItems,
@@ -3854,8 +3934,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const post = posts.find(p => p.postId === postId);
     // Редактировать можно только свои посты
     if (!post || post.authorId !== firebaseUser.uid) return;
+    const hasMedia =
+      (post.mediaType !== 'none' && Boolean(post.mediaUrl)) ||
+      (Array.isArray(post.mediaItems) && post.mediaItems.length > 0);
     const cleanContent = newContent.trim().slice(0, 3000);
-    if (!cleanContent) return;
+    if (!cleanContent && !hasMedia) return;
 
     setPosts(prev =>
       prev.map(p => (p.postId === postId ? { ...p, content: cleanContent } : p))
@@ -3891,6 +3974,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser) return;
     const myUid = firebaseUser.uid;
     const likeRef = doc(db, 'posts', post.postId, 'likes', myUid);
+    const userLikeIndexRef = doc(db, 'users', myUid, 'liked_posts', post.postId);
     const postRef = doc(db, 'posts', post.postId);
     const isLiked = Boolean(postLikesByMe[post.postId]);
     const nextLikesCount = isLiked
@@ -3908,12 +3992,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const batch = writeBatch(db);
       if (isLiked) {
         batch.delete(likeRef);
+        batch.delete(userLikeIndexRef);
         batch.update(postRef, {
           likesCount: nextLikesCount,
           updatedAt: serverTimestamp(),
         });
       } else {
         batch.set(likeRef, {
+          postId: post.postId,
+          userId: myUid,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(userLikeIndexRef, {
           postId: post.postId,
           userId: myUid,
           createdAt: serverTimestamp(),
@@ -4109,6 +4199,26 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   }, [selectedCameraId]);
 
+  const refreshAvailableMics = useCallback(async () => {
+    try {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+      const devices = await navigator.mediaDevices.enumerateDevices();
+      const audioInputs = devices.filter(d => d.kind === 'audioinput');
+      setAvailableMics(audioInputs);
+      const currentAudioTrack =
+        cameraStreamRef.current?.getAudioTracks()[0] ||
+        localStreamRef.current?.getAudioTracks()[0];
+      const activeDeviceId = currentAudioTrack?.getSettings?.().deviceId;
+      if (activeDeviceId) {
+        setSelectedMicId(activeDeviceId);
+      } else if (audioInputs[0]?.deviceId && !selectedMicId) {
+        setSelectedMicId(audioInputs[0].deviceId);
+      }
+    } catch {
+      // ignore enumeration errors
+    }
+  }, [selectedMicId]);
+
   const cleanupCallResources = useCallback(() => {
     if (callUnsubRef.current) {
       callUnsubRef.current();
@@ -4123,6 +4233,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       groupCallUnsubsRef.current = [];
     }
     pendingCandidatesRef.current = [];
+    iceRestartAttemptedRef.current = false;
+    setCallConnectionState('idle');
     if (peerConnectionRef.current) {
       try {
         peerConnectionRef.current.close();
@@ -4184,15 +4296,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
           : false;
 
+        const audioConstraints: MediaTrackConstraints = selectedMicId
+          ? {
+              deviceId: { exact: selectedMicId },
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            }
+          : {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            };
+
         const media = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
+          audio: audioConstraints,
           video: videoConstraints,
         });
         await refreshAvailableCameras();
+        await refreshAvailableMics();
         return media;
       }
     } catch {
@@ -4560,6 +4682,35 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       });
     }, () => {});
+
+    const syncConnectionState = () => {
+      const cState = pc.connectionState || pc.iceConnectionState;
+      if (cState === 'connected' || pc.iceConnectionState === 'completed') {
+        iceRestartAttemptedRef.current = false;
+        setCallConnectionState('connected');
+      } else if (cState === 'connecting' || pc.iceConnectionState === 'checking' || cState === 'new') {
+        setCallConnectionState('connecting');
+      } else if (cState === 'disconnected') {
+        setCallConnectionState('reconnecting');
+        if (!iceRestartAttemptedRef.current && activeCallRef.current?.status === 'connected') {
+          iceRestartAttemptedRef.current = true;
+          try {
+            pc.restartIce?.();
+            void updateCallSignalingState(activeCallRef.current, { forceRenegotiate: true });
+          } catch {
+            // ignore
+          }
+        }
+      } else if (cState === 'failed') {
+        setCallConnectionState('failed');
+      } else if (cState === 'closed') {
+        setCallConnectionState('idle');
+      }
+    };
+
+    pc.onconnectionstatechange = syncConnectionState;
+    pc.oniceconnectionstatechange = syncConnectionState;
+    setCallConnectionState('connecting');
   };
 
   const startCall = async (type: 'audio' | 'video', targetChat?: Chat | null) => {
@@ -4912,7 +5063,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const currentCall = activeCallRef.current || activeCall;
     const pc = peerConnectionRef.current;
 
-    // If camera is currently ON -> turn it OFF and also mute microphone so nothing is heard
+    // If camera is currently ON -> turn ONLY the camera OFF (preserve user's microphone state)
     if (!isVideoMutedRef.current) {
       if (cameraStreamRef.current) {
         cameraStreamRef.current.getVideoTracks().forEach(track => {
@@ -4940,14 +5091,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsVideoMuted(true);
       isVideoMutedRef.current = true;
 
-      // Also mute outgoing microphone audio when camera is switched off so peer hears nothing
-      await applyLocalAudioMuteState(true, false);
-
       if (currentCall) {
         await updateCallSignalingState(currentCall, {
           forceRenegotiate: false,
           videoEnabled: false,
-          audioMuted: true,
+          audioMuted: isAudioMutedRef.current,
         });
       }
       return;
@@ -4990,9 +5138,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setIsVideoMuted(false);
       isVideoMutedRef.current = false;
 
-      // Restore microphone audio when turning camera back on
-      await applyLocalAudioMuteState(false, false);
-
       // If not currently sharing screen, send the camera track over WebRTC and display in main localStream
       if (!isScreenSharingRef.current) {
         localStreamRef.current = updatedCameraStream;
@@ -5007,14 +5152,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await updateCallSignalingState(currentCall, {
             forceRenegotiate: needsRenegotiation,
             videoEnabled: true,
-            audioMuted: false,
+            audioMuted: isAudioMutedRef.current,
           });
         }
       } else if (currentCall) {
         await updateCallSignalingState(currentCall, {
           forceRenegotiate: false,
           videoEnabled: true,
-          audioMuted: false,
+          audioMuted: isAudioMutedRef.current,
         });
       }
     } catch {
@@ -5023,24 +5168,39 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const fallbackStream = await acquireMediaStreamSafe(true, cameraFacingMode);
         const newVideoTrack = fallbackStream.getVideoTracks()[0];
         if (!newVideoTrack) return;
-        cameraStreamRef.current = fallbackStream;
-        setLocalCameraStream(fallbackStream);
+        const existingAudioTracks =
+          cameraStreamRef.current?.getAudioTracks() ||
+          localStreamRef.current?.getAudioTracks() ||
+          [];
+        if (existingAudioTracks.length > 0) {
+          fallbackStream.getAudioTracks().forEach(t => t.stop());
+        }
+        const merged = new MediaStream([
+          ...(existingAudioTracks.length > 0
+            ? existingAudioTracks
+            : fallbackStream.getAudioTracks().map(t => {
+                t.enabled = !isAudioMutedRef.current;
+                return t;
+              })),
+          newVideoTrack,
+        ]);
+        cameraStreamRef.current = merged;
+        setLocalCameraStream(merged);
         setIsVideoMuted(false);
         isVideoMutedRef.current = false;
-        await applyLocalAudioMuteState(false, false);
 
         if (!isScreenSharingRef.current) {
-          localStreamRef.current = fallbackStream;
-          setLocalStream(fallbackStream);
+          localStreamRef.current = merged;
+          setLocalStream(merged);
           if (pc) {
-            await setOutgoingVideoTrack(pc, newVideoTrack, fallbackStream);
+            await setOutgoingVideoTrack(pc, newVideoTrack, merged);
           }
         }
         if (currentCall) {
           await updateCallSignalingState(currentCall, {
             forceRenegotiate: true,
             videoEnabled: true,
-            audioMuted: false,
+            audioMuted: isAudioMutedRef.current,
           });
         }
       } catch {
@@ -5156,6 +5316,93 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     } catch {
       // Fallback if camera switch fails on single-camera device
+    }
+  };
+
+  const switchMicrophone = async (targetDeviceId?: string) => {
+    const currentCall = activeCallRef.current || activeCall;
+    if (!currentCall || !navigator.mediaDevices?.getUserMedia) return;
+    try {
+      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
+      const audioInputs = devices.filter(d => d.kind === 'audioinput');
+      setAvailableMics(audioInputs);
+
+      let chosenId = targetDeviceId || '';
+      if (!chosenId && audioInputs.length > 1) {
+        const currentAudioTrack =
+          cameraStreamRef.current?.getAudioTracks()[0] ||
+          localStreamRef.current?.getAudioTracks()[0];
+        const currentId = currentAudioTrack?.getSettings?.().deviceId || selectedMicId;
+        const idx = audioInputs.findIndex(d => d.deviceId === currentId);
+        chosenId = audioInputs[(idx + 1) % audioInputs.length]?.deviceId || '';
+      }
+
+      const audioStream = await navigator.mediaDevices.getUserMedia({
+        audio: chosenId
+          ? {
+              deviceId: { exact: chosenId },
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            }
+          : {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+        video: false,
+      });
+
+      const newAudioTrack = audioStream.getAudioTracks()[0];
+      if (!newAudioTrack) return;
+      newAudioTrack.enabled = !isAudioMutedRef.current;
+
+      const resolvedId = newAudioTrack.getSettings?.().deviceId || chosenId;
+      if (resolvedId) setSelectedMicId(resolvedId);
+
+      // Replace audio tracks on local streams cleanly
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getAudioTracks().forEach(t => {
+          t.stop();
+          cameraStreamRef.current?.removeTrack(t);
+        });
+        cameraStreamRef.current.addTrack(newAudioTrack);
+        setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach(t => {
+          if (t.id !== newAudioTrack.id) {
+            t.stop();
+            localStreamRef.current?.removeTrack(t);
+          }
+        });
+        if (!localStreamRef.current.getAudioTracks().some(t => t.id === newAudioTrack.id)) {
+          localStreamRef.current.addTrack(newAudioTrack);
+        }
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      }
+
+      const pc = peerConnectionRef.current;
+      if (pc) {
+        await setOutgoingAudioTrack(pc, isAudioMutedRef.current ? null : newAudioTrack);
+      }
+      await refreshAvailableMics();
+    } catch {
+      // ignore unavailable microphone switch
+    }
+  };
+
+  const reconnectCall = async () => {
+    const pc = peerConnectionRef.current;
+    const currentCall = activeCallRef.current || activeCall;
+    if (!pc || !currentCall) return;
+    setCallConnectionState('reconnecting');
+    iceRestartAttemptedRef.current = true;
+    try {
+      pc.restartIce?.();
+      await updateCallSignalingState(currentCall, { forceRenegotiate: true });
+    } catch {
+      // ignore transient ICE restart race
     }
   };
 
@@ -5314,6 +5561,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeChat,
         activeChatMembers,
         messages,
+        hasMoreMessages,
+        loadMoreMessages,
         typingUsersByChat,
         messageLikesByMe,
         messageReactions,
@@ -5338,6 +5587,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         activeCall,
         incomingCall,
         callHistory,
+        callConnectionState,
         localStream,
         localCameraStream,
         localScreenStream,
@@ -5349,6 +5599,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         cameraFacingMode,
         availableCameras,
         selectedCameraId,
+        availableMics,
+        selectedMicId,
         groupCallParticipants,
         isOnline,
         isCheckingNetwork,
@@ -5373,6 +5625,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateMemberRole,
         removeMemberFromChat,
         togglePinChat,
+        pinChatMessage,
         toggleMuteChat,
         toggleArchiveChat,
         deleteChatForMe,
@@ -5413,6 +5666,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         stopScreenShare,
         switchCamera,
         refreshAvailableCameras,
+        switchMicrophone,
+        refreshAvailableMics,
+        reconnectCall,
         toggleSpeakerphone,
       }}
     >

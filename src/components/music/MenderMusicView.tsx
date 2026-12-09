@@ -732,6 +732,7 @@ export const MenderMusicView: React.FC = () => {
                             <img
                               src={alb.coverUrl}
                               alt={alb.title}
+                              loading="lazy"
                               className="w-full aspect-square rounded-xl object-cover mb-2.5"
                             />
                             <div className="text-xs font-bold text-white truncate">{alb.title}</div>
@@ -857,6 +858,7 @@ export const MenderMusicView: React.FC = () => {
                               <img
                                 src={trk.coverUrl || BUILTIN_MUSIC_COVERS.aurora}
                                 alt={trk.title}
+                                loading="lazy"
                                 referrerPolicy="no-referrer"
                                 className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                               />
@@ -939,6 +941,7 @@ export const MenderMusicView: React.FC = () => {
                           <img
                             src={alb.coverUrl}
                             alt={alb.title}
+                            loading="lazy"
                             referrerPolicy="no-referrer"
                             className="w-full aspect-square rounded-xl object-cover mb-2.5"
                           />

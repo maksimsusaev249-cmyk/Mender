@@ -31,6 +31,7 @@ import { SearchModal } from '../search/SearchModal';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { Avatar } from '../common/Avatar';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
+import { listChatDrafts } from '../../utils/offlineSync';
 import { Chat } from '../../types';
 
 interface ChatMenuState {
@@ -92,6 +93,16 @@ export const ChatList: React.FC = () => {
   );
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const [chatDrafts, setChatDrafts] = useState<Record<string, string>>(() =>
+    listChatDrafts(profile?.uid)
+  );
+
+  useEffect(() => {
+    const syncDrafts = () => setChatDrafts(listChatDrafts(profile?.uid));
+    syncDrafts();
+    window.addEventListener('mender:drafts-updated', syncDrafts);
+    return () => window.removeEventListener('mender:drafts-updated', syncDrafts);
+  }, [profile?.uid]);
 
   const normalizedQuery = localQuery.trim().toLowerCase();
 
@@ -217,6 +228,7 @@ export const ChatList: React.FC = () => {
     const isOnline = Boolean(peerProfile?.status === 'online' && !isSystemSecurityChat);
     const isSentByMe = Boolean(profile?.uid && chat.lastMessageSenderId === profile.uid);
     const chatTypingUsers = typingUsersByChat[chat.chatId] || [];
+    const chatDraftText = chatDrafts[chat.chatId] || '';
 
     const mediaPreviewIcon =
       chat.lastMessageType === 'image' ? (
@@ -327,6 +339,11 @@ export const ChatList: React.FC = () => {
                 showPrefix={chat.type !== 'direct'}
                 className="text-[#0077FF] font-medium min-w-0"
               />
+            ) : chatDraftText ? (
+              <>
+                <span className="text-[#E64646] font-semibold shrink-0">Черновик:</span>
+                <p className="truncate text-[#18191C]">{chatDraftText}</p>
+              </>
             ) : (
               <>
                 {isSentByMe && (

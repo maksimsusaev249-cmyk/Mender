@@ -1239,7 +1239,9 @@ export const MenuHubView: React.FC = () => {
                           <div className="text-xs font-bold text-[#2A5885] mb-1">
                             {post.authorName}
                           </div>
-                          <div className="text-xs text-[#19191A] line-clamp-2">{post.content}</div>
+                          <div className="text-xs text-[#19191A] line-clamp-2">
+                            {post.content || (post.mediaType === 'video' ? 'Видеозапись' : 'Фотопубликация')}
+                          </div>
                         </div>
                       ))}
                     </div>

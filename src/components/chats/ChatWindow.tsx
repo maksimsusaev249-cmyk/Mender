@@ -60,6 +60,7 @@ import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { resolvePlayableMediaUrl } from '../../utils/media';
+import { getChatDraft, saveChatDraft, clearChatDraft } from '../../utils/offlineSync';
 import { isElectronApp, saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import {
   ensureSecurityWelcomeMessage,
@@ -122,6 +123,8 @@ export const ChatWindow: React.FC = () => {
     activeChat,
     setActiveChatId,
     messages,
+    hasMoreMessages,
+    loadMoreMessages,
     typingUsersByChat,
     messageLikesByMe,
     messageReactions,
@@ -138,6 +141,7 @@ export const ChatWindow: React.FC = () => {
     startDirectChatWithUser,
     startCall,
     togglePinChat,
+    pinChatMessage,
     toggleMuteChat,
     toggleArchiveChat,
     deleteChatForMe,
@@ -148,6 +152,10 @@ export const ChatWindow: React.FC = () => {
     openUserProfile,
     joinPublicChat,
     getEffectiveWallpaper,
+    isOnline,
+    pendingOutboxCount,
+    isSyncingOutbox,
+    syncOfflineOutboxNow,
     retryOutboxMessage,
     discardOutboxMessage,
     customStickers,
@@ -340,7 +348,6 @@ export const ChatWindow: React.FC = () => {
     setIsSearchingChat(false);
     setChatSearchQuery('');
     setChatSearchIndex(0);
-    setInputText('');
     setShowScrollBottom(false);
 
     if (typingStopTimerRef.current) {
@@ -355,15 +362,27 @@ export const ChatWindow: React.FC = () => {
     }
 
     if (activeChat?.chatId) {
-      try {
-        setPinnedMessageId(localStorage.getItem(`mender_pinned_msg_${activeChat.chatId}`));
-      } catch {
-        setPinnedMessageId(null);
+      setInputText(getChatDraft(profile?.uid, activeChat.chatId));
+      if (activeChat.pinnedMessageId !== undefined) {
+        setPinnedMessageId(activeChat.pinnedMessageId || null);
+      } else {
+        try {
+          setPinnedMessageId(localStorage.getItem(`mender_pinned_msg_${activeChat.chatId}`));
+        } catch {
+          setPinnedMessageId(null);
+        }
       }
     } else {
+      setInputText('');
       setPinnedMessageId(null);
     }
-  }, [activeChat?.chatId, setChatTyping]);
+  }, [activeChat?.chatId, profile?.uid, setChatTyping]);
+
+  useEffect(() => {
+    if (activeChat?.pinnedMessageId !== undefined) {
+      setPinnedMessageId(activeChat.pinnedMessageId || null);
+    }
+  }, [activeChat?.chatId, activeChat?.pinnedMessageId]);
 
   useEffect(() => {
     if (!showHeaderMenu) {
@@ -665,6 +684,7 @@ export const ChatWindow: React.FC = () => {
     } catch {
       // ignore storage failure
     }
+    void pinChatMessage(activeChat.chatId, nextId);
   };
 
   const stopTypingNow = () => {
@@ -720,6 +740,7 @@ export const ChatWindow: React.FC = () => {
       return;
     }
 
+    clearChatDraft(profile?.uid, activeChat.chatId);
     const replyTarget = replyingToMessage;
     setReplyingToMessage(null);
 
@@ -1557,6 +1578,17 @@ export const ChatWindow: React.FC = () => {
         onScroll={handleMessagesScroll}
         className="flex-1 min-h-0 overflow-y-auto px-3 py-4 md:px-5 space-y-1 z-10 relative"
       >
+        {hasMoreMessages && visibleMessages.length > 0 && (
+          <div className="flex justify-center pt-1 pb-2">
+            <button
+              type="button"
+              onClick={() => loadMoreMessages()}
+              className="px-3.5 py-1.5 rounded-full bg-white/90 hover:bg-white border border-[#ECEFF4] text-xs font-semibold text-[#0077FF] shadow-2xs cursor-pointer transition-colors"
+            >
+              Загрузить ранние сообщения
+            </button>
+          </div>
+        )}
         {visibleMessages.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center py-12">
             <div className="bg-white/95 backdrop-blur-md border border-[#ECEFF4] rounded-3xl px-6 py-5 max-w-sm shadow-sm">
@@ -2248,6 +2280,29 @@ export const ChatWindow: React.FC = () => {
 
       {/* Input Bottom Bar */}
       <div className="w-full min-w-0 shrink-0 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:px-4 md:pt-2.5 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/90 backdrop-blur-md border-t border-[#ECEFF4] relative z-20">
+        {pendingOutboxCount > 0 && (
+          <div className="mb-2 px-3 py-1.5 rounded-2xl bg-amber-50/95 border border-amber-200/80 flex items-center justify-between gap-2 text-xs text-amber-900">
+            <div className="flex items-center gap-2 min-w-0">
+              <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+              <span className="truncate font-medium">
+                {!isOnline
+                  ? `Нет сети · в очереди ${pendingOutboxCount} сообщ.`
+                  : `В очереди отправки: ${pendingOutboxCount}`}
+              </span>
+            </div>
+            {isOnline && (
+              <button
+                type="button"
+                disabled={isSyncingOutbox}
+                onClick={() => void syncOfflineOutboxNow()}
+                className="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100/70 border border-amber-300/70 text-[11px] font-semibold text-[#0077FF] cursor-pointer disabled:opacity-50 shrink-0 flex items-center gap-1"
+              >
+                <RotateCcw className={`w-3 h-3 ${isSyncingOutbox ? 'animate-spin' : ''}`} />
+                <span>{isSyncingOutbox ? 'Отправка…' : 'Отправить сейчас'}</span>
+              </button>
+            )}
+          </div>
+        )}
         {replyingToMessage && (
           <div className="mb-2 px-3 py-2 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4] flex items-center justify-between gap-2 text-xs text-[#18191C]">
             <div className="flex items-center gap-2 min-w-0">
@@ -2502,7 +2557,13 @@ export const ChatWindow: React.FC = () => {
               <div className="absolute bottom-full mb-2 right-2.5 sm:right-14 z-30 max-w-[calc(100vw-20px)]">
                 <ChatEmojiPicker
                   onSelect={emoji => {
-                    setInputText(prev => `${prev}${emoji}`);
+                    setInputText(prev => {
+                      const nextVal = `${prev}${emoji}`;
+                      if (!editingMessage && activeChat?.chatId) {
+                        saveChatDraft(profile?.uid, activeChat.chatId, nextVal);
+                      }
+                      return nextVal;
+                    });
                     textInputRef.current?.focus();
                   }}
                   onClose={() => setShowEmojiPicker(false)}
@@ -2559,6 +2620,9 @@ export const ChatWindow: React.FC = () => {
                   onChange={e => {
                     const nextVal = e.target.value;
                     setInputText(nextVal);
+                    if (!editingMessage && activeChat?.chatId) {
+                      saveChatDraft(profile?.uid, activeChat.chatId, nextVal);
+                    }
                     notifyTypingActivity(nextVal.trim().length > 0);
                   }}
                   onBlur={() => stopTypingNow()}

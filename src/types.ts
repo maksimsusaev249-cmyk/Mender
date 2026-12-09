@@ -73,6 +73,7 @@ export interface UserPublic {
   privacyLastSeen: PrivacyLevel;
   privacyPhoto: PrivacyLevel;
   privacyCalls: PrivacyLevel;
+  isPrivateAccount?: boolean;
   followersCount: number;
   followingCount: number;
   createdAt?: any;
@@ -128,6 +129,9 @@ export interface UserPrivate {
   soundEnabled: boolean;
   twoFactorEnabled: boolean;
   qr6CodeEnabled?: boolean;
+  navOrder?: string[];
+  navButtonShape?: string;
+  navPlusStyle?: string;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -198,6 +202,7 @@ export interface Chat {
   lastMessageText: string;
   lastMessageType: MessageType;
   lastMessageSenderId: string;
+  pinnedMessageId?: string;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;
@@ -275,6 +280,8 @@ export interface PostComment {
   createdAt?: any;
 }
 
+export type CallConnectionState = 'idle' | 'connecting' | 'connected' | 'reconnecting' | 'failed';
+
 export interface ScreenShareOptions {
   surface: 'monitor' | 'window' | 'browser';
   resolution: '1080p' | '720p';
@@ -323,7 +330,7 @@ export interface ReportDoc {
   reportId: string;
   reporterId: string;
   targetId: string;
-  targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment';
+  targetType: 'user' | 'chat' | 'post' | 'message' | 'video' | 'video_comment' | 'community' | 'community_post';
   reason: string;
   status: 'open' | 'resolved';
   createdAt?: any;
@@ -526,6 +533,149 @@ export interface MenderMusicArtist {
   bio: string;
   monthlyListeners: number;
   verified: boolean;
+}
+
+export type CommunityVisibility = 'public' | 'private';
+export type CommunityPostingPolicy = 'owner_admins' | 'members' | 'all';
+export type CommunityInvitePolicy = 'owner_admins' | 'members';
+export type CommunityRole = 'owner' | 'admin' | 'moderator' | 'member';
+export type CommunityStatus = 'active' | 'suspended';
+
+export interface CommunityCategory {
+  id: string;
+  slug: string;
+  name: string;
+  description: string;
+  icon: string;
+  order: number;
+}
+
+export interface Community {
+  communityId: string;
+  name: string;
+  handle: string;
+  description: string;
+  avatarUrl: string;
+  coverUrl: string;
+  categoryId: string;
+  categoryName: string;
+  visibility: CommunityVisibility;
+  postingPolicy: CommunityPostingPolicy;
+  invitePolicy: CommunityInvitePolicy;
+  preModerationEnabled: boolean;
+  commentsEnabled: boolean;
+  reactionsEnabled: boolean;
+  rulesText: string;
+  ownerId: string;
+  ownerName: string;
+  ownerUsername: string;
+  membersCount: number;
+  postsCount: number;
+  linkedChatId?: string;
+  linkedChatType?: 'group' | 'channel';
+  linkedChatTitle?: string;
+  isVerified: boolean;
+  status: CommunityStatus;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityHandleRecord {
+  handle: string;
+  communityId: string;
+  ownerId: string;
+  createdAt?: any;
+}
+
+export interface CommunityMember {
+  communityId: string;
+  userId: string;
+  displayName: string;
+  username: string;
+  avatarUrl: string;
+  role: CommunityRole;
+  joinedAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityPollOption {
+  id: string;
+  text: string;
+  voterIds: string[];
+}
+
+export interface CommunityPoll {
+  question: string;
+  allowsMultiple: boolean;
+  options: CommunityPollOption[];
+}
+
+export interface CommunityFolder {
+  folderId: string;
+  communityId: string;
+  name: string;
+  description?: string;
+  createdBy: string;
+  order: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityPost {
+  postId: string;
+  communityId: string;
+  folderId?: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar: string;
+  content: string;
+  mediaUrl: string;
+  mediaType: 'none' | 'image' | 'video';
+  isPinned: boolean;
+  isAnnouncement: boolean;
+  moderationStatus: 'approved' | 'pending' | 'rejected';
+  reactions: Record<string, string[]>;
+  commentsCount: number;
+  poll?: CommunityPoll;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityPostComment {
+  commentId: string;
+  postId: string;
+  communityId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar: string;
+  content: string;
+  createdAt?: any;
+}
+
+export interface CommunityJoinRequest {
+  requestId: string;
+  communityId: string;
+  userId: string;
+  displayName: string;
+  username: string;
+  avatarUrl: string;
+  message: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityAuditLog {
+  logId: string;
+  communityId: string;
+  actorId: string;
+  actorName: string;
+  action: string;
+  targetId: string;
+  details: string;
+  createdAt?: any;
 }
 
 

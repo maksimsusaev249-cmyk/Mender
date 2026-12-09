@@ -72,18 +72,30 @@ interface OfflineMediaVideoProps
 export const OfflineMediaVideo: React.FC<OfflineMediaVideoProps> = ({
   src,
   mediaId,
+  poster: customPoster,
+  className = '',
   ...rest
 }) => {
-  const [resolvedSrc, setResolvedSrc] = useState<string>(() =>
-    getSyncCachedMediaUrl(src, mediaId)
-  );
+  const extractedPoster =
+    src && src.startsWith('idb://') && src.includes('|')
+      ? src.slice(src.indexOf('|') + 1)
+      : undefined;
+  const effectivePoster = customPoster || extractedPoster || undefined;
+
+  const [resolvedSrc, setResolvedSrc] = useState<string>(() => {
+    const initial = getSyncCachedMediaUrl(src, mediaId);
+    return initial && !initial.startsWith('data:image/') ? initial : '';
+  });
 
   useEffect(() => {
     let active = true;
-    setResolvedSrc(getSyncCachedMediaUrl(src, mediaId));
+    const sync = getSyncCachedMediaUrl(src, mediaId);
+    if (sync && !sync.startsWith('data:image/')) {
+      setResolvedSrc(sync);
+    }
 
     resolvePlayableMediaUrl(src, mediaId).then(url => {
-      if (active && url) {
+      if (active && url && !url.startsWith('data:image/')) {
         setResolvedSrc(url);
       }
     });
@@ -101,5 +113,18 @@ export const OfflineMediaVideo: React.FC<OfflineMediaVideoProps> = ({
     };
   }, [src, mediaId]);
 
-  return <video src={resolvedSrc || undefined} {...rest} />;
+  return (
+    <video
+      src={resolvedSrc || undefined}
+      poster={effectivePoster}
+      controls
+      playsInline
+      preload="metadata"
+      className={className}
+      {...rest}
+    >
+      {resolvedSrc ? <source src={resolvedSrc} type="video/mp4" /> : null}
+      Ваш браузер не поддерживает воспроизведение видео.
+    </video>
+  );
 };

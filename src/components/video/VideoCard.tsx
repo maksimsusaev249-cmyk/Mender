@@ -134,6 +134,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <img
             src={resolvedThumb}
             alt={video.title}
+            loading="lazy"
             referrerPolicy="no-referrer"
             className={`w-full h-full object-cover transition-transform duration-300 ${
               isHovering && !isPlayingPreview ? 'scale-[1.03]' : 'scale-100'
@@ -207,6 +208,7 @@ export const VideoCard: React.FC<VideoCardProps> = ({
             <img
               src={video.authorAvatar}
               alt={video.authorName}
+              loading="lazy"
               referrerPolicy="no-referrer"
               className="w-9 h-9 rounded-full object-cover border border-[#E1E3E6] hover:ring-2 hover:ring-[#0077FF] transition-all"
             />

@@ -195,7 +195,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
         <textarea
           value={content}
           onChange={e => setContent(e.target.value)}
-          placeholder="Что у вас нового?..."
+          placeholder="Что у вас нового? (текст необязателен, если прикрепили фото или видео)"
           rows={3}
           className="v7-input resize-none"
           autoFocus

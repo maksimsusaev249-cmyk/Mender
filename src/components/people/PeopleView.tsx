@@ -12,6 +12,7 @@ import {
   Check,
   Users,
   X,
+  Lock,
 } from 'lucide-react';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { Avatar } from '../common/Avatar';
@@ -452,6 +453,12 @@ export const PeopleView: React.FC = () => {
                         <span className="text-[14px] font-semibold text-[#18191C] group-hover:text-[#0077FF] truncate transition-colors">
                           {person.displayName}
                         </span>
+                        {person.isPrivateAccount && (
+                          <Lock
+                            className="w-3.5 h-3.5 text-[#717B8C] shrink-0"
+                            aria-label="Личный аккаунт"
+                          />
+                        )}
                         {friendStatus === 'friends' && (
                           <span className="text-[11px] font-medium text-emerald-600 shrink-0">
                             · Друг
