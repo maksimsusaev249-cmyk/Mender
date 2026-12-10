@@ -4,6 +4,14 @@ const OFFLINE_SYNC_DB = 'mender_offline_sync_db';
 const OUTBOX_STORE = 'outbox';
 const SNAPSHOT_STORE = 'snapshots';
 
+export interface OfflineOutboxMediaItem {
+  blob?: Blob | null;
+  type: 'image' | 'video';
+  name?: string;
+  size?: number;
+  localPreviewUrl?: string;
+}
+
 export interface OfflineOutboxMessage {
   messageId: string;
   operation?: 'send' | 'edit' | 'forward' | 'deleteForEveryone';
@@ -16,6 +24,7 @@ export interface OfflineOutboxMessage {
   type: MessageType;
   content: string;
   mediaBlob?: Blob | null;
+  mediaItems?: OfflineOutboxMediaItem[];
   mediaFilename?: string;
   mediaMimeType?: string;
   mediaSize?: number;
@@ -63,7 +72,11 @@ export async function enqueueOutboxMessage(item: OfflineOutboxMessage): Promise<
     try {
       const raw = localStorage.getItem('mender_offline_outbox_fallback') || '[]';
       const arr = JSON.parse(raw) as OfflineOutboxMessage[];
-      const serializable: OfflineOutboxMessage = { ...item, mediaBlob: null };
+      const serializable: OfflineOutboxMessage = {
+        ...item,
+        mediaBlob: null,
+        mediaItems: item.mediaItems?.map(m => ({ ...m, blob: null })),
+      };
       const next = [...arr.filter(x => x.messageId !== item.messageId), serializable];
       localStorage.setItem('mender_offline_outbox_fallback', JSON.stringify(next));
     } catch {

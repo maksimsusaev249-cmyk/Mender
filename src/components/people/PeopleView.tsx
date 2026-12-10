@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useState, useEffect } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -16,6 +16,8 @@ import {
 } from 'lucide-react';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { Avatar } from '../common/Avatar';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { FriendRequest, UserPublic } from '../../types';
 
 type PeopleFilter = 'all' | 'friends' | 'incoming' | 'outgoing' | 'online' | 'subscriptions';
@@ -27,7 +29,18 @@ export const PeopleView: React.FC = () => {
     openUserProfile,
     startDirectChatWithUser,
     startCall,
+    refreshPageDataNow,
   } = useChat();
+  const {
+    pullDistance,
+    isPullRefreshing,
+    pullJustUpdated,
+    bindPullToRefresh,
+  } = usePullToRefresh(refreshPageDataNow);
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
   const {
     profile,
     isUserBlocked,
@@ -237,8 +250,17 @@ export const PeopleView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 bg-[#F7F9FC] overflow-y-auto px-3 py-3 sm:p-5 select-none text-[#18191C] transition-colors duration-200">
+    <div
+      {...bindPullToRefresh}
+      className="flex-1 bg-[#F7F9FC] overflow-y-auto px-3 py-3 sm:p-5 select-none text-[#18191C] transition-colors duration-200"
+    >
       <div className="max-w-4xl mx-auto space-y-3 pb-4">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+          label="Обновляем список…"
+        />
         {/* Header & Search Card */}
         <div className="bg-white border border-[#ECEFF4] rounded-2xl p-3.5 sm:p-4 shadow-[0_1px_6px_rgba(15,23,42,0.03)] space-y-3">
           <div className="flex items-center justify-between gap-2">

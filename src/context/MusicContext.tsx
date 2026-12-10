@@ -11,6 +11,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -456,8 +457,51 @@ export const MusicProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     );
 
+    const handleAppRefreshed = () => {
+      if (!active || !hasCloudAuth) return;
+      void Promise.all([
+        getDocs(query(collection(db, 'mender_music_tracks'), where('visibility', '==', 'public'))).catch(() => null),
+        getDocs(query(collection(db, 'mender_music_tracks'), where('uploaderId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'mender_music_playlists'), where('visibility', '==', 'public'))).catch(() => null),
+        getDocs(query(collection(db, 'mender_music_playlists'), where('ownerId', '==', uid))).catch(() => null),
+      ]).then(([pubTSnap, myTSnap, pubPSnap, myPSnap]) => {
+        if (!active) return;
+        if (pubTSnap) {
+          setPublicUploadedTracks(
+            pubTSnap.docs
+              .map(d => d.data() as MenderMusicTrack)
+              .sort((a, b) => extractTsMs(b.createdAt, b.trackId) - extractTsMs(a.createdAt, a.trackId))
+          );
+        }
+        if (myTSnap) {
+          setMyUploadedTracks(
+            myTSnap.docs
+              .map(d => d.data() as MenderMusicTrack)
+              .sort((a, b) => extractTsMs(b.createdAt, b.trackId) - extractTsMs(a.createdAt, a.trackId))
+          );
+        }
+        if (pubPSnap) {
+          setPublicPlaylists(
+            pubPSnap.docs
+              .map(d => d.data() as MenderMusicPlaylist)
+              .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId))
+          );
+        }
+        if (myPSnap) {
+          setMyPlaylists(
+            myPSnap.docs
+              .map(d => d.data() as MenderMusicPlaylist)
+              .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId))
+          );
+        }
+      });
+    };
+
+    window.addEventListener('mender:app-refreshed', handleAppRefreshed);
+
     return () => {
       active = false;
+      window.removeEventListener('mender:app-refreshed', handleAppRefreshed);
       unsubPubTracks();
       unsubMyTracks();
       unsubPubPlaylists();

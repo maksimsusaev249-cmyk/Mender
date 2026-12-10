@@ -1,12 +1,29 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { Phone, Video, PhoneIncoming, PhoneOutgoing, Users } from 'lucide-react';
 import { UserPublic } from '../../types';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 
 export const CallsView: React.FC = () => {
-  const { callHistory, usersDirectory, chats, startCall, startDirectChatWithUser } = useChat();
+  const {
+    callHistory,
+    usersDirectory,
+    chats,
+    startCall,
+    startDirectChatWithUser,
+    refreshPageDataNow,
+  } = useChat();
   const { profile, isUserBlocked } = useAuth();
+
+  const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
+    refreshPageDataNow({ force: true })
+  );
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const availableContacts = usersDirectory.filter(
     u => u.uid !== profile?.uid && !isUserBlocked(u.uid)
@@ -47,8 +64,16 @@ export const CallsView: React.FC = () => {
   };
 
   return (
-    <div className="flex-1 bg-[#EDEEF0] p-4 md:p-6 overflow-y-auto select-none text-[#19191A] transition-colors duration-300">
+    <div
+      {...pullHandlers}
+      className="flex-1 bg-[#EDEEF0] p-4 md:p-6 overflow-y-auto select-none text-[#19191A] transition-colors duration-300"
+    >
       <div className="max-w-[620px] mx-auto space-y-4">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+        />
         {/* Header */}
         <div>
           <h1 className="text-lg font-bold text-[#19191A] mb-1">Звонки</h1>

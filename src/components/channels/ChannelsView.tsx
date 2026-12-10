@@ -26,6 +26,8 @@ import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { CommunitiesCatalog } from '../communities/CommunitiesCatalog';
 import { CommunityPage } from '../communities/CommunityPage';
 import { CreateCommunityWizard } from '../communities/CreateCommunityWizard';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { Chat } from '../../types';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
@@ -55,13 +57,24 @@ const getNotifyStorageKey = (uid?: string) =>
   `mender_official_notify_v1_${uid || 'guest'}`;
 
 export const ChannelsView: React.FC = () => {
-  const { publicChannelsAndGroups, chats, setActiveChatId, setActiveTab, joinPublicChat, leaveChat } = useChat();
+  const { publicChannelsAndGroups, chats, setActiveChatId, setActiveTab, joinPublicChat, leaveChat, refreshPageDataNow } = useChat();
   const { profile, toggleSubscription, isSubscribed } = useAuth();
   const {
     officialCommunity,
     selectedCommunityId,
     setSelectedCommunityId,
   } = useCommunities();
+
+  const {
+    pullDistance,
+    isPullRefreshing,
+    pullJustUpdated,
+    bindPullToRefresh,
+  } = usePullToRefresh(refreshPageDataNow);
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const currentUid = profile?.uid || 'guest';
 
@@ -297,8 +310,17 @@ export const ChannelsView: React.FC = () => {
 
   if (viewingOfficialCommunity) {
     return (
-      <div className="flex-1 bg-[#EDEEF0] p-3 pb-24 sm:p-6 sm:pb-8 overflow-y-auto select-none text-[#19191A] transition-colors duration-300">
+      <div
+        {...bindPullToRefresh}
+        className="flex-1 bg-[#EDEEF0] p-3 pb-24 sm:p-6 sm:pb-8 overflow-y-auto select-none text-[#19191A] transition-colors duration-300"
+      >
         <div className="max-w-[640px] mx-auto space-y-4">
+          <PullToRefreshBanner
+            pullDistance={pullDistance}
+            isPullRefreshing={isPullRefreshing}
+            pullJustUpdated={pullJustUpdated}
+            label="Обновляем сообщество…"
+          />
           {/* Top navigation bar */}
           <div className="flex items-center justify-between bg-white border border-[#E1E3E6] rounded-xl px-4 py-3 shadow-xs">
             <button
@@ -688,8 +710,17 @@ export const ChannelsView: React.FC = () => {
   });
 
   return (
-    <div className="flex-1 min-w-0 min-h-0 h-full bg-[#F7F9FC] p-3 pb-24 sm:p-5 sm:pb-8 overflow-y-auto overflow-x-hidden select-none text-[#18191C] transition-colors duration-200">
+    <div
+      {...bindPullToRefresh}
+      className="flex-1 min-w-0 min-h-0 h-full bg-[#F7F9FC] p-3 pb-24 sm:p-5 sm:pb-8 overflow-y-auto overflow-x-hidden select-none text-[#18191C] transition-colors duration-200"
+    >
       <div className="max-w-[740px] w-full min-w-0 mx-auto space-y-3.5">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+          label="Обновляем сообщества…"
+        />
         {actionError && (
           <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs font-medium text-red-700">
             {actionError}

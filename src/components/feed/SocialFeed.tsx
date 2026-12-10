@@ -21,9 +21,12 @@ import { Post, PostComment } from '../../types';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { WhatsNewComposer } from './WhatsNewComposer';
 import { PostMediaViewer } from './PostMediaViewer';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { useCommunities } from '../../context/CommunityContext';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
+  OFFICIAL_MENDER_NEWS_POSTS,
   APP_VERSION_FULL,
   APP_BUILD_NUMBER,
 } from '../../version';
@@ -48,6 +51,7 @@ export const SocialFeed: React.FC = () => {
     startDirectChatWithUser,
     usersDirectory,
     setActiveTab,
+    refreshPageDataNow,
   } = useChat();
   const { profile, toggleSubscription, isSubscribed, isUserBlocked, friendsUids } = useAuth();
   const { officialCommunity, communities, setSelectedCommunityId } = useCommunities();
@@ -97,8 +101,15 @@ export const SocialFeed: React.FC = () => {
   };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const {
+    pullDistance,
+    isPullRefreshing,
+    pullJustUpdated,
+    bindPullToRefresh,
+  } = usePullToRefresh(refreshPageDataNow);
 
   const cosmicBanner = MENDER_WALLPAPERS[0]?.svgDataUrl || '';
+  const latestReleasePost = OFFICIAL_MENDER_NEWS_POSTS[0];
 
   const friendsSet = new Set(friendsUids);
   const userById = new Map(usersDirectory.map(u => [u.uid, u]));
@@ -200,8 +211,23 @@ export const SocialFeed: React.FC = () => {
     }
   };
 
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
+
   return (
-    <div className="flex-1 bg-[#F7F9FC] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#18191C] transition-colors duration-300">
+    <div
+      {...bindPullToRefresh}
+      className="flex-1 bg-[#F7F9FC] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#18191C] transition-colors duration-300"
+    >
+      <div className="max-w-[620px] mx-auto">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+          label="Обновляем ленту…"
+        />
+      </div>
       <div className="max-w-[620px] mx-auto">
         {/* Top Header */}
         <div className="flex items-center justify-between mb-3">
@@ -331,12 +357,24 @@ export const SocialFeed: React.FC = () => {
 
               <div
                 onClick={openOfficialMenderCommunity}
-                className="space-y-2 cursor-pointer"
+                className="space-y-2.5 cursor-pointer"
               >
                 <p className="text-sm text-[#19191A] leading-relaxed">
-                  Добро пожаловать в <b>Официальное сообщество Mender</b>! ✨{'\n'}
-                  Вышло обновление <b>{APP_VERSION_FULL} (Build #{APP_BUILD_NUMBER})</b>: работа без интернета, офлайн-сохранение видео, универсальный плеер для всех устройств и сборка APK до 20 МБ.
+                  <b>Обновление Mender {APP_VERSION_FULL} (Build #{APP_BUILD_NUMBER})</b> ✨{' '}
+                  {latestReleasePost?.content ||
+                    'Вышло свежее обновление платформы Mender с новыми возможностями оформления, безопасности и быстрой синхронизации.'}
                 </p>
+
+                {latestReleasePost?.bullets && latestReleasePost.bullets.length > 0 && (
+                  <ul className="space-y-1.5 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4] p-3 text-xs text-[#2C3138]">
+                    {latestReleasePost.bullets.map((bullet, idx) => (
+                      <li key={idx} className="flex items-start gap-2 leading-relaxed">
+                        <span className="mt-1.5 w-1.5 h-1.5 rounded-full bg-[#0077FF] shrink-0" />
+                        <span>{bullet}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
 
                 <div className="relative w-full h-44 rounded-xl overflow-hidden border border-[#E1E3E6] group">
                   {cosmicBanner && (

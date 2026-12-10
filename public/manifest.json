@@ -1,9 +1,9 @@
 {
   "id": "/",
-  "name": "Mender v7.8.0 — Защищённый мессенджер и платформа",
+  "name": "Mender v8.0.0 — Защищённый мессенджер и платформа",
   "short_name": "Mender",
-  "version": "7.8.0-lite",
-  "description": "Защищённый мессенджер Mender v7.8.0 (Build #12): Telegram-grade безопасность, 5-шаговое восстановление пароля, звонки WebRTC и офлайн-режим.",
+  "version": "8.0.0-lite",
+  "description": "Защищённый мессенджер Mender v8.0.0 (Build #13): Liquid Glass, настройка нижней панели, автообновление, усиленная 2FA-защита и сообщества.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

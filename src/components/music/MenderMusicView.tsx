@@ -1,8 +1,10 @@
-import React, { useState, useRef, useMemo } from 'react';
+import React, { useState, useRef, useMemo, useEffect } from 'react';
 import { useMusic } from '../../context/MusicContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { Toggle } from '../common/Toggle';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import {
   MenderMusicTrack,
   MenderMusicAlbum,
@@ -95,7 +97,17 @@ export const MenderMusicView: React.FC = () => {
   } = useMusic();
 
   const { profile } = useAuth();
-  const { chats, setActiveChatId, setActiveTab, sendMessage } = useChat();
+  const { chats, setActiveChatId, setActiveTab, sendMessage, refreshPageDataNow } = useChat();
+  const {
+    pullDistance,
+    isPullRefreshing,
+    pullJustUpdated,
+    bindPullToRefresh,
+  } = usePullToRefresh(refreshPageDataNow);
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [libraryTab, setLibraryTab] = useState<LibraryTab>('favorites');
@@ -689,8 +701,18 @@ export const MenderMusicView: React.FC = () => {
       </header>
 
       {/* ПРОКРУЧИВАЕМОЕ СОДЕРЖИМОЕ РАЗДЕЛА */}
-      <div className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y p-3 sm:p-6">
+      <div
+        {...bindPullToRefresh}
+        className="flex-1 min-h-0 overflow-y-auto overscroll-y-contain touch-pan-y p-3 sm:p-6"
+      >
         <div className="max-w-5xl mx-auto space-y-6 pb-8">
+          <PullToRefreshBanner
+            pullDistance={pullDistance}
+            isPullRefreshing={isPullRefreshing}
+            pullJustUpdated={pullJustUpdated}
+            label="Обновляем музыку…"
+            dark
+          />
           {/* РЕЗУЛЬТАТЫ ПОИСКА */}
           {q !== '' ? (
             <div className="space-y-5">

@@ -591,13 +591,43 @@ export async function uploadMediaFile(
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
   const folderPrefix = folder === 'communities' ? 'mender_community_media' : `mender_${folder}`;
   const storagePath = `${folderPrefix}/${uid}/${Date.now()}_${safeName}`;
+  const isGif =
+    fileOrBlob.type === 'image/gif' || /\.gif$/i.test(filename);
   const isImage =
-    fileOrBlob.type.startsWith('image/') ||
-    /\.(jpe?g|png|webp|gif|bmp|heic)$/i.test(filename);
+    !isGif &&
+    (fileOrBlob.type.startsWith('image/') ||
+      /\.(jpe?g|png|webp|bmp|heic)$/i.test(filename));
 
   try {
     return await uploadToStorageFast(storagePath, fileOrBlob, fileOrBlob.type || undefined);
   } catch {
+    if (isGif) {
+      if (precomputedDataUrl && precomputedDataUrl.length <= maxDataUrlChars) {
+        return precomputedDataUrl;
+      }
+      if (fileOrBlob.size > 0 && fileOrBlob.size * 1.38 <= maxDataUrlChars) {
+        try {
+          const directGif = await blobToDataUrl(fileOrBlob);
+          if (directGif.length <= maxDataUrlChars) {
+            return directGif;
+          }
+        } catch {
+          // continue to IndexedDB GIF + preview fallback
+        }
+      }
+      const gifMediaId = `gif_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const normalizedGif = normalizePlayableBlob(fileOrBlob, 'image/gif');
+      memoryBlobUrlCache.set(gifMediaId, URL.createObjectURL(normalizedGif));
+      await saveBlobToIdb(gifMediaId, normalizedGif);
+      const staticFallback = await compressImageToDataUrl(
+        fileOrBlob,
+        480,
+        0.72,
+        Math.max(40000, maxDataUrlChars - 64)
+      );
+      return `idb://${gifMediaId}|${staticFallback}`;
+    }
+
     if (isImage) {
       if (precomputedDataUrl && precomputedDataUrl.length <= maxDataUrlChars) {
         return precomputedDataUrl;

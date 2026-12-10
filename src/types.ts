@@ -4,6 +4,7 @@ export type MemberRole = 'owner' | 'admin' | 'moderator' | 'member';
 export type ChatType = 'direct' | 'group' | 'channel';
 export type VisibilityType = 'public' | 'private';
 export type MessageType = 'text' | 'image' | 'video' | 'voice' | 'video_circle' | 'file' | 'sticker';
+export type CommentMediaType = 'none' | 'image' | 'gif' | 'sticker';
 
 export interface CustomSticker {
   stickerId: string;
@@ -129,6 +130,8 @@ export interface UserPrivate {
   soundEnabled: boolean;
   twoFactorEnabled: boolean;
   qr6CodeEnabled?: boolean;
+  pinFailedAttempts?: number;
+  pinLockoutUntilMs?: number;
   navOrder?: string[];
   navButtonShape?: string;
   navPlusStyle?: string;
@@ -211,6 +214,13 @@ export interface Chat {
   isArchived?: boolean;
 }
 
+export interface MessageMediaItem {
+  url: string;
+  type: 'image' | 'video';
+  name?: string;
+  size?: number;
+}
+
 export interface Message {
   messageId: string;
   chatId: string;
@@ -222,6 +232,7 @@ export interface Message {
   type: MessageType;
   content: string;
   mediaUrl: string;
+  mediaItems?: MessageMediaItem[];
   mediaName?: string;
   mediaSize?: number;
   duration: number;
@@ -277,6 +288,8 @@ export interface PostComment {
   authorAvatar: string;
   postVisibility: VisibilityType;
   content: string;
+  mediaUrl?: string;
+  mediaType?: CommentMediaType;
   createdAt?: any;
 }
 
@@ -412,6 +425,8 @@ export interface MenderVideoComment {
   authorUsername: string;
   authorAvatar: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: CommentMediaType;
   parentCommentId: string; // '' if top-level comment, otherwise parent commentId
   replyToAuthorName: string;
   likesCount: number;
@@ -651,6 +666,8 @@ export interface CommunityPostComment {
   authorUsername: string;
   authorAvatar: string;
   content: string;
+  mediaUrl?: string;
+  mediaType?: CommentMediaType;
   createdAt?: any;
 }
 

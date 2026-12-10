@@ -362,6 +362,56 @@ body.theme-custom.custom-cards-dark .bg-white {
 }
 
 /* ============================================================================
+   ЭФФЕКТ LIQUID GLASS (body.theme-liquid-glass)
+   ============================================================================ */
+body.theme-liquid-glass.theme-light:not(.theme-custom) {
+  background: linear-gradient(135deg, #E8F1FF 0%, #F4F7FC 45%, #EAF0FF 100%) !important;
+  background-attachment: fixed !important;
+}
+
+body.theme-liquid-glass.theme-dark:not(.theme-custom) {
+  background: radial-gradient(circle at 15% 15%, #17233B 0%, #0E1015 55%, #191829 100%) !important;
+  background-attachment: fixed !important;
+}
+
+body.theme-liquid-glass .bg-\[\#F7F9FC\],
+body.theme-liquid-glass .bg-\[\#F4F6FA\],
+body.theme-liquid-glass .bg-\[\#EDEEF0\],
+body.theme-liquid-glass .bg-\[\#EBEDF0\] {
+  background-color: transparent !important;
+}
+
+body.theme-liquid-glass.theme-light .bg-white,
+body.theme-liquid-glass.theme-light .v7-panel {
+  background-color: rgba(255, 255, 255, 0.68) !important;
+  backdrop-filter: blur(22px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
+  border-color: rgba(255, 255, 255, 0.78) !important;
+  box-shadow: 0 8px 28px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92) !important;
+}
+
+body.theme-liquid-glass.theme-dark .bg-white,
+body.theme-liquid-glass.theme-dark .v7-panel {
+  background-color: rgba(24, 27, 36, 0.66) !important;
+  backdrop-filter: blur(22px) saturate(165%) !important;
+  -webkit-backdrop-filter: blur(22px) saturate(165%) !important;
+  border-color: rgba(255, 255, 255, 0.14) !important;
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.12) !important;
+}
+
+body.theme-liquid-glass.theme-light .v7-input {
+  background-color: rgba(255, 255, 255, 0.62) !important;
+  border-color: rgba(255, 255, 255, 0.85) !important;
+  backdrop-filter: blur(12px);
+}
+
+body.theme-liquid-glass.theme-dark .v7-input {
+  background-color: rgba(255, 255, 255, 0.06) !important;
+  border-color: rgba(255, 255, 255, 0.12) !important;
+  backdrop-filter: blur(12px);
+}
+
+/* ============================================================================
    MENDER DESKTOP (ELECTRON) — НАТИВНАЯ ПАНЕЛЬ ОКНА WINDOWS 10/11
    ============================================================================ */
 .desktop-drag-region {

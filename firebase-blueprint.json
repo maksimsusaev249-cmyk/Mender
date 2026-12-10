@@ -57,6 +57,11 @@
         "soundEnabled": { "type": "boolean" },
         "twoFactorEnabled": { "type": "boolean" },
         "qr6CodeEnabled": { "type": "boolean" },
+        "pinFailedAttempts": { "type": "integer" },
+        "pinLockoutUntilMs": { "type": "integer" },
+        "navOrder": { "type": "array" },
+        "navButtonShape": { "type": "string", "maxLength": 32 },
+        "navPlusStyle": { "type": "string", "maxLength": 32 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -243,6 +248,7 @@
         "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
         "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaItems": { "type": "array" },
         "mediaName": { "type": "string", "maxLength": 255 },
         "mediaSize": { "type": "integer" },
         "duration": { "type": "integer" },
@@ -339,7 +345,9 @@
         "authorName": { "type": "string", "maxLength": 80 },
         "authorAvatar": { "type": "string", "maxLength": 2000 },
         "postVisibility": { "type": "string", "enum": ["public", "private"] },
-        "content": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "content": { "type": "string", "minLength": 0, "maxLength": 1000 },
+        "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "gif", "sticker"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -554,7 +562,9 @@
         "authorName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "authorUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
         "authorAvatar": { "type": "string", "maxLength": 2000 },
-        "content": { "type": "string", "minLength": 1, "maxLength": 1500 },
+        "content": { "type": "string", "minLength": 0, "maxLength": 1500 },
+        "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "gif", "sticker"] },
         "parentCommentId": { "type": "string", "maxLength": 128 },
         "replyToAuthorName": { "type": "string", "maxLength": 80 },
         "likesCount": { "type": "integer" },
@@ -997,7 +1007,9 @@
         "authorName": { "type": "string", "maxLength": 80 },
         "authorUsername": { "type": "string", "maxLength": 40 },
         "authorAvatar": { "type": "string", "maxLength": 2000 },
-        "content": { "type": "string", "minLength": 1, "maxLength": 1200 },
+        "content": { "type": "string", "minLength": 0, "maxLength": 1200 },
+        "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaType": { "type": "string", "enum": ["none", "image", "gif", "sticker"] },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["commentId", "postId", "communityId", "authorId", "authorName", "authorUsername", "authorAvatar", "content", "createdAt"]

@@ -3,6 +3,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   setDoc,
   updateDoc,
   deleteDoc,
@@ -346,8 +347,52 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     );
 
+    const handleAppRefreshed = () => {
+      if (!active || !hasCloudAuth) return;
+      void Promise.all([
+        getDocs(query(collection(db, 'mender_videos'), where('visibility', '==', 'public'))).catch(() => null),
+        getDocs(query(collection(db, 'mender_videos'), where('authorId', '==', uid))).catch(() => null),
+        getDocs(query(collection(db, 'video_playlists'), where('visibility', '==', 'public'))).catch(() => null),
+        getDocs(query(collection(db, 'video_playlists'), where('ownerId', '==', uid))).catch(() => null),
+      ]).then(([pubVSnap, myVSnap, pubPSnap, myPSnap]) => {
+        if (!active) return;
+        if (pubVSnap) {
+          setPublicVideos(
+            pubVSnap.docs
+              .map(d => d.data() as MenderVideo)
+              .filter(v => v.status === 'published')
+              .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId))
+          );
+        }
+        if (myVSnap) {
+          setMyVideos(
+            myVSnap.docs
+              .map(d => d.data() as MenderVideo)
+              .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId))
+          );
+        }
+        if (pubPSnap) {
+          setPublicPlaylists(
+            pubPSnap.docs
+              .map(d => d.data() as VideoPlaylist)
+              .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId))
+          );
+        }
+        if (myPSnap) {
+          setMyPlaylists(
+            myPSnap.docs
+              .map(d => d.data() as VideoPlaylist)
+              .sort((a, b) => extractTsMs(b.updatedAt, b.playlistId) - extractTsMs(a.updatedAt, a.playlistId))
+          );
+        }
+      });
+    };
+
+    window.addEventListener('mender:app-refreshed', handleAppRefreshed);
+
     return () => {
       active = false;
+      window.removeEventListener('mender:app-refreshed', handleAppRefreshed);
       unsubPubVideos();
       unsubMyVideos();
       unsubPubPlaylists();

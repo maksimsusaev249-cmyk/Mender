@@ -8,10 +8,10 @@ export interface VersionReleaseNote {
   highlights: string[];
 }
 
-export const APP_VERSION = '7.8.0';
-export const APP_VERSION_FULL = 'v7.8.0-lite';
-export const APP_BUILD_NUMBER = 12;
-export const APP_RELEASE_DATE = '02 дек 2026';
+export const APP_VERSION = '8.0.0';
+export const APP_VERSION_FULL = 'v8.0.0-lite';
+export const APP_BUILD_NUMBER = 13;
+export const APP_RELEASE_DATE = '10 дек 2026';
 export const APK_FILE_NAME = 'Mender-Lite-Android.apk';
 export const APK_VERSIONED_NAME = `Mender-${APP_VERSION_FULL}-Android.apk`;
 export const APK_SIZE_LABEL = '3.52 МБ (≤ 20 МБ)';
@@ -39,11 +39,25 @@ export const OFFICIAL_MENDER_COMMUNITY_ID = 'mender_official';
 
 export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
   {
+    version: 'v8.0.0-lite',
+    buildNumber: 13,
+    date: '10 дек 2026',
+    title: 'Mender v8.0.0 — Liquid Glass, меню нижней панели под себя, автообновление и защита 2FA',
+    badge: 'Актуальная версия',
+    apkSize: '3.52 МБ (3600 КБ)',
+    highlights: [
+      'Эффект Liquid Glass в настройках оформления (полупрозрачное жидкое стекло для карточек и нижней панели) и кнопка-меню «Кнопки нижней панели» с живым предпросмотром, порядком кнопок (3–6) и выбором других разделов (Звонки, Сообщества, Видео, Музыка, Поиск, Профиль).',
+      'Автоматическое обновление ленты и приложения при входе и возврате на вкладку, а также ручное обновление по жесту «потянуть экран у верхнего края» без лишних кнопок.',
+      'Обновлённый экран блокировки 2FA: первое меню с 3 способами сброса забытого 6-кода (Пароль, Одноразовый код MND, Доверенное устройство) и усиленная защита сессий.',
+      'Привязка каналов и групп к сообществам + улучшенное воспроизведение видео на всех устройствах.',
+    ],
+  },
+  {
     version: 'v7.8.0-lite',
     buildNumber: 12,
     date: '02 дек 2026',
     title: 'Mender v7.8.0 — Обновленная система безопасности Telegram-grade, 5-шаговый мастер сброса пароля и Windows/Android релиз',
-    badge: 'Актуальная версия',
+    badge: 'Предыдущий релиз',
     apkSize: '3.52 МБ (3600 КБ)',
     highlights: [
       'Полноценная Telegram-подобная система безопасности и авторизации: безопасная регистрация, 2FA PIN (PBKDF2-SHA256), привязка нескольких устройств и вход по QR-коду с подтверждением 6-значным кодом.',
@@ -134,6 +148,24 @@ export const APP_VERSION_HISTORY: VersionReleaseNote[] = [
 ];
 
 export const OFFICIAL_MENDER_NEWS_POSTS: OfficialNewsPost[] = [
+  {
+    id: 'mender_news_v800',
+    title: 'Вышло обновление Mender v8.0.0-lite (Build #13) — Liquid Glass, меню нижней панели под себя и автообновление!',
+    versionTag: 'v8.0.0-lite · Build #13',
+    date: '10 дек 2026 в 12:00',
+    category: 'release',
+    content:
+      'Встречайте большое обновление Mender v8.0.0-lite! Мы добавили оформление Liquid Glass, сделали удобное меню настройки нижней панели телефона, усилили 2FA-защиту и настроили автоматическое обновление страницы при входе и потягивании экрана.',
+    bullets: [
+      'Liquid Glass в настройках оформления и стиль жидкого стекла для нижней панели на телефоне.',
+      'Кнопка-меню «Кнопки нижней панели»: живой предпросмотр, порядок кнопок (от 3 до 6), выбор любых разделов (Звонки, Сообщества, Видео, Музыка, Поиск, Профиль) и быстрые шаблоны.',
+      'Автообновление данных и ленты при открытии приложения, а также обновление свайпом (потянуть экран у верхнего края) без лишних кнопок.',
+      '3-кнопочное меню сброса забытого 6-кода 2FA (Пароль, Одноразовый код MND, Доверенное устройство) и привязка каналов/групп к сообществам.',
+    ],
+    likesCount: 0,
+    viewsCount: 0,
+    initialComments: [],
+  },
   {
     id: 'mender_news_v780',
     title: 'Вышло обновление Mender v7.8.0-lite (Build #12) — Сообщества Mender, Telegram-grade безопасность и единый интерфейс!',

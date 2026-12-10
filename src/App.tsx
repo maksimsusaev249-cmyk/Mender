@@ -96,6 +96,7 @@ const MainMessenger: React.FC = () => {
     isSyncingOutbox,
     checkNetworkNow,
     syncOfflineOutboxNow,
+    refreshPageDataNow,
   } = useChat();
 
   const { isInstallable, installApp } = usePWAInstall();
@@ -204,6 +205,7 @@ const MainMessenger: React.FC = () => {
 
     let backListenerHandle: { remove: () => Promise<void> } | null = null;
     let netListenerHandle: { remove: () => Promise<void> } | null = null;
+    let stateListenerHandle: { remove: () => Promise<void> } | null = null;
 
     CapApp.addListener('backButton', () => {
       if (showVersionModal) {
@@ -229,9 +231,19 @@ const MainMessenger: React.FC = () => {
       })
       .catch(() => {});
 
+    CapApp.addListener('appStateChange', state => {
+      if (state.isActive) {
+        void refreshPageDataNow();
+      }
+    })
+      .then(h => {
+        stateListenerHandle = h;
+      })
+      .catch(() => {});
+
     CapNetwork.addListener('networkStatusChange', status => {
       if (status.connected) {
-        void checkNetworkNow().then(() => syncOfflineOutboxNow());
+        void checkNetworkNow().then(() => refreshPageDataNow({ force: true }));
       } else {
         void checkNetworkNow();
       }
@@ -244,6 +256,7 @@ const MainMessenger: React.FC = () => {
     return () => {
       backListenerHandle?.remove().catch(() => {});
       netListenerHandle?.remove().catch(() => {});
+      stateListenerHandle?.remove().catch(() => {});
     };
   }, [
     themeMode,
@@ -259,6 +272,7 @@ const MainMessenger: React.FC = () => {
     setActiveTab,
     checkNetworkNow,
     syncOfflineOutboxNow,
+    refreshPageDataNow,
   ]);
 
   const isMobileChatOpen = activeTab === 'chats' && Boolean(activeChatId && activeChat);

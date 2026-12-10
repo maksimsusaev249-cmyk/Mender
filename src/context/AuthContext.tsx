@@ -85,7 +85,40 @@ const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
 const RELAY_LOCAL_UID_STORAGE_KEY = 'mender_relay_local_uid';
 const LOCAL_ACCOUNTS_STORAGE_KEY = 'mender_local_accounts_v1';
 const MAX_PIN_ATTEMPTS = 5;
-const PIN_LOCKOUT_DURATION_MS = 30000; // 30 seconds lockout after 5 wrong attempts
+const PIN_LOCKOUT_DURATION_MS = 60000; // Base 60s lockout after 5 wrong attempts
+
+function computePinLockoutDurationMs(attempts: number): number {
+  if (attempts < MAX_PIN_ATTEMPTS) return 0;
+  if (attempts === 5) return 60 * 1000;
+  if (attempts === 6) return 2 * 60 * 1000;
+  if (attempts === 7) return 5 * 60 * 1000;
+  return 15 * 60 * 1000;
+}
+
+function isWeakPinPattern(cleanPin: string): boolean {
+  if (/^(\d)\1+$/.test(cleanPin)) return true;
+  if ('0123456789'.includes(cleanPin) || '9876543210'.includes(cleanPin)) return true;
+  if (/^(\d)(\d)\1\2(?:\1\2)?$/.test(cleanPin)) return true;
+  if (/^(\d)\1(\d)\2(\d)\3$/.test(cleanPin)) return true;
+  const trivialPins = new Set([
+    '0123',
+    '1234',
+    '4321',
+    '2580',
+    '0852',
+    '1357',
+    '2468',
+    '1122',
+    '2211',
+    '123456',
+    '654321',
+    '012345',
+    '258025',
+    '12345678',
+    '87654321',
+  ]);
+  return trivialPins.has(cleanPin);
+}
 
 interface LocalAccountRecord {
   uid: string;
@@ -268,10 +301,12 @@ interface AuthContextType {
   customThemeBgColor: string;
   customThemeBgImage: string;
   customThemeCardTone: 'light' | 'dark';
+  liquidGlassEnabled: boolean;
   setThemeMode: (mode: AppThemeMode) => void;
   setCustomThemeBgColor: (color: string) => void;
   setCustomThemeBgImage: (url: string) => void;
   setCustomThemeCardTone: (tone: 'light' | 'dark') => void;
+  setLiquidGlassEnabled: (enabled: boolean) => void;
   blocks: UserBlock[];
   subscriptions: Subscription[];
   friendRequests: FriendRequest[];
@@ -326,10 +361,11 @@ interface AuthContextType {
     confirmPassword?: string,
     isRecoveryAfter5Attempts?: boolean,
     securityVerification?: {
-      otpCode: string;
-      expectedOtpCode: string;
+      otpCode?: string;
+      expectedOtpCode?: string;
       pin2FA?: string;
-      confirmUsername?: string;
+      recoveryCode?: string;
+      useGoogleReauth?: boolean;
     }
   ) => Promise<void>;
   newlyIssuedRecoveryCodes: string[];
@@ -362,11 +398,26 @@ interface AuthContextType {
   }) => Promise<{ revokedSessionsCount: number; remainingRecoveryCodesCount: number }>;
   setupOrChangePin: (newPin: string, currentPin?: string) => Promise<void>;
   verifySessionPin: (pin: string) => Promise<boolean>;
+  verifySecurityPinAction: (pin: string) => Promise<{
+    ok: boolean;
+    locked: boolean;
+    lockoutSecondsLeft: number;
+    attemptsLeft: number;
+  }>;
   resetPinWithReauth: (
     currentPin?: string,
-    ownerVerification?: { confirmIdentifier?: string; accountPassword?: string }
+    ownerVerification?: {
+      accountPassword?: string;
+      recoveryCode?: string;
+      useGoogleReauth?: boolean;
+      trustedDeviceChallenge?: {
+        challengeId: string;
+        recoverySecret: string;
+      };
+    }
   ) => Promise<void>;
   toggleTwoFactorPin: (enabled: boolean, currentPin?: string) => Promise<void>;
+  toggleQr6CodeProtection: (enabled: boolean, currentPin?: string) => Promise<void>;
   lockSessionWithPin: () => void;
   updatePublicProfile: (updates: {
     displayName?: string;
@@ -518,6 +569,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const saved = localStorage.getItem('mender_custom_card_tone');
     return saved === 'dark' ? 'dark' : 'light';
   });
+  const [liquidGlassEnabled, setLiquidGlassEnabledState] = useState<boolean>(() => {
+    return localStorage.getItem('mender_liquid_glass') === '1';
+  });
 
   const setThemeMode = useCallback(
     (mode: AppThemeMode) => {
@@ -563,12 +617,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.setItem('mender_custom_card_tone', tone);
   }, []);
 
+  const setLiquidGlassEnabled = useCallback((enabled: boolean) => {
+    setLiquidGlassEnabledState(enabled);
+    try {
+      localStorage.setItem('mender_liquid_glass', enabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
   // Apply theme classes & CSS variables to document.body
   useEffect(() => {
     const body = document.body;
     const root = document.documentElement;
-    body.classList.remove('theme-light', 'theme-dark', 'theme-custom', 'custom-cards-dark', 'custom-cards-light', 'dark');
+    body.classList.remove(
+      'theme-light',
+      'theme-dark',
+      'theme-custom',
+      'theme-liquid-glass',
+      'custom-cards-dark',
+      'custom-cards-light',
+      'dark'
+    );
     root.classList.remove('dark');
+
+    if (liquidGlassEnabled) {
+      body.classList.add('theme-liquid-glass');
+    }
 
     if (themeMode === 'dark') {
       body.classList.add('theme-dark', 'dark');
@@ -594,7 +669,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       body.style.removeProperty('--custom-app-bg');
       body.style.removeProperty('--custom-app-image');
     }
-  }, [themeMode, customThemeBgColor, customThemeBgImage, customThemeCardTone]);
+  }, [themeMode, customThemeBgColor, customThemeBgImage, customThemeCardTone, liquidGlassEnabled]);
 
   useEffect(() => {
     themeModeRef.current = themeMode;
@@ -690,7 +765,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const clearAuthError = useCallback(() => setAuthError(null), []);
 
-  // Load brute-force state and countdown timer for current user
+  // Load persistent brute-force state (local + Firestore) and countdown timer for current user
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid) {
@@ -699,20 +774,30 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
-    const savedAttempts = Number(localStorage.getItem(getPinAttemptsStorageKey(uid)) || '0');
-    setFailedPinAttempts(Number.isFinite(savedAttempts) ? savedAttempts : 0);
+    const localAttempts = Number(localStorage.getItem(getPinAttemptsStorageKey(uid)) || '0');
+    const cloudAttempts = Number(privateData?.pinFailedAttempts || 0);
+    const mergedAttempts = Math.max(
+      Number.isFinite(localAttempts) ? localAttempts : 0,
+      Number.isFinite(cloudAttempts) ? cloudAttempts : 0
+    );
+    setFailedPinAttempts(mergedAttempts);
+    localStorage.setItem(getPinAttemptsStorageKey(uid), String(mergedAttempts));
 
     const updateLockoutTimer = () => {
-      const lockoutUntil = Number(localStorage.getItem(getPinLockoutStorageKey(uid)) || '0');
+      const localUntil = Number(localStorage.getItem(getPinLockoutStorageKey(uid)) || '0');
+      const cloudUntil = Number(privateData?.pinLockoutUntilMs || 0);
+      const lockoutUntil = Math.max(
+        Number.isFinite(localUntil) ? localUntil : 0,
+        Number.isFinite(cloudUntil) ? cloudUntil : 0
+      );
       const now = Date.now();
       if (lockoutUntil > now) {
+        localStorage.setItem(getPinLockoutStorageKey(uid), String(lockoutUntil));
         setPinLockoutSecondsLeft(Math.ceil((lockoutUntil - now) / 1000));
       } else {
         setPinLockoutSecondsLeft(0);
-        if (lockoutUntil > 0) {
+        if (localUntil > 0) {
           localStorage.removeItem(getPinLockoutStorageKey(uid));
-          localStorage.setItem(getPinAttemptsStorageKey(uid), '0');
-          setFailedPinAttempts(0);
         }
       }
     };
@@ -720,7 +805,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updateLockoutTimer();
     const timer = window.setInterval(updateLockoutTimer, 1000);
     return () => clearInterval(timer);
-  }, [firebaseUser?.uid]);
+  }, [firebaseUser?.uid, privateData?.pinFailedAttempts, privateData?.pinLockoutUntilMs]);
 
   // Listen to Firebase Auth state AND restore persisted local/offline desktop session cleanly
   useEffect(() => {
@@ -1732,7 +1817,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         const privSnap = await getDoc(doc(db, 'users_private', cred.user.uid)).catch(() => null);
         const privData = privSnap?.exists() ? (privSnap.data() as UserPrivate) : null;
-        if (privData?.pinHash && privData?.twoFactorEnabled) {
+        if (privData?.pinHash && privData?.twoFactorEnabled !== false) {
           setIsPinVerified(false);
           sessionStorage.removeItem(getPinVerifiedStorageKey(cred.user.uid));
         } else {
@@ -1780,16 +1865,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         String(privDoc.passwordHash)
       );
       if (!valid) {
-        const digitsOnly = rawPassword.replace(/\D/g, '');
-        const matchesPinCode =
-          Boolean(privDoc.pinHash && privDoc.pinSalt) &&
-          digitsOnly.length >= 4 &&
-          (await verifyPinHash(digitsOnly, String(privDoc.pinSalt), String(privDoc.pinHash)));
-        if (matchesPinCode) {
-          pinVerifiedInPasswordBox = true;
-        } else {
-          recordInvalidPasswordAttempt();
-        }
+        recordInvalidPasswordAttempt();
       }
     } else if (privDoc?.pinHash && privDoc?.pinSalt) {
       const digitsOnly = rawPassword.replace(/\D/g, '');
@@ -1810,17 +1886,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         }).catch(() => {});
       }
-    } else if (privDoc && rawPassword.length >= 6) {
-      const pwdSalt = generateSalt(16);
-      const pwdHash = await hashPassword(rawPassword, pwdSalt);
-      updatedPrivDoc = { ...privDoc, passwordHash: pwdHash, passwordSalt: pwdSalt };
-      if (canWriteCloud) {
-        await updateDoc(doc(db, 'users_private', uid), {
-          passwordHash: pwdHash,
-          passwordSalt: pwdSalt,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
+    } else {
+      const msg =
+        'Для этого аккаунта ещё не задан пароль входа. Войдите через Google, SMS или QR-код.';
+      setAuthError(msg);
+      throw new Error(msg);
     }
 
     localStorage.setItem(getPinAttemptsStorageKey(attemptScope), '0');
@@ -2294,6 +2364,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           error?: string;
           customToken?: string;
           uid?: string;
+          requires2FaPin?: boolean;
         };
 
         if (responseStatus < 200 || responseStatus >= 300 || !data.customToken || !data.uid) {
@@ -2302,8 +2373,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           throw new Error(msg);
         }
 
-        setIsPinVerified(true);
-        sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
+        if (data.requires2FaPin) {
+          setIsPinVerified(false);
+          sessionStorage.removeItem(getPinVerifiedStorageKey(data.uid));
+        } else {
+          setIsPinVerified(true);
+          sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
+        }
         const cred = await signInWithCustomToken(auth, data.customToken);
         setFirebaseUser(cred.user);
         return;
@@ -2829,10 +2905,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     confirmPassword?: string,
     isRecoveryAfter5Attempts?: boolean,
     securityVerification?: {
-      otpCode: string;
-      expectedOtpCode: string;
+      otpCode?: string;
+      expectedOtpCode?: string;
       pin2FA?: string;
-      confirmUsername?: string;
+      recoveryCode?: string;
+      useGoogleReauth?: boolean;
     }
   ) => {
     if (!firebaseUser || !privateData) return;
@@ -2842,34 +2919,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(strengthError);
     }
 
+    let consumedRecoveryCodeId: string | null = null;
+    const nowMs = Date.now();
+
     if (privateData.passwordHash && privateData.passwordSalt) {
       if (isRecoveryAfter5Attempts) {
         if (!securityVerification) {
           throw new Error('Требуется пройти проверку безопасности для сброса пароля');
         }
-        if (
-          !securityVerification.otpCode ||
-          securityVerification.otpCode.trim() !== securityVerification.expectedOtpCode
-        ) {
-          throw new Error('Неверный 6-значный защитный код подтверждения!');
-        }
-        if (privateData.pinHash) {
+        if (privateData.pinHash && privateData.pinSalt) {
           const cleanPin = (securityVerification.pin2FA || '').replace(/\D/g, '');
           if (cleanPin.length < 4) {
             throw new Error('Для сброса пароля введите ваш 2FA PIN-код безопасности');
           }
-          const pinOk = await verifyPinHash(cleanPin, privateData.pinSalt, privateData.pinHash);
-          if (!pinOk) {
-            throw new Error('Неверный 2FA PIN-код! Сброс пароля отклонён.');
+          const pinRes = await verifyPinWithLockout(cleanPin);
+          if (!pinRes.ok) {
+            throw new Error(
+              pinRes.locked
+                ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+                : `Неверный 2FA PIN-код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+            );
           }
-        } else if (profile?.username) {
-          const enteredUser = (securityVerification.confirmUsername || '')
-            .replace(/^@/, '')
-            .trim()
-            .toLowerCase();
-          if (enteredUser !== profile.username.toLowerCase()) {
-            throw new Error('Подтвердите ваш точный @username для проверки владельца аккаунта!');
+        } else if (securityVerification.recoveryCode) {
+          const cleanCode = normalizeRecoveryCodeInput(securityVerification.recoveryCode);
+          const matched = await findMatchingRecoveryCodeClient(
+            cleanCode,
+            privateData.recoveryCodes || []
+          );
+          if (!matched) {
+            throw new Error('Неверный или уже использованный одноразовый код MND-XXXX-XXXX!');
           }
+          consumedRecoveryCodeId = matched.id;
+        } else if (securityVerification.useGoogleReauth) {
+          const uid = firebaseUser.uid;
+          const hasGoogleProvider = Boolean(
+            isCloudAuthUser(uid) &&
+              auth.currentUser?.providerData?.some(p => p.providerId === 'google.com')
+          );
+          if (!hasGoogleProvider || !auth.currentUser) {
+            throw new Error('Повторная проверка через Google недоступна для этого аккаунта.');
+          }
+          const reauthRes = await reauthenticateWithPopup(auth.currentUser, googleProvider);
+          if (reauthRes.user.uid !== uid) {
+            throw new Error('Выбран другой Google-аккаунт. Сброс пароля отклонён.');
+          }
+        } else {
+          throw new Error(
+            'Для сброса пароля введите 2FA PIN-код, одноразовый резервный код MND-XXXX-XXXX или подтвердите вход через Google.'
+          );
         }
         if (!confirmPassword || newPassword !== confirmPassword) {
           throw new Error('Новый пароль и подтверждение пароля не совпадают!');
@@ -2903,11 +3000,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const passwordSalt = generateSalt(16);
     const passwordHash = await hashPassword(newPassword, passwordSalt);
     const uid = firebaseUser.uid;
+    const updatedCodes = consumedRecoveryCodeId
+      ? (privateData.recoveryCodes || []).map(c =>
+          c.id === consumedRecoveryCodeId
+            ? { ...c, used: true, usedAtMs: nowMs, codeHash: '', tag: '' }
+            : c
+        )
+      : privateData.recoveryCodes;
+
     const nextPriv: UserPrivate = {
       ...privateData,
       passwordHash,
       passwordSalt,
-      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+      ...(updatedCodes ? { recoveryCodes: updatedCodes } : {}),
+      updatedAt: { seconds: Math.floor(nowMs / 1000) },
     };
     setPrivateData(nextPriv);
     try {
@@ -2916,7 +3022,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (localAccounts[uid]) {
         localAccounts[uid] = {
           ...localAccounts[uid],
-          privateDoc: { ...localAccounts[uid].privateDoc, passwordHash, passwordSalt, updatedAtMs: Date.now() },
+          privateDoc: {
+            ...localAccounts[uid].privateDoc,
+            passwordHash,
+            passwordSalt,
+            ...(updatedCodes ? { recoveryCodes: updatedCodes } : {}),
+            updatedAtMs: nowMs,
+          },
         };
         writeLocalAccountsMap(localAccounts);
       }
@@ -2930,6 +3042,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       await updateDoc(doc(db, 'users_private', uid), {
         passwordHash,
         passwordSalt,
+        ...(consumedRecoveryCodeId && updatedCodes ? { recoveryCodes: updatedCodes } : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -2969,9 +3082,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cleanPin.length < 4) {
         throw new Error('Введите текущий 2FA PIN-код');
       }
-      const pinOk = await verifyPinHash(cleanPin, privateData.pinSalt, privateData.pinHash);
-      if (!pinOk) {
-        throw new Error('Неверный 2FA PIN-код!');
+      const pinRes = await verifyPinWithLockout(cleanPin);
+      if (!pinRes.ok) {
+        throw new Error(
+          pinRes.locked
+            ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+            : `Неверный 2FA PIN-код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+        );
       }
     }
 
@@ -3934,9 +4051,124 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const persistPinAttemptState = async (
+    uid: string,
+    attempts: number,
+    lockoutUntilMs: number
+  ): Promise<void> => {
+    setFailedPinAttempts(attempts);
+    localStorage.setItem(getPinAttemptsStorageKey(uid), String(attempts));
+    if (lockoutUntilMs > Date.now()) {
+      localStorage.setItem(getPinLockoutStorageKey(uid), String(lockoutUntilMs));
+      setPinLockoutSecondsLeft(Math.ceil((lockoutUntilMs - Date.now()) / 1000));
+    } else {
+      localStorage.removeItem(getPinLockoutStorageKey(uid));
+      setPinLockoutSecondsLeft(0);
+    }
+
+    setPrivateData(prev =>
+      prev ? { ...prev, pinFailedAttempts: attempts, pinLockoutUntilMs: lockoutUntilMs } : prev
+    );
+
+    try {
+      const localAccounts = readLocalAccountsMap();
+      if (localAccounts[uid]) {
+        localAccounts[uid] = {
+          ...localAccounts[uid],
+          privateDoc: {
+            ...localAccounts[uid].privateDoc,
+            pinFailedAttempts: attempts,
+            pinLockoutUntilMs: lockoutUntilMs,
+          },
+        };
+        writeLocalAccountsMap(localAccounts);
+      }
+    } catch {
+      // ignore
+    }
+
+    if (isCloudAuthUser(uid)) {
+      await updateDoc(doc(db, 'users_private', uid), {
+        pinFailedAttempts: attempts,
+        pinLockoutUntilMs: lockoutUntilMs,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+  };
+
+  const recordFailedSecurityAttempt = async (): Promise<{
+    locked: boolean;
+    lockoutSecondsLeft: number;
+    attemptsLeft: number;
+  }> => {
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      return { locked: false, lockoutSecondsLeft: 0, attemptsLeft: MAX_PIN_ATTEMPTS };
+    }
+    const baseAttempts = Math.max(
+      failedPinAttempts,
+      Number(privateData?.pinFailedAttempts || 0),
+      Number(localStorage.getItem(getPinAttemptsStorageKey(uid)) || '0')
+    );
+    const nextAttempts = baseAttempts + 1;
+    const durationMs = computePinLockoutDurationMs(nextAttempts);
+    const nextLockoutUntil = durationMs > 0 ? Date.now() + durationMs : 0;
+    await persistPinAttemptState(uid, nextAttempts, nextLockoutUntil);
+    return {
+      locked: nextLockoutUntil > Date.now(),
+      lockoutSecondsLeft: durationMs > 0 ? Math.ceil(durationMs / 1000) : 0,
+      attemptsLeft: Math.max(0, MAX_PIN_ATTEMPTS - nextAttempts),
+    };
+  };
+
+  const verifyPinWithLockout = async (
+    candidatePin: string
+  ): Promise<{
+    ok: boolean;
+    locked: boolean;
+    lockoutSecondsLeft: number;
+    attemptsLeft: number;
+  }> => {
+    if (!privateData || !firebaseUser) {
+      return { ok: false, locked: false, lockoutSecondsLeft: 0, attemptsLeft: 0 };
+    }
+    const uid = firebaseUser.uid;
+    const localUntil = Number(localStorage.getItem(getPinLockoutStorageKey(uid)) || '0');
+    const cloudUntil = Number(privateData.pinLockoutUntilMs || 0);
+    const lockoutUntil = Math.max(
+      Number.isFinite(localUntil) ? localUntil : 0,
+      Number.isFinite(cloudUntil) ? cloudUntil : 0
+    );
+    const now = Date.now();
+    if (lockoutUntil > now) {
+      const secs = Math.ceil((lockoutUntil - now) / 1000);
+      setPinLockoutSecondsLeft(secs);
+      return { ok: false, locked: true, lockoutSecondsLeft: secs, attemptsLeft: 0 };
+    }
+
+    const cleanPin = candidatePin.replace(/\D/g, '');
+    const isValid =
+      cleanPin.length >= 4 &&
+      Boolean(privateData.pinHash && privateData.pinSalt) &&
+      (await verifyPinHash(cleanPin, privateData.pinSalt, privateData.pinHash));
+
+    if (isValid) {
+      await persistPinAttemptState(uid, 0, 0);
+      return { ok: true, locked: false, lockoutSecondsLeft: 0, attemptsLeft: MAX_PIN_ATTEMPTS };
+    }
+
+    const failState = await recordFailedSecurityAttempt();
+    return {
+      ok: false,
+      locked: failState.locked,
+      lockoutSecondsLeft: failState.lockoutSecondsLeft,
+      attemptsLeft: failState.attemptsLeft,
+    };
+  };
+
   /**
    * Setup a new 2FA PIN or change an existing 2FA PIN.
-   * If a PIN is already set (`privateData.pinHash`), requires verifying `currentPin` first!
+   * If a PIN is already set (`privateData.pinHash`), requires verifying `currentPin` with persistent brute-force lockout!
    */
   const setupOrChangePin = async (newPin: string, currentPin?: string) => {
     if (!firebaseUser || !privateData) return;
@@ -3945,10 +4177,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error('Новый PIN-код должен содержать от 4 до 8 цифр');
     }
 
-    // Reject trivial sequential/repeated PINs like 0000, 1111, 1234
-    if (/^(\d)\1+$/.test(cleanNewPin) || cleanNewPin === '1234' || cleanNewPin === '123456') {
+    if (isWeakPinPattern(cleanNewPin)) {
       throw new Error(
-        'Слабый PIN-код! Не используйте одинаковые цифры (0000, 1111) или 1234.'
+        'Слабый PIN-код! Не используйте одинаковые цифры (0000), последовательности (1234, 654321) или повторяющиеся пары (121212, 112233).'
       );
     }
 
@@ -3956,13 +4187,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!currentPin) {
         throw new Error('Для изменения защиты необходимо ввести текущий PIN-код');
       }
-      const isCurrentValid = await verifyPinHash(
-        currentPin.replace(/\D/g, ''),
-        privateData.pinSalt,
-        privateData.pinHash
-      );
-      if (!isCurrentValid) {
-        throw new Error('Неверный текущий PIN-код! Изменение отклонено.');
+      const pinRes = await verifyPinWithLockout(currentPin);
+      if (!pinRes.ok) {
+        throw new Error(
+          pinRes.locked
+            ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+            : `Неверный текущий PIN-код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+        );
       }
     }
 
@@ -3974,6 +4205,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pinHash,
       pinSalt: salt,
       twoFactorEnabled: true,
+      pinFailedAttempts: 0,
+      pinLockoutUntilMs: 0,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
     setPrivateData(nextPriv);
@@ -3985,7 +4218,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (localAccounts[uid]) {
         localAccounts[uid] = {
           ...localAccounts[uid],
-          privateDoc: { ...localAccounts[uid].privateDoc, pinHash, pinSalt: salt, twoFactorEnabled: true, updatedAtMs: Date.now() },
+          privateDoc: {
+            ...localAccounts[uid].privateDoc,
+            pinHash,
+            pinSalt: salt,
+            twoFactorEnabled: true,
+            pinFailedAttempts: 0,
+            pinLockoutUntilMs: 0,
+            updatedAtMs: Date.now(),
+          },
         };
         writeLocalAccountsMap(localAccounts);
       }
@@ -4002,6 +4243,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pinHash,
         pinSalt: salt,
         twoFactorEnabled: true,
+        pinFailedAttempts: 0,
+        pinLockoutUntilMs: 0,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -4010,108 +4253,141 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   /**
-   * Verify PIN on Lock Screen with Brute-Force Protection (5 attempts max, then 30s lockout)
+   * Verify PIN on Lock Screen with persistent Brute-Force Protection & exponential backoff
    */
   const verifySessionPin = async (pin: string): Promise<boolean> => {
     if (!privateData || !firebaseUser) return false;
     const uid = firebaseUser.uid;
-
-    const lockoutUntil = Number(localStorage.getItem(getPinLockoutStorageKey(uid)) || '0');
-    if (lockoutUntil > Date.now()) {
+    const result = await verifyPinWithLockout(pin);
+    if (!result.ok) {
       return false;
     }
 
-    const isValid = await verifyPinHash(pin, privateData.pinSalt, privateData.pinHash);
-    if (isValid) {
-      localStorage.setItem(getPinAttemptsStorageKey(uid), '0');
-      localStorage.removeItem(getPinLockoutStorageKey(uid));
-      setFailedPinAttempts(0);
-      setPinLockoutSecondsLeft(0);
-      setIsPinVerified(true);
-      sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
+    setIsPinVerified(true);
+    sessionStorage.setItem(getPinVerifiedStorageKey(uid), 'true');
 
-      // Transparently upgrade legacy SHA-256 hash to PBKDF2-HMAC-SHA256 (100,000 iterations)
-      if (!privateData.pinHash.startsWith('pbkdf2_v3$') && isCloudAuthUser(uid)) {
-        try {
-          const newSalt = generateSalt(16);
-          const upgradedHash = await hashPin(pin, newSalt);
-          await updateDoc(doc(db, 'users_private', uid), {
-            pinHash: upgradedHash,
-            pinSalt: newSalt,
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore background hash upgrade failure
-        }
+    // Transparently upgrade legacy SHA-256 hash to PBKDF2-HMAC-SHA256 (100,000 iterations)
+    if (!privateData.pinHash.startsWith('pbkdf2_v3$') && isCloudAuthUser(uid)) {
+      try {
+        const newSalt = generateSalt(16);
+        const upgradedHash = await hashPin(pin.replace(/\D/g, ''), newSalt);
+        await updateDoc(doc(db, 'users_private', uid), {
+          pinHash: upgradedHash,
+          pinSalt: newSalt,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // ignore background hash upgrade failure
       }
-      return true;
     }
+    return true;
+  };
 
-    // Increment failed attempts counter
-    const nextAttempts = failedPinAttempts + 1;
-    setFailedPinAttempts(nextAttempts);
-    localStorage.setItem(getPinAttemptsStorageKey(uid), String(nextAttempts));
-
-    if (nextAttempts >= MAX_PIN_ATTEMPTS) {
-      const until = Date.now() + PIN_LOCKOUT_DURATION_MS;
-      localStorage.setItem(getPinLockoutStorageKey(uid), String(until));
-      setPinLockoutSecondsLeft(Math.ceil(PIN_LOCKOUT_DURATION_MS / 1000));
-    }
-
-    return false;
+  const verifySecurityPinAction = async (pin: string) => {
+    return verifyPinWithLockout(pin);
   };
 
   /**
-   * Disable PIN protection — verifies `currentPin` OR `ownerVerification` (for forgotten 6-code on lock screen)
+   * Disable PIN protection — verifies `currentPin` OR strong re-authentication (`accountPassword`, single-use `recoveryCode`, or `useGoogleReauth`)
    */
   const resetPinWithReauth = async (
     currentPin?: string,
-    ownerVerification?: { confirmIdentifier?: string; accountPassword?: string }
+    ownerVerification?: {
+      accountPassword?: string;
+      recoveryCode?: string;
+      useGoogleReauth?: boolean;
+      trustedDeviceChallenge?: {
+        challengeId: string;
+        recoverySecret: string;
+      };
+    }
   ) => {
     if (!firebaseUser || !privateData) return;
+    const uid = firebaseUser.uid;
+    let consumedRecoveryCodeId: string | null = null;
+    const nowMs = Date.now();
+
     if (privateData.pinHash) {
       if (currentPin) {
-        const isCurrentValid = await verifyPinHash(
-          currentPin.replace(/\D/g, ''),
-          privateData.pinSalt,
-          privateData.pinHash
-        );
-        if (!isCurrentValid) {
-          throw new Error('Неверный текущий PIN-код! Отключение защиты запрещено.');
+        const pinRes = await verifyPinWithLockout(currentPin);
+        if (!pinRes.ok) {
+          throw new Error(
+            pinRes.locked
+              ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+              : `Неверный текущий PIN-код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+          );
         }
       } else if (ownerVerification) {
-        const rawConfirm = (ownerVerification.confirmIdentifier || '')
-          .trim()
-          .toLowerCase()
-          .replace(/^@/, '');
-        const expectedUsername = (profile?.username || '').trim().toLowerCase().replace(/^@/, '');
-        const expectedEmail = (privateData?.email || firebaseUser.email || '').trim().toLowerCase();
-        const expectedName = (profile?.displayName || firebaseUser.displayName || '')
-          .trim()
-          .toLowerCase();
+        const localUntil = Number(localStorage.getItem(getPinLockoutStorageKey(uid)) || '0');
+        const cloudUntil = Number(privateData.pinLockoutUntilMs || 0);
+        const lockoutUntil = Math.max(localUntil, cloudUntil);
+        if (lockoutUntil > nowMs) {
+          const secs = Math.ceil((lockoutUntil - nowMs) / 1000);
+          setPinLockoutSecondsLeft(secs);
+          throw new Error(`Слишком много неверных попыток! Повторите через ${secs} сек.`);
+        }
 
-        const matchesOwnerId =
-          Boolean(rawConfirm) &&
-          (rawConfirm === expectedUsername ||
-            rawConfirm === expectedEmail ||
-            rawConfirm === expectedName);
-
-        let matchesPassword = false;
-        if (
+        if (ownerVerification.recoveryCode) {
+          const cleanCode = normalizeRecoveryCodeInput(ownerVerification.recoveryCode);
+          const matched = await findMatchingRecoveryCodeClient(
+            cleanCode,
+            privateData.recoveryCodes || []
+          );
+          if (!matched) {
+            const failState = await recordFailedSecurityAttempt();
+            throw new Error(
+              failState.locked
+                ? `Слишком много неверных попыток! Повторите через ${failState.lockoutSecondsLeft} сек.`
+                : `Неверный или уже использованный резервный код! Осталось попыток: ${failState.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+            );
+          }
+          consumedRecoveryCodeId = matched.id;
+        } else if (
           ownerVerification.accountPassword &&
           privateData.passwordHash &&
           privateData.passwordSalt
         ) {
-          matchesPassword = await verifyPasswordHash(
+          const matchesPassword = await verifyPasswordHash(
             ownerVerification.accountPassword,
             privateData.passwordSalt,
             privateData.passwordHash
           );
-        }
-
-        if (!matchesOwnerId && !matchesPassword) {
+          if (!matchesPassword) {
+            const failState = await recordFailedSecurityAttempt();
+            throw new Error(
+              failState.locked
+                ? `Слишком много неверных попыток! Повторите через ${failState.lockoutSecondsLeft} сек.`
+                : `Неверный пароль от аккаунта! Осталось попыток: ${failState.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+            );
+          }
+        } else if (ownerVerification.trustedDeviceChallenge) {
+          const { challengeId, recoverySecret } = ownerVerification.trustedDeviceChallenge;
+          const statusRes = await pollPasswordRecoveryStatus(challengeId, recoverySecret);
+          if (statusRes.status !== 'approved' || statusRes.verifiedMethod !== 'trusted_device') {
+            throw new Error(
+              statusRes.status === 'rejected'
+                ? 'Запрос отклонён на доверенном устройстве!'
+                : statusRes.status === 'expired'
+                ? 'Срок действия запроса истёк. Запросите подтверждение снова.'
+                : 'Подтверждение от доверенного устройства ещё не получено.'
+            );
+          }
+          recoverySessionStateRef.current.delete(challengeId);
+        } else if (ownerVerification.useGoogleReauth) {
+          const hasGoogleProvider = Boolean(
+            isCloudAuthUser(uid) &&
+              auth.currentUser?.providerData?.some(p => p.providerId === 'google.com')
+          );
+          if (!hasGoogleProvider || !auth.currentUser) {
+            throw new Error('Повторная проверка через Google недоступна для этого аккаунта.');
+          }
+          const reauthRes = await reauthenticateWithPopup(auth.currentUser, googleProvider);
+          if (reauthRes.user.uid !== uid) {
+            throw new Error('Выбран другой Google-аккаунт! Отключение защиты отклонено.');
+          }
+        } else {
           throw new Error(
-            'Подтверждение не совпало! Введите ваш точный @юзернейм, почту или пароль от аккаунта.'
+            'Для сброса забытого 6-кода подтвердите пароль, одноразовый код MND-XXXX-XXXX или доверенное устройство.'
           );
         }
       } else {
@@ -4119,17 +4395,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
-    const uid = firebaseUser.uid;
     localStorage.setItem(getPinAttemptsStorageKey(uid), '0');
     localStorage.removeItem(getPinLockoutStorageKey(uid));
     setFailedPinAttempts(0);
     setPinLockoutSecondsLeft(0);
+
+    const updatedCodes = consumedRecoveryCodeId
+      ? (privateData.recoveryCodes || []).map(c =>
+          c.id === consumedRecoveryCodeId
+            ? { ...c, used: true, usedAtMs: nowMs, codeHash: '', tag: '' }
+            : c
+        )
+      : privateData.recoveryCodes;
+
     const nextPriv: UserPrivate = {
       ...privateData,
       pinHash: '',
       pinSalt: '',
       twoFactorEnabled: false,
-      updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+      pinFailedAttempts: 0,
+      pinLockoutUntilMs: 0,
+      ...(updatedCodes ? { recoveryCodes: updatedCodes } : {}),
+      updatedAt: { seconds: Math.floor(nowMs / 1000) },
     };
     setPrivateData(nextPriv);
     setIsPinVerified(true);
@@ -4140,7 +4427,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (localAccounts[uid]) {
         localAccounts[uid] = {
           ...localAccounts[uid],
-          privateDoc: { ...localAccounts[uid].privateDoc, pinHash: '', pinSalt: '', twoFactorEnabled: false, updatedAtMs: Date.now() },
+          privateDoc: {
+            ...localAccounts[uid].privateDoc,
+            pinHash: '',
+            pinSalt: '',
+            twoFactorEnabled: false,
+            pinFailedAttempts: 0,
+            pinLockoutUntilMs: 0,
+            ...(updatedCodes ? { recoveryCodes: updatedCodes } : {}),
+            updatedAtMs: nowMs,
+          },
         };
         writeLocalAccountsMap(localAccounts);
       }
@@ -4157,6 +4453,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         pinHash: '',
         pinSalt: '',
         twoFactorEnabled: false,
+        pinFailedAttempts: 0,
+        pinLockoutUntilMs: 0,
+        ...(consumedRecoveryCodeId && updatedCodes ? { recoveryCodes: updatedCodes } : {}),
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -4175,13 +4474,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (cleanPin.length < 4) {
         throw new Error('Для выключения запроса кода при входе введите ваш текущий защитный код');
       }
-      const isCurrentValid = await verifyPinHash(
-        cleanPin,
-        privateData.pinSalt,
-        privateData.pinHash
-      );
-      if (!isCurrentValid) {
-        throw new Error('Неверный текущий защитный код! Изменение настройки отклонено.');
+      const pinRes = await verifyPinWithLockout(cleanPin);
+      if (!pinRes.ok) {
+        throw new Error(
+          pinRes.locked
+            ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+            : `Неверный текущий защитный код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+        );
       }
     }
 
@@ -4228,6 +4527,25 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `users_private/${uid}`);
     }
+  };
+
+  const toggleQr6CodeProtection = async (enabled: boolean, currentPin?: string) => {
+    if (!firebaseUser || !privateData) return;
+    if (!enabled && privateData.pinHash && privateData.pinSalt) {
+      const cleanPin = (currentPin || '').replace(/\D/g, '');
+      if (cleanPin.length < 4) {
+        throw new Error('Для отключения 6-кода QR введите ваш текущий защитный 6-код (2FA PIN)');
+      }
+      const pinRes = await verifyPinWithLockout(cleanPin);
+      if (!pinRes.ok) {
+        throw new Error(
+          pinRes.locked
+            ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+            : `Неверный защитный код! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+        );
+      }
+    }
+    await updatePrivatePreferences({ qr6CodeEnabled: enabled });
   };
 
   const lockSessionWithPin = () => {
@@ -4891,15 +5209,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     const uid = firebaseUser.uid;
 
-    // 1. If 2FA PIN is enabled on this account, verify PIN first
+    // 1. If 2FA PIN is enabled on this account, verify PIN first with lockout protection
     if (privateData?.pinHash && privateData?.pinSalt) {
       const enteredPin = (params?.pin || '').trim();
       if (!enteredPin) {
         throw new Error('Введите ваш 2FA PIN-код для подтверждения удаления аккаунта.');
       }
-      const pinValid = await verifyPinHash(enteredPin, privateData.pinSalt, privateData.pinHash);
-      if (!pinValid) {
-        throw new Error('Неверный 2FA PIN-код безопасности.');
+      const pinRes = await verifyPinWithLockout(enteredPin);
+      if (!pinRes.ok) {
+        throw new Error(
+          pinRes.locked
+            ? `Слишком много неверных попыток! Повторите через ${pinRes.lockoutSecondsLeft} сек.`
+            : `Неверный 2FA PIN-код безопасности! Осталось попыток: ${pinRes.attemptsLeft} из ${MAX_PIN_ATTEMPTS}.`
+        );
       }
     }
 
@@ -5108,10 +5430,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         customThemeBgColor,
         customThemeBgImage,
         customThemeCardTone,
+        liquidGlassEnabled,
         setThemeMode,
         setCustomThemeBgColor,
         setCustomThemeBgImage,
         setCustomThemeCardTone,
+        setLiquidGlassEnabled,
         blocks,
         subscriptions,
         friendRequests,
@@ -5159,8 +5483,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         resetForgottenPassword,
         setupOrChangePin,
         verifySessionPin,
+        verifySecurityPinAction,
         resetPinWithReauth,
         toggleTwoFactorPin,
+        toggleQr6CodeProtection,
         lockSessionWithPin,
         updatePublicProfile,
         updatePrivatePreferences,

@@ -1,12 +1,15 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
+import { useChat } from '../../context/ChatContext';
 import { MenderVideo, VideoPlaylist, VisibilityType } from '../../types';
 import { VideoCard, formatVideoDate } from './VideoCard';
 import { VideoUploadStudio, VIDEO_CATEGORIES } from './VideoUploadStudio';
 import { VideoPlayerView } from './VideoPlayerView';
 import { AuthorChannelView } from './AuthorChannelView';
 import { VideoAnalyticsView } from './VideoAnalyticsView';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import {
   Film,
   Upload,
@@ -51,6 +54,17 @@ export const MenderVideoView: React.FC = () => {
   } = useVideo();
 
   const { firebaseUser, isUserBlocked } = useAuth();
+  const { refreshPageDataNow } = useChat();
+  const {
+    pullDistance,
+    isPullRefreshing,
+    pullJustUpdated,
+    bindPullToRefresh,
+  } = usePullToRefresh(refreshPageDataNow);
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const [selectedCategory, setSelectedCategory] = useState<string>('Все');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -123,8 +137,17 @@ export const MenderVideoView: React.FC = () => {
     : [];
 
   return (
-    <div className="flex-1 bg-[#EDEEF0] overflow-y-auto p-2.5 sm:p-5 pb-20 md:pb-6 text-[#19191A] select-none">
+    <div
+      {...bindPullToRefresh}
+      className="flex-1 bg-[#EDEEF0] overflow-y-auto p-2.5 sm:p-5 pb-20 md:pb-6 text-[#19191A] select-none"
+    >
       <div className="max-w-7xl mx-auto space-y-3 sm:space-y-4">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+          label="Обновляем видео…"
+        />
         {/* Top Mender Video Navigation Bar — Compact 2-row on Mobile, 1-row on Desktop */}
         <div className="bg-white border border-[#E1E3E6] rounded-xl p-2.5 sm:px-4 sm:py-3 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-2.5 relative">
           {/* Top Row on Mobile: Logo + Bell + Upload CTA */}

@@ -149,6 +149,7 @@ service cloud.firestore {
         'sessionsRevokedBeforeMs', 'latestRecoverySessionId',
         'darkMode', 'notificationsEnabled', 'soundEnabled', 'twoFactorEnabled',
         'qr6CodeEnabled',
+        'pinFailedAttempts', 'pinLockoutUntilMs',
         'navOrder', 'navButtonShape', 'navPlusStyle',
         'createdAt', 'updatedAt'
       ])
@@ -169,6 +170,8 @@ service cloud.firestore {
       && data.soundEnabled is bool
       && data.twoFactorEnabled is bool
       && (!('qr6CodeEnabled' in data) || data.qr6CodeEnabled is bool)
+      && (!('pinFailedAttempts' in data) || (data.pinFailedAttempts is int && data.pinFailedAttempts >= 0 && data.pinFailedAttempts <= 1000))
+      && (!('pinLockoutUntilMs' in data) || (data.pinLockoutUntilMs is int && data.pinLockoutUntilMs >= 0))
       && (!('navOrder' in data) || (data.navOrder is list && data.navOrder.size() <= 10))
       && (!('navButtonShape' in data) || (data.navButtonShape is string && data.navButtonShape.size() <= 32))
       && (!('navPlusStyle' in data) || (data.navPlusStyle is string && data.navPlusStyle.size() <= 32))
@@ -356,7 +359,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'messageId', 'chatId', 'senderId', 'senderName', 'senderAvatar',
-        'recipientId', 'chatVisibility', 'type', 'content', 'mediaUrl',
+        'recipientId', 'chatVisibility', 'type', 'content', 'mediaUrl', 'mediaItems',
         'mediaName', 'mediaSize',
         'duration', 'status', 'likesCount', 'reactionEmoji',
         'replyToId', 'replyToSender', 'replyToText', 'forwardedFromName',
@@ -372,6 +375,7 @@ service cloud.firestore {
       && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
       && data.mediaUrl is string && data.mediaUrl.size() <= 800000
+      && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 10))
       && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 255))
       && (!('mediaSize' in data) || (data.mediaSize is int && data.mediaSize >= 0))
       && data.duration is int && data.duration >= 0 && data.duration <= 3600
@@ -447,7 +451,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'commentId', 'postId', 'authorId', 'authorName', 'authorAvatar',
-        'postVisibility', 'content', 'createdAt'
+        'postVisibility', 'content', 'mediaUrl', 'mediaType', 'createdAt'
       ])
       && isValidId(data.commentId)
       && isValidId(data.postId)
@@ -456,7 +460,13 @@ service cloud.firestore {
       && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
       && data.authorAvatar is string && data.authorAvatar.size() <= 2000
       && data.postVisibility is string && data.postVisibility.size() <= 20 && data.postVisibility in ['public', 'private']
-      && data.content is string && data.content.size() >= 1 && data.content.size() <= 1000
+      && data.content is string && data.content.size() <= 1000
+      && (
+        data.content.size() >= 1
+        || ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() > 0)
+      )
+      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
+      && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['none', 'image', 'gif', 'sticker']))
       && data.createdAt is timestamp;
     }
 
@@ -655,7 +665,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'commentId', 'videoId', 'authorId', 'authorName', 'authorUsername', 'authorAvatar',
-        'content', 'parentCommentId', 'replyToAuthorName',
+        'content', 'mediaUrl', 'mediaType', 'parentCommentId', 'replyToAuthorName',
         'likesCount', 'likedByUserIds', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.commentId)
@@ -666,7 +676,13 @@ service cloud.firestore {
       && data.authorAvatar is string && data.authorAvatar.size() <= 2000
       && data.parentCommentId is string && data.parentCommentId.size() <= 128
       && data.replyToAuthorName is string && data.replyToAuthorName.size() <= 120
-      && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+      && data.content is string && data.content.size() <= 2000
+      && (
+        data.content.size() >= 1
+        || ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() > 0)
+      )
+      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
+      && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['none', 'image', 'gif', 'sticker']))
       && data.likesCount is int && data.likesCount >= 0
       && data.likedByUserIds is list && data.likedByUserIds.size() <= 2000
       && data.createdAt is timestamp
@@ -949,7 +965,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'commentId', 'postId', 'communityId', 'authorId', 'authorName',
-        'authorUsername', 'authorAvatar', 'content', 'createdAt'
+        'authorUsername', 'authorAvatar', 'content', 'mediaUrl', 'mediaType', 'createdAt'
       ])
       && isValidId(data.commentId)
       && isValidId(data.postId)
@@ -959,7 +975,13 @@ service cloud.firestore {
       && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80
       && data.authorUsername is string && data.authorUsername.size() >= 1 && data.authorUsername.size() <= 40
       && data.authorAvatar is string && data.authorAvatar.size() <= 2000
-      && data.content is string && data.content.size() >= 1 && data.content.size() <= 1200
+      && data.content is string && data.content.size() <= 1200
+      && (
+        data.content.size() >= 1
+        || ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() > 0)
+      )
+      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
+      && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['none', 'image', 'gif', 'sticker']))
       && data.createdAt is timestamp;
     }
 
@@ -1393,7 +1415,8 @@ service cloud.firestore {
             'pinHash', 'pinSalt', 'passwordHash', 'passwordSalt',
             'recoveryCodes', 'recoveryCodesUpdatedAtMs',
             'sessionsRevokedBeforeMs', 'latestRecoverySessionId',
-            'twoFactorEnabled', 'qr6CodeEnabled', 'updatedAt'
+            'twoFactorEnabled', 'qr6CodeEnabled',
+            'pinFailedAttempts', 'pinLockoutUntilMs', 'updatedAt'
           ])
           ||
           incoming().diff(existing()).affectedKeys().hasOnly([

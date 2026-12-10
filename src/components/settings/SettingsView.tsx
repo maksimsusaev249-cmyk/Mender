@@ -45,6 +45,7 @@ import {
   QrCode,
   Copy,
   Volume2,
+  LayoutGrid,
 } from 'lucide-react';
 import { ToggleRow } from '../common/Toggle';
 import { usePWAInstall } from '../../utils/usePWAInstall';
@@ -64,6 +65,15 @@ import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { PrivacyLevel, Post, PostComment } from '../../types';
 import {
+  NAV_ITEM_META,
+  parseNavAppearance,
+  sanitizeNavOrder,
+} from '../navigation/MobileNav';
+import { MobileNavCustomizerModal } from '../navigation/MobileNavCustomizerModal';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
+import { normalizeRecoveryCodeInput } from '../../utils/crypto';
+import {
   APP_VERSION_FULL,
   APP_BUILD_NUMBER,
   APP_RELEASE_DATE,
@@ -73,6 +83,7 @@ import {
 
 export const SettingsView: React.FC = () => {
   const {
+    firebaseUser,
     profile,
     privateData,
     isCloudSession,
@@ -85,10 +96,12 @@ export const SettingsView: React.FC = () => {
     customThemeBgColor,
     customThemeBgImage,
     customThemeCardTone,
+    liquidGlassEnabled,
     setThemeMode,
     setCustomThemeBgColor,
     setCustomThemeBgImage,
     setCustomThemeCardTone,
+    setLiquidGlassEnabled,
     blocks,
     updatePublicProfile,
     updatePrivatePreferences,
@@ -96,6 +109,7 @@ export const SettingsView: React.FC = () => {
     setupOrChangePin,
     resetPinWithReauth,
     toggleTwoFactorPin,
+    toggleQr6CodeProtection,
     lockSessionWithPin,
     regenerateRecoveryCodes,
     unblockUser,
@@ -135,11 +149,21 @@ export const SettingsView: React.FC = () => {
     editComment,
     deleteComment,
     toggleLikeComment,
+    refreshPageDataNow,
   } = useChat();
+
+  const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
+    refreshPageDataNow({ force: true })
+  );
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const { isInstallable, isInstalled, isIOS, installApp } = usePWAInstall();
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
+  const [showMobileNavMenuModal, setShowMobileNavMenuModal] = useState(false);
   const [qrLinkSuccessToast, setQrLinkSuccessToast] = useState<string | null>(null);
   const [shortcutCreatedMessage, setShortcutCreatedMessage] = useState<string | null>(null);
   const [installingWindows, setInstallingWindows] = useState(false);
@@ -216,26 +240,56 @@ export const SettingsView: React.FC = () => {
   };
 
   useEffect(() => {
-    const handler = (e: Event) => {
-      const custom = e as CustomEvent<string>;
-      if (custom.detail === 'profile' || custom.detail === 'settings' || custom.detail === 'menu') {
-        setSection(custom.detail);
-        if (custom.detail === 'settings') {
+    const applySectionTarget = (target: string | null | undefined) => {
+      if (!target) return;
+      if (target === 'profile' || target === 'settings' || target === 'menu') {
+        setSection(target);
+        if (target === 'settings') {
           setSettingsSubTab('menu');
         }
       } else if (
-        custom.detail === 'password_2fa' ||
-        custom.detail === 'sessions' ||
-        custom.detail === 'privacy' ||
-        custom.detail === 'appearance' ||
-        custom.detail === 'install_app'
+        target === 'password_2fa' ||
+        target === 'sessions' ||
+        target === 'privacy' ||
+        target === 'appearance' ||
+        target === 'install_app'
       ) {
         setSection('settings');
-        setSettingsSubTab(custom.detail);
+        setSettingsSubTab(target);
       }
     };
+
+    try {
+      const pendingTarget = sessionStorage.getItem('mender_pending_settings_section');
+      if (pendingTarget) {
+        sessionStorage.removeItem('mender_pending_settings_section');
+        applySectionTarget(pendingTarget);
+      }
+      if (sessionStorage.getItem('mender_open_mobile_nav_menu') === '1') {
+        sessionStorage.removeItem('mender_open_mobile_nav_menu');
+        setSection('settings');
+        setSettingsSubTab('appearance');
+        setShowMobileNavMenuModal(true);
+      }
+    } catch {
+      // ignore
+    }
+
+    const handler = (e: Event) => {
+      const custom = e as CustomEvent<string>;
+      applySectionTarget(custom.detail);
+    };
+    const openMobileNavMenuHandler = () => {
+      setSection('settings');
+      setSettingsSubTab('appearance');
+      setShowMobileNavMenuModal(true);
+    };
     window.addEventListener('mender:profile-section', handler);
-    return () => window.removeEventListener('mender:profile-section', handler);
+    window.addEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
+    return () => {
+      window.removeEventListener('mender:profile-section', handler);
+      window.removeEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
+    };
   }, []);
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
@@ -246,15 +300,13 @@ export const SettingsView: React.FC = () => {
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
-  // Password management: по умолчанию текущий пароль (5 попыток), после 5 попыток — защищённый сброс (6-значный код + 2FA PIN/@username + новый пароль от 8 символов + подтверждение)
+  // Password management: по умолчанию текущий пароль (5 попыток), после 5 попыток — проверка через 2FA PIN, код MND-XXXX-XXXX или Google
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmNewPassword, setConfirmNewPassword] = useState('');
   const [failedPasswordAttempts, setFailedPasswordAttempts] = useState(0);
-  const [settingsRecoveryOtp, setSettingsRecoveryOtp] = useState('');
-  const [enteredSettingsOtp, setEnteredSettingsOtp] = useState('');
+  const [enteredSettingsRecoveryCode, setEnteredSettingsRecoveryCode] = useState('');
   const [enteredSettingsPin2FA, setEnteredSettingsPin2FA] = useState('');
-  const [enteredSettingsUsername, setEnteredSettingsUsername] = useState('');
   const [passwordSavedMessage, setPasswordSavedMessage] = useState<string | null>(null);
   const [passwordErrorMessage, setPasswordErrorMessage] = useState<string | null>(null);
 
@@ -408,12 +460,6 @@ export const SettingsView: React.FC = () => {
 
   const isPasswordRecoveryMode = failedPasswordAttempts >= 5;
 
-  const generateSettingsRecoveryOtp = () => {
-    const buf = new Uint32Array(1);
-    crypto.getRandomValues(buf);
-    return String(100000 + (buf[0] % 900000));
-  };
-
   const getPasswordStrengthScore = (pwd: string) => {
     let score = 0;
     if (pwd.length >= 8) score++;
@@ -455,12 +501,10 @@ export const SettingsView: React.FC = () => {
           setFailedPasswordAttempts(nextAttempts);
           setCurrentPassword('');
           if (nextAttempts >= 5) {
-            setSettingsRecoveryOtp(generateSettingsRecoveryOtp());
-            setEnteredSettingsOtp('');
+            setEnteredSettingsRecoveryCode('');
             setEnteredSettingsPin2FA('');
-            setEnteredSettingsUsername('');
             setPasswordErrorMessage(
-              'Использовано 5 из 5 попыток! Включена защищённая проверка для установки нового пароля.'
+              'Использовано 5 из 5 попыток! Включена проверка владельца (2FA PIN, код MND-XXXX-XXXX или Google).'
             );
           } else {
             setPasswordErrorMessage(
@@ -485,17 +529,14 @@ export const SettingsView: React.FC = () => {
     }
     try {
       await changeAccountPassword(newPassword, undefined, confirmNewPassword, true, {
-        otpCode: enteredSettingsOtp,
-        expectedOtpCode: settingsRecoveryOtp,
-        pin2FA: enteredSettingsPin2FA,
-        confirmUsername: enteredSettingsUsername,
+        pin2FA: enteredSettingsPin2FA || undefined,
+        recoveryCode: enteredSettingsRecoveryCode.trim() || undefined,
       });
       setCurrentPassword('');
       setNewPassword('');
       setConfirmNewPassword('');
-      setEnteredSettingsOtp('');
+      setEnteredSettingsRecoveryCode('');
       setEnteredSettingsPin2FA('');
-      setEnteredSettingsUsername('');
       setFailedPasswordAttempts(0);
       setPasswordSavedMessage('Проверка пройдена! Новый надёжный пароль сохранён.');
       setTimeout(() => setPasswordSavedMessage(null), 4000);
@@ -657,8 +698,16 @@ export const SettingsView: React.FC = () => {
   const activeDesktopSettingsTab = settingsSubTab === 'menu' ? 'profile' : settingsSubTab;
 
   return (
-    <div className="flex-1 bg-[#EDEEF0] overflow-y-auto p-3 sm:p-6 text-[#19191A] select-none transition-colors duration-300">
+    <div
+      {...pullHandlers}
+      className="flex-1 bg-[#EDEEF0] overflow-y-auto p-3 sm:p-6 text-[#19191A] select-none transition-colors duration-300"
+    >
       <div className={section === 'settings' ? 'max-w-4xl mx-auto' : 'max-w-[640px] mx-auto'}>
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+        />
         <input
           ref={avatarInputRef}
           type="file"
@@ -1522,13 +1571,13 @@ export const SettingsView: React.FC = () => {
                     },
                     {
                       id: 'appearance' as const,
-                      title: 'Оформление и темы',
+                      title: 'Оформление, темы и панель',
                       subtitle:
                         themeMode === 'light'
-                          ? 'Светлая тема · Фоны чатов'
+                          ? 'Светлая тема · Кнопки панели'
                           : themeMode === 'dark'
-                          ? 'Тёмная тема · Фоны чатов'
-                          : 'Свой фон · Фоны чатов',
+                          ? 'Тёмная тема · Кнопки панели'
+                          : 'Свой фон · Кнопки панели',
                       icon: Palette,
                       color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
                     },
@@ -1636,7 +1685,7 @@ export const SettingsView: React.FC = () => {
                 <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                   {[
                     { id: 'profile' as const, label: 'Профиль' },
-                    { id: 'appearance' as const, label: 'Темы и обои' },
+                    { id: 'appearance' as const, label: 'Темы и панель' },
                     { id: 'password_2fa' as const, label: 'Безопасность' },
                     { id: 'sessions' as const, label: 'Устройства' },
                     { id: 'privacy' as const, label: 'Приватность' },
@@ -1854,7 +1903,7 @@ export const SettingsView: React.FC = () => {
                       </p>
                     </div>
 
-                    <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                    <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
                       <ToggleRow
                         label="Тёмная тема Mender"
                         description="Мгновенное переключение между светлой и тёмной палитрой интерфейса"
@@ -1862,6 +1911,15 @@ export const SettingsView: React.FC = () => {
                         checked={themeMode === 'dark'}
                         onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
                       />
+                      <div className="pt-3 border-t border-[#E1E3E6]">
+                        <ToggleRow
+                          label="Эффект Liquid Glass"
+                          description="Полупрозрачные матовые карточки, мягкие блики и эффект жидкого стекла"
+                          icon={<Sparkles className="w-4 h-4 text-[#0077FF]" />}
+                          checked={liquidGlassEnabled}
+                          onChange={enabled => setLiquidGlassEnabled(enabled)}
+                        />
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-3 gap-2.5">
@@ -2023,6 +2081,53 @@ export const SettingsView: React.FC = () => {
                         <span>Открыть студию обоев</span>
                       </button>
                     </div>
+
+                    {/* КНОПКА МЕНЮ: НАСТРОЙКА НИЖНЕЙ ПАНЕЛИ НАВИГАЦИИ */}
+                    <div className="pt-4 border-t border-[#E1E3E6]">
+                      {(() => {
+                        const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
+                        const navAppearance = parseNavAppearance(privateData?.navButtonShape);
+                        const summaryLabels = activeNavItems
+                          .map(key => NAV_ITEM_META[key]?.label || key)
+                          .join(' · ');
+
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => setShowMobileNavMenuModal(true)}
+                            className="w-full p-3.5 rounded-2xl bg-[#F7F8FA] hover:bg-[#EBF3FF]/70 border border-[#E1E3E6] hover:border-[#0077FF]/45 flex items-center justify-between gap-3 text-left transition-all cursor-pointer group"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <div className="w-10 h-10 rounded-xl bg-[#8B5CF6]/12 text-[#8B5CF6] flex items-center justify-center shrink-0">
+                                <LayoutGrid className="w-5 h-5" />
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-sm font-bold text-[#19191A] group-hover:text-[#0077FF] transition-colors">
+                                    Кнопки нижней панели
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
+                                    {activeNavItems.length} кнопок
+                                  </span>
+                                </div>
+                                <div className="text-xs text-[#818C99]">
+                                  Предпросмотр, порядок кнопок, другие разделы и настройка под себя
+                                </div>
+                                <div className="text-[11px] font-semibold text-[#0077FF] truncate pt-0.5">
+                                  {summaryLabels}
+                                  {!navAppearance.showLabels ? ' · без подписей' : ''}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0 px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] group-hover:border-[#0077FF] text-xs font-bold text-[#0077FF]">
+                              <span>Меню</span>
+                              <ChevronRight className="w-4 h-4" />
+                            </div>
+                          </button>
+                        );
+                      })()}
+                    </div>
                   </div>
                 )}
 
@@ -2066,50 +2171,81 @@ export const SettingsView: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            {Boolean(privateData?.passwordHash) && isPasswordRecoveryMode && (
-                              <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="font-semibold text-[#19191A]">
-                                    Одноразовый защитный код:
-                                  </span>
-                                  <span className="font-mono font-extrabold text-sm text-[#0077FF] tracking-widest">
-                                    {settingsRecoveryOtp}
-                                  </span>
+                            {Boolean(privateData?.passwordHash) && isPasswordRecoveryMode && (() => {
+                              const hasGoogleLinked = Boolean(
+                                firebaseUser &&
+                                  'providerData' in firebaseUser &&
+                                  Array.isArray(firebaseUser.providerData) &&
+                                  firebaseUser.providerData.some(p => p.providerId === 'google.com')
+                              );
+                              return (
+                                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                                  <div className="text-xs font-semibold text-[#19191A]">
+                                    Подтверждение владельца для сброса пароля:
+                                  </div>
+                                  {privateData?.pinHash ? (
+                                    <input
+                                      type="password"
+                                      inputMode="numeric"
+                                      maxLength={8}
+                                      value={enteredSettingsPin2FA}
+                                      onChange={e =>
+                                        setEnteredSettingsPin2FA(e.target.value.replace(/\D/g, ''))
+                                      }
+                                      placeholder="Введите ваш 2FA PIN-код безопасности *"
+                                      className="v7-input font-mono"
+                                    />
+                                  ) : (
+                                    <div className="space-y-2">
+                                      <input
+                                        type="text"
+                                        value={enteredSettingsRecoveryCode}
+                                        onChange={e =>
+                                          setEnteredSettingsRecoveryCode(
+                                            normalizeRecoveryCodeInput(e.target.value)
+                                          )
+                                        }
+                                        placeholder="Одноразовый код MND-XXXX-XXXX *"
+                                        className="v7-input font-mono uppercase tracking-wider"
+                                      />
+                                      {hasGoogleLinked && (
+                                        <button
+                                          type="button"
+                                          disabled={newPassword.length < 8 || newPassword !== confirmNewPassword}
+                                          onClick={async () => {
+                                            setPasswordErrorMessage(null);
+                                            setPasswordSavedMessage(null);
+                                            try {
+                                              await changeAccountPassword(
+                                                newPassword,
+                                                undefined,
+                                                confirmNewPassword,
+                                                true,
+                                                { useGoogleReauth: true }
+                                              );
+                                              setCurrentPassword('');
+                                              setNewPassword('');
+                                              setConfirmNewPassword('');
+                                              setFailedPasswordAttempts(0);
+                                              setPasswordSavedMessage(
+                                                'Личность подтверждена через Google! Новый пароль сохранён.'
+                                              );
+                                            } catch (err: any) {
+                                              setPasswordErrorMessage(
+                                                err?.message || 'Ошибка подтверждения через Google'
+                                              );
+                                            }
+                                          }}
+                                          className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#F2F3F5] border border-[#E1E3E6] text-xs font-semibold text-[#19191A] cursor-pointer disabled:opacity-50"
+                                        >
+                                          Подтвердить через Google и сохранить новый пароль
+                                        </button>
+                                      )}
+                                    </div>
+                                  )}
                                 </div>
-                                <input
-                                  type="text"
-                                  inputMode="numeric"
-                                  maxLength={6}
-                                  value={enteredSettingsOtp}
-                                  onChange={e =>
-                                    setEnteredSettingsOtp(e.target.value.replace(/\D/g, ''))
-                                  }
-                                  placeholder="Введите 6-значный защитный код *"
-                                  className="v7-input font-mono tracking-widest"
-                                />
-                                {privateData?.pinHash ? (
-                                  <input
-                                    type="password"
-                                    inputMode="numeric"
-                                    maxLength={8}
-                                    value={enteredSettingsPin2FA}
-                                    onChange={e =>
-                                      setEnteredSettingsPin2FA(e.target.value.replace(/\D/g, ''))
-                                    }
-                                    placeholder="Введите ваш 2FA PIN-код безопасности *"
-                                    className="v7-input font-mono"
-                                  />
-                                ) : (
-                                  <input
-                                    type="text"
-                                    value={enteredSettingsUsername}
-                                    onChange={e => setEnteredSettingsUsername(e.target.value)}
-                                    placeholder="Подтвердите ваш @username владельца *"
-                                    className="v7-input"
-                                  />
-                                )}
-                              </div>
-                            )}
+                              );
+                            })()}
 
                             <input
                               type="password"
@@ -2263,14 +2399,28 @@ export const SettingsView: React.FC = () => {
                           }
                           onChange={async nextVal => {
                             if (!privateData) return;
-                            setQr6CodeBusy(true);
+                            setPinErrorMessage(null);
                             setQr6CodeSavedMessage(null);
+                            if (!nextVal && hasPin && currentPin.length < 4) {
+                              setPinErrorMessage(
+                                'Чтобы выключить 6-код для QR, сначала введите ваш текущий защитный код в поле ниже.'
+                              );
+                              return;
+                            }
+                            setQr6CodeBusy(true);
                             try {
-                              await updatePrivatePreferences({ qr6CodeEnabled: nextVal });
+                              await toggleQr6CodeProtection(nextVal, currentPin);
+                              if (!nextVal && hasPin) {
+                                setCurrentPin('');
+                              }
                               setQr6CodeSavedMessage(
                                 nextVal
                                   ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
                                   : 'Тумблер выключен: 6-код при входе по QR отключён.'
+                              );
+                            } catch (err: any) {
+                              setPinErrorMessage(
+                                err?.message || 'Не удалось переключить 6-код для QR'
                               );
                             } finally {
                               setQr6CodeBusy(false);
@@ -3362,6 +3512,11 @@ export const SettingsView: React.FC = () => {
           }}
         />
       )}
+
+      <MobileNavCustomizerModal
+        isOpen={showMobileNavMenuModal}
+        onClose={() => setShowMobileNavMenuModal(false)}
+      />
     </div>
   );
 };

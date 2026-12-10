@@ -1,8 +1,10 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { useVideo } from '../../context/VideoContext';
 import { useMusic } from '../../context/MusicContext';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import {
   Search,
   Film,
@@ -31,6 +33,7 @@ import {
   HardDrive,
   Bot,
   Moon,
+  LayoutGrid,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -87,6 +90,7 @@ export const MenuHubView: React.FC = () => {
     openUserProfile,
     startDirectChatWithUser,
     toggleLikePost,
+    refreshPageDataNow,
   } = useChat();
 
   const {
@@ -122,6 +126,14 @@ export const MenuHubView: React.FC = () => {
   const [upcomingNotice, setUpcomingNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
+    refreshPageDataNow({ force: true })
+  );
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const isDark = themeMode === 'dark' || Boolean(privateData?.darkMode);
 
@@ -227,7 +239,14 @@ export const MenuHubView: React.FC = () => {
     }, 30);
   };
 
-  const openSettingsSection = (target: 'profile' | 'settings') => {
+  const openSettingsSection = (
+    target: 'profile' | 'settings' | 'appearance' | 'password_2fa'
+  ) => {
+    try {
+      sessionStorage.setItem('mender_pending_settings_section', target);
+    } catch {
+      // ignore
+    }
     setActiveTab('settings');
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: target }));
@@ -248,11 +267,17 @@ export const MenuHubView: React.FC = () => {
 
     return (
       <div
+        {...pullHandlers}
         className={`flex-1 p-3 sm:p-6 overflow-y-auto select-none transition-colors ${
           isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
         }`}
       >
         <div className="max-w-3xl mx-auto space-y-4">
+          <PullToRefreshBanner
+            pullDistance={pullDistance}
+            isPullRefreshing={isPullRefreshing}
+            pullJustUpdated={pullJustUpdated}
+          />
           <div
             className={`rounded-2xl border p-4 flex items-center justify-between gap-3 shadow-xs ${
               isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
@@ -390,11 +415,17 @@ export const MenuHubView: React.FC = () => {
   if (subSection === 'favorites') {
     return (
       <div
+        {...pullHandlers}
         className={`flex-1 p-3 sm:p-6 overflow-y-auto select-none transition-colors ${
           isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
         }`}
       >
         <div className="max-w-3xl mx-auto space-y-4">
+          <PullToRefreshBanner
+            pullDistance={pullDistance}
+            isPullRefreshing={isPullRefreshing}
+            pullJustUpdated={pullJustUpdated}
+          />
           <div
             className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
               isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
@@ -844,6 +875,25 @@ export const MenuHubView: React.FC = () => {
             window.dispatchEvent(new CustomEvent('mender:open-wallpapers'));
           },
         },
+        {
+          id: 'mobile_nav_editor',
+          title: 'Кнопки нижней панели',
+          subtitle: 'Предпросмотр, порядок, выбор разделов и стиль',
+          icon: LayoutGrid,
+          color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
+          meta: 'Открыть меню',
+          onClick: () => {
+            try {
+              sessionStorage.setItem('mender_open_mobile_nav_menu', '1');
+            } catch {
+              // ignore
+            }
+            openSettingsSection('appearance');
+            setTimeout(() => {
+              window.dispatchEvent(new CustomEvent('mender:open-mobile-nav-menu'));
+            }, 40);
+          },
+        },
       ],
     },
   ];
@@ -860,11 +910,17 @@ export const MenuHubView: React.FC = () => {
 
   return (
     <div
+      {...pullHandlers}
       className={`flex-1 overflow-y-auto p-3 sm:p-6 select-none transition-colors duration-200 ${
         isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
       }`}
     >
       <div className="max-w-4xl mx-auto space-y-5 pb-8">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+        />
         {/* Top Profile & Quick Status Banner */}
         <div
           className={`rounded-2xl border p-4 flex items-center justify-between gap-3 flex-wrap shadow-xs ${

@@ -285,6 +285,7 @@ interface ChatContextType {
   lastSyncedAt: number | null;
   checkNetworkNow: () => Promise<boolean>;
   syncOfflineOutboxNow: () => Promise<void>;
+  refreshPageDataNow: (opts?: { force?: boolean }) => Promise<void>;
   retryOutboxMessage: (messageId: string) => Promise<void>;
   discardOutboxMessage: (messageId: string) => Promise<void>;
   // Actions
@@ -384,7 +385,15 @@ interface ChatContextType {
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
 
 export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, privateData, isAuthReady, isCloudSession, isEmailVerificationPending } = useAuth();
+  const {
+    firebaseUser,
+    profile,
+    privateData,
+    isAuthReady,
+    isCloudSession,
+    isEmailVerificationPending,
+    verifySecurityPinAction,
+  } = useAuth();
   const hasCloudAuth = Boolean(
     isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
   );
@@ -501,6 +510,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const syncOutboxTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const notifiedMsgKeysRef = useRef<Set<string>>(new Set());
   const isCheckingNetworkRef = useRef<boolean>(false);
+  const isRefreshingPageRef = useRef<boolean>(false);
+  const lastAutoRefreshMsRef = useRef<number>(0);
   const wasOfflineRef = useRef<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -607,6 +618,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const onVisibilityChange = () => {
       if (typeof document !== 'undefined' && !document.hidden) {
         setVisibilityTick(t => t + 1);
+        window.dispatchEvent(new CustomEvent('mender:visibility-resume'));
       }
     };
     const onOriginChanged = (e: Event) => {
@@ -3044,6 +3056,95 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
   }, []);
 
+  const refreshPageDataNow = useCallback(
+    async (opts?: { force?: boolean }) => {
+      const now = Date.now();
+      if (!opts?.force && now - lastAutoRefreshMsRef.current < 12000) {
+        return;
+      }
+      if (isRefreshingPageRef.current) return;
+      isRefreshingPageRef.current = true;
+      lastAutoRefreshMsRef.current = now;
+
+      try {
+        if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !import.meta.env.DEV) {
+          navigator.serviceWorker
+            .getRegistration()
+            .then(reg => reg?.update())
+            .catch(() => {});
+        }
+
+        const onlineNow = await checkNetworkNow();
+        const uid = firebaseUser?.uid;
+
+        if (onlineNow && uid && hasCloudAuth) {
+          await enableNetwork(db).catch(() => {});
+          await syncOfflineOutboxNow().catch(() => {});
+
+          const [pubSnap, ownSnap] = await Promise.all([
+            getDocs(
+              query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(100))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'posts'), where('authorId', '==', uid), limit(100))
+            ).catch(() => null),
+          ]);
+
+          if (pubSnap || ownSnap) {
+            const mergedMap = new Map<string, Post>();
+            pubSnap?.docs.forEach(d => {
+              const p = d.data() as Post;
+              if (p?.postId) mergedMap.set(p.postId, p);
+            });
+            ownSnap?.docs.forEach(d => {
+              const p = d.data() as Post;
+              if (p?.postId) mergedMap.set(p.postId, p);
+            });
+            if (mergedMap.size > 0) {
+              setPosts(prev => {
+                const combined = new Map<string, Post>();
+                prev.forEach(p => {
+                  if (p?.postId) combined.set(p.postId, p);
+                });
+                mergedMap.forEach((p, id) => combined.set(id, p));
+                return Array.from(combined.values()).sort((a, b) => {
+                  const ta = extractTimestampMs(a.createdAt, a.postId);
+                  const tb = extractTimestampMs(b.createdAt, b.postId);
+                  return tb - ta;
+                });
+              });
+            }
+          }
+          setLastSyncedAt(Date.now());
+        }
+
+        setVisibilityTick(t => t + 1);
+        window.dispatchEvent(new CustomEvent('mender:app-refreshed'));
+      } finally {
+        isRefreshingPageRef.current = false;
+      }
+    },
+    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, syncOfflineOutboxNow]
+  );
+
+  // Automatically refresh page data on app entry and when returning to the app
+  useEffect(() => {
+    if (!firebaseUser?.uid || !profile) return;
+    void refreshPageDataNow();
+
+    const handleResume = () => {
+      void refreshPageDataNow();
+    };
+    window.addEventListener('mender:visibility-resume', handleResume);
+    window.addEventListener('pageshow', handleResume);
+    window.addEventListener('online', handleResume);
+    return () => {
+      window.removeEventListener('mender:visibility-resume', handleResume);
+      window.removeEventListener('pageshow', handleResume);
+      window.removeEventListener('online', handleResume);
+    };
+  }, [firebaseUser?.uid, profile, refreshPageDataNow]);
+
   // Automatically flush offline outbox whenever network returns or pending items exist
   useEffect(() => {
     if (!isOnline || !firebaseUser?.uid || !profile || !hasCloudAuth) return;
@@ -3132,12 +3233,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         digitsOnly.length <= 8 &&
         (cmd === digitsOnly || cmd.startsWith('код ') || cmd.startsWith('code ') || cmd.startsWith('пин '))
       ) {
-        const pinValid = await verifyPinHash(
-          digitsOnly,
-          String(privateData?.pinSalt || ''),
-          String(privateData?.pinHash || '')
-        );
-        if (pinValid) {
+        const pinRes = await verifySecurityPinAction(digitsOnly);
+        if (pinRes.ok) {
           const otp = generateSecurity6Code();
           await sendSecurityBotMessage({
             uid: myUid,
@@ -3154,10 +3251,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await sendSecurityBotMessage({
             uid: myUid,
             messageIdPrefix: 'msg_alert',
-            lastPreviewText: '🚨 Неверный защитный 6-код!',
-            content:
-              `🚨 Введён неверный защитный код (2FA PIN)!\n\n` +
-              `Доступ к генерации резервного кода отклонён. Проверьте ваш 6-значный код в разделе Настройки → Пароль и 2FA.`,
+            lastPreviewText: pinRes.locked
+              ? `⏳ Превышен лимит попыток (пауза ${pinRes.lockoutSecondsLeft} с)`
+              : '🚨 Неверный защитный 6-код!',
+            content: pinRes.locked
+              ? `⏳ Сработала защита от перебора 2FA PIN!\n\nСлишком много неверных попыток подряд. Проверка заблокирована на ${pinRes.lockoutSecondsLeft} сек.`
+              : `🚨 Введён неверный защитный код (2FA PIN)! Осталось попыток: ${pinRes.attemptsLeft}.\n\nДоступ к генерации резервного кода отклонён. Проверьте ваш 6-значный код в разделе Настройки → Пароль и 2FA.`,
           });
         }
       } else if (cmd === 'код' || cmd === 'code' || cmd.includes('6-код') || cmd.includes('пин')) {
@@ -5611,6 +5710,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         lastSyncedAt,
         checkNetworkNow,
         syncOfflineOutboxNow,
+        refreshPageDataNow,
         retryOutboxMessage,
         discardOutboxMessage,
         setActiveTab,

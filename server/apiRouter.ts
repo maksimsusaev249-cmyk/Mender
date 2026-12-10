@@ -816,7 +816,7 @@ async function issueApprovedQrSessionResponse(params: {
       email: privDoc?.email || '',
       displayName: pubDoc.displayName,
       photoURL: pubDoc.avatarUrl,
-      requires2FaPin: Boolean(privDoc?.pinHash),
+      requires2FaPin: Boolean(privDoc?.pinHash && privDoc?.twoFactorEnabled !== false),
     });
   }
 
@@ -840,7 +840,7 @@ async function issueApprovedQrSessionResponse(params: {
     email: snapshot.email,
     displayName: snapshot.displayName,
     photoURL: snapshot.avatarUrl,
-    requires2FaPin: Boolean(snapshot.pinHash),
+    requires2FaPin: Boolean(snapshot.pinHash && snapshot.twoFactorEnabled !== false),
     sessionProfile: snapshot,
   });
 }
@@ -1617,17 +1617,14 @@ async function handleApiRequestInner(
           },
           ['passwordHash', 'passwordSalt', 'updatedAt']
         );
-      } else if (privDoc && rawPassword.length >= 6) {
-        const pwdSalt = generateSaltHex(16);
-        const pwdHash = await hashPasswordServer(rawPassword, pwdSalt);
-        await db.setDoc(
-          `users_private/${uid}`,
+      } else {
+        return jsonResponse(
           {
-            passwordHash: pwdHash,
-            passwordSalt: pwdSalt,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            error:
+              'Для этого аккаунта ещё не задан пароль входа. Войдите через Google, SMS или QR-код и установите пароль в настройках.',
+            code: 'PASSWORD_NOT_SET',
           },
-          ['passwordHash', 'passwordSalt', 'updatedAt']
+          403
         );
       }
 

@@ -346,7 +346,25 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       () => {}
     );
 
+    const handleRefreshCatalog = () => {
+      void Promise.all([
+        getDocs(query(collection(db, 'communities'), where('visibility', '==', 'public'), limit(120))).catch(() => null),
+        getDocs(query(collection(db, 'communities'), where('ownerId', '==', uid), limit(50))).catch(() => null),
+      ]).then(([pSnap, oSnap]) => {
+        if (pSnap) {
+          setPublicCommunities(
+            pSnap.docs.map((d) => d.data() as Community).filter((c) => c.status !== 'suspended')
+          );
+        }
+        if (oSnap) {
+          setOwnedCommunities(oSnap.docs.map((d) => d.data() as Community));
+        }
+      });
+    };
+    window.addEventListener('mender:app-refreshed', handleRefreshCatalog);
+
     return () => {
+      window.removeEventListener('mender:app-refreshed', handleRefreshCatalog);
       unsubPub();
       unsubOwn();
       unsubOfficial();
@@ -642,7 +660,27 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSelectedAuditLogs([]);
     }
 
+    const handleRefreshSelected = () => {
+      void Promise.all([
+        getDocs(postsQ).catch(() => null),
+        getDocs(foldersQ).catch(() => null),
+      ]).then(([pSnap, fSnap]) => {
+        if (pSnap) {
+          setSelectedPosts(pSnap.docs.map((d) => d.data() as CommunityPost));
+        }
+        if (fSnap) {
+          setSelectedFolders(
+            fSnap.docs
+              .map((d) => d.data() as CommunityFolder)
+              .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+          );
+        }
+      });
+    };
+    window.addEventListener('mender:app-refreshed', handleRefreshSelected);
+
     return () => {
+      window.removeEventListener('mender:app-refreshed', handleRefreshSelected);
       unsubPosts();
       unsubFolders();
       unsubMembers();

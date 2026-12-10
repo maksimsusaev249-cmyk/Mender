@@ -151,8 +151,18 @@ export const AuthScreen: React.FC = () => {
   // PIN verification state
   const [pinAttempt, setPinAttempt] = useState('');
   const [isResettingForgotPin, setIsResettingForgotPin] = useState(false);
-  const [forgotPinOwnerConfirm, setForgotPinOwnerConfirm] = useState('');
+  const [forgotPinMethod, setForgotPinMethod] = useState<
+    'password' | 'recovery_code' | 'trusted_device' | null
+  >(null);
+  const [forgotPinRecoveryCode, setForgotPinRecoveryCode] = useState('');
   const [forgotPinPasswordConfirm, setForgotPinPasswordConfirm] = useState('');
+  const [pinTrustedChallenge, setPinTrustedChallenge] = useState<RecoveryChallengeInfo | null>(
+    null
+  );
+  const [pinTrustedStatus, setPinTrustedStatus] = useState<
+    'idle' | 'starting' | 'pending' | 'approved' | 'rejected' | 'expired' | 'no_devices' | 'error'
+  >('idle');
+  const [pinTrustedDeviceLabel, setPinTrustedDeviceLabel] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
 
@@ -239,6 +249,69 @@ export const AuthScreen: React.FC = () => {
       window.clearInterval(timer);
     };
   }, [entryScreen, forgotStep, forgotMethod, forgotChallenge, forgotTrustedStatus]);
+
+  // Poll trusted-device approval when resetting forgotten 6-code from Lock Screen
+  useEffect(() => {
+    if (
+      !isResettingForgotPin ||
+      forgotPinMethod !== 'trusted_device' ||
+      !pinTrustedChallenge ||
+      pinTrustedStatus !== 'pending' ||
+      pinTrustedChallenge.authMode === 'local'
+    ) {
+      return;
+    }
+
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const res = await pollPasswordRecoveryStatus(
+          pinTrustedChallenge.challengeId,
+          pinTrustedChallenge.recoverySecret
+        );
+        if (cancelled) return;
+        if (res.status === 'approved') {
+          setPinTrustedStatus('approved');
+          setPinTrustedDeviceLabel(
+            res.approvedDevice ? res.approvedDevice : 'Доверенное устройство'
+          );
+          try {
+            await resetPinWithReauth(undefined, {
+              trustedDeviceChallenge: {
+                challengeId: pinTrustedChallenge.challengeId,
+                recoverySecret: pinTrustedChallenge.recoverySecret,
+              },
+            });
+            setIsResettingForgotPin(false);
+            setForgotPinMethod(null);
+            setPinTrustedChallenge(null);
+          } catch (err: any) {
+            setPinTrustedStatus('error');
+            setLocalError(
+              err?.message || 'Не удалось отключить 6-код после подтверждения устройством.'
+            );
+          }
+        } else if (res.status === 'rejected') {
+          setPinTrustedStatus('rejected');
+          setLocalError('Владелец отклонил запрос сброса на доверенном устройстве.');
+        } else if (res.status === 'expired') {
+          setPinTrustedStatus('expired');
+          setLocalError('Срок действия запроса на доверенном устройстве истёк.');
+        } else if (res.status === 'locked') {
+          setPinTrustedStatus('error');
+          setLocalError('Восстановление временно заблокировано.');
+        }
+      } catch {
+        // non-fatal poll failure
+      }
+    };
+
+    const timer = window.setInterval(poll, 2000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [isResettingForgotPin, forgotPinMethod, pinTrustedChallenge, pinTrustedStatus]);
 
   const cancelCurrentActiveQrSession = async () => {
     const cur = activeQrSessionRef.current;
@@ -596,6 +669,12 @@ export const AuthScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setLocalError(null);
+                  setForgotPinMethod(null);
+                  setPinTrustedChallenge(null);
+                  setPinTrustedStatus('idle');
+                  setPinTrustedDeviceLabel('');
+                  setForgotPinRecoveryCode('');
+                  setForgotPinPasswordConfirm('');
                   setIsResettingForgotPin(prev => !prev);
                 }}
                 className="w-full py-2 px-3 rounded-xl text-xs font-semibold text-[#0077FF] hover:bg-[#E5F1FF]/60 transition-colors cursor-pointer"
@@ -615,63 +694,362 @@ export const AuthScreen: React.FC = () => {
             </div>
           </form>
 
-          {isResettingForgotPin && (
-            <div className="mt-3 p-3.5 rounded-2xl bg-[#F7F9FC] border border-[#DCE4F0] space-y-2.5">
-              <div className="text-xs font-bold text-[#19191A]">
-                Сброс забытого 6-кода (для владельца аккаунта)
-              </div>
-              <p className="text-[11px] text-[#626D7A] leading-relaxed">
-                Чтобы отключить забытый 6-код и войти в аккаунт, подтвердите ваш{' '}
-                <span className="font-semibold text-[#19191A]">
-                  @{profile?.username || 'username'}
-                </span>{' '}
-                (или почту аккаунта) либо пароль от аккаунта:
-              </p>
-              <input
-                type="text"
-                value={forgotPinOwnerConfirm}
-                onChange={e => setForgotPinOwnerConfirm(e.target.value)}
-                placeholder={`Введите @${profile?.username || 'username'} или Email`}
-                className="v7-input text-xs"
-              />
-              {privateData?.passwordHash && (
-                <input
-                  type="password"
-                  value={forgotPinPasswordConfirm}
-                  onChange={e => setForgotPinPasswordConfirm(e.target.value)}
-                  placeholder="Пароль от аккаунта (необязательно, если ввели @username)"
-                  className="v7-input text-xs"
-                />
-              )}
-              <button
-                type="button"
-                disabled={
-                  isLoading ||
-                  (!forgotPinOwnerConfirm.trim() && !forgotPinPasswordConfirm.trim())
+          {isResettingForgotPin && (() => {
+            const hasGoogleLinked = Boolean(
+              firebaseUser &&
+                'providerData' in firebaseUser &&
+                Array.isArray(firebaseUser.providerData) &&
+                firebaseUser.providerData.some(p => p.providerId === 'google.com')
+            );
+            const unusedCodesCount = (privateData?.recoveryCodes || []).filter(c => !c.used).length;
+
+            const handleStartTrustedDeviceReset = async () => {
+              setLocalError(null);
+              setForgotPinMethod('trusted_device');
+              setPinTrustedChallenge(null);
+              setPinTrustedDeviceLabel('');
+              setPinTrustedStatus('starting');
+
+              const cleanUsername = String(profile?.username || '')
+                .trim()
+                .replace(/^@/, '')
+                .toLowerCase();
+              const secondaryVal = String(
+                privateData?.email ||
+                  firebaseUser?.email ||
+                  profile?.displayName ||
+                  firebaseUser?.displayName ||
+                  ''
+              ).trim();
+
+              if (!cleanUsername || !secondaryVal) {
+                setPinTrustedStatus('no_devices');
+                return;
+              }
+
+              try {
+                const info = await requestPasswordRecoveryChallenge({
+                  username: cleanUsername,
+                  secondaryValue: secondaryVal,
+                });
+                setPinTrustedChallenge(info);
+                if (info.hasTrustedDevices && info.authMode !== 'local') {
+                  setPinTrustedStatus('pending');
+                } else {
+                  setPinTrustedStatus('no_devices');
                 }
-                onClick={async () => {
-                  setLocalError(null);
-                  setIsLoading(true);
-                  try {
-                    await resetPinWithReauth(undefined, {
-                      confirmIdentifier: forgotPinOwnerConfirm,
-                      accountPassword: forgotPinPasswordConfirm,
-                    });
-                    setIsResettingForgotPin(false);
-                    setForgotPinOwnerConfirm('');
-                    setForgotPinPasswordConfirm('');
-                  } catch (err: any) {
-                    setLocalError(err?.message || 'Не удалось сбросить защитный 6-код');
-                  } finally {
-                    setIsLoading(false);
-                  }
-                }}
-                className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066DD] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
-              >
-                Отключить забытый 6-код и войти
-              </button>
-            </div>
-          )}
+              } catch (err: any) {
+                setPinTrustedStatus('error');
+                setLocalError(
+                  err?.message || 'Не удалось отправить запрос на доверенное устройство'
+                );
+              }
+            };
+
+            return (
+              <div className="mt-3 p-3.5 rounded-2xl bg-[#F7F9FC] border border-[#DCE4F0] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="text-xs font-bold text-[#19191A]">
+                    {forgotPinMethod === null
+                      ? 'Сброс забытого 6-кода'
+                      : forgotPinMethod === 'password'
+                      ? 'Подтверждение паролем'
+                      : forgotPinMethod === 'recovery_code'
+                      ? 'Одноразовый код MND'
+                      : 'Доверенное устройство'}
+                  </div>
+                  {forgotPinMethod !== null && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLocalError(null);
+                        setForgotPinMethod(null);
+                        setPinTrustedStatus('idle');
+                        setPinTrustedChallenge(null);
+                      }}
+                      className="text-[11px] font-semibold text-[#0077FF] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                    >
+                      <ArrowLeft className="w-3 h-3" />
+                      <span>Назад</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* ПЕРВОЕ МЕНЮ: 3 кнопки — Пароль, Одноразовый код, Доверенное устройство */}
+                {forgotPinMethod === null && (
+                  <div className="space-y-2">
+                    <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                      Выберите способ подтверждения владельца, чтобы отключить забытый 6-код:
+                    </p>
+
+                    <button
+                      type="button"
+                      disabled={isLockedOut}
+                      onClick={() => {
+                        setLocalError(null);
+                        setForgotPinMethod('password');
+                      }}
+                      className="w-full p-3 rounded-xl bg-white hover:bg-[#E5F1FF]/60 border border-[#DCE4F0] flex items-center gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                        <Lock className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[#19191A]">Пароль</div>
+                        <div className="text-[11px] text-[#626D7A] truncate">
+                          {privateData?.passwordHash
+                            ? 'Ввести пароль от аккаунта'
+                            : hasGoogleLinked
+                            ? 'Подтвердить через Google-аккаунт'
+                            : 'Пароль от аккаунта'}
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isLockedOut}
+                      onClick={() => {
+                        setLocalError(null);
+                        setForgotPinMethod('recovery_code');
+                      }}
+                      className="w-full p-3 rounded-xl bg-white hover:bg-[#E5F1FF]/60 border border-[#DCE4F0] flex items-center gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                        <KeyRound className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[#19191A]">Одноразовый код</div>
+                        <div className="text-[11px] text-[#626D7A] truncate">
+                          Резервный код MND-XXXX-XXXX (доступно: {unusedCodesCount})
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isLockedOut}
+                      onClick={() => {
+                        void handleStartTrustedDeviceReset();
+                      }}
+                      className="w-full p-3 rounded-xl bg-white hover:bg-[#E5F1FF]/60 border border-[#DCE4F0] flex items-center gap-3 text-left transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <div className="w-9 h-9 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                        <Smartphone className="w-4 h-4" />
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-bold text-[#19191A]">Доверенное устройство</div>
+                        <div className="text-[11px] text-[#626D7A] truncate">
+                          Подтвердить вход на другом вашем устройстве
+                        </div>
+                      </div>
+                      <ArrowRight className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    </button>
+                  </div>
+                )}
+
+                {/* СПОСОБ 1: ПАРОЛЬ (или Google при входе без пароля) */}
+                {forgotPinMethod === 'password' && (
+                  <div className="space-y-2.5">
+                    {privateData?.passwordHash ? (
+                      <>
+                        <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                          Введите пароль от вашего аккаунта для отключения 6-кода:
+                        </p>
+                        <input
+                          type="password"
+                          disabled={isLockedOut}
+                          value={forgotPinPasswordConfirm}
+                          onChange={e => setForgotPinPasswordConfirm(e.target.value)}
+                          placeholder="Пароль от аккаунта *"
+                          className="v7-input text-xs disabled:opacity-50"
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            isLoading || isLockedOut || !forgotPinPasswordConfirm.trim()
+                          }
+                          onClick={async () => {
+                            setLocalError(null);
+                            setIsLoading(true);
+                            try {
+                              await resetPinWithReauth(undefined, {
+                                accountPassword: forgotPinPasswordConfirm,
+                              });
+                              setIsResettingForgotPin(false);
+                              setForgotPinMethod(null);
+                              setForgotPinPasswordConfirm('');
+                            } catch (err: any) {
+                              setLocalError(
+                                err?.message || 'Не удалось сбросить защитный 6-код'
+                              );
+                            } finally {
+                              setIsLoading(false);
+                            }
+                          }}
+                          className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066DD] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {isLockedOut
+                            ? `Заблокировано (${pinLockoutSecondsLeft} с)`
+                            : 'Подтвердить пароль и отключить 6-код'}
+                        </button>
+                      </>
+                    ) : (
+                      <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                        Для этого аккаунта не задан пароль входа.{' '}
+                        {hasGoogleLinked
+                          ? 'Подтвердите личность через Google:'
+                          : 'Используйте «Одноразовый код» или «Доверенное устройство».'}
+                      </p>
+                    )}
+
+                    {hasGoogleLinked && (
+                      <button
+                        type="button"
+                        disabled={isLoading || isLockedOut}
+                        onClick={async () => {
+                          setLocalError(null);
+                          setIsLoading(true);
+                          try {
+                            await resetPinWithReauth(undefined, { useGoogleReauth: true });
+                            setIsResettingForgotPin(false);
+                            setForgotPinMethod(null);
+                            setForgotPinPasswordConfirm('');
+                          } catch (err: any) {
+                            setLocalError(
+                              err?.message || 'Не удалось подтвердить вход через Google'
+                            );
+                          } finally {
+                            setIsLoading(false);
+                          }
+                        }}
+                        className="w-full py-2.5 px-3 rounded-xl bg-white hover:bg-[#F2F3F5] text-[#19191A] border border-[#DCE4F0] text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        Подтвердить личность через Google
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* СПОСОБ 2: ОДНОРАЗОВЫЙ КОД MND-XXXX-XXXX */}
+                {forgotPinMethod === 'recovery_code' && (
+                  <div className="space-y-2.5">
+                    <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                      Введите один из ваших одноразовых резервных кодов{' '}
+                      <span className="font-mono font-semibold text-[#19191A]">
+                        MND-XXXX-XXXX
+                      </span>
+                      :
+                    </p>
+                    <input
+                      type="text"
+                      disabled={isLockedOut}
+                      value={forgotPinRecoveryCode}
+                      onChange={e =>
+                        setForgotPinRecoveryCode(normalizeRecoveryCodeInput(e.target.value))
+                      }
+                      placeholder="MND-XXXX-XXXX"
+                      className="v7-input text-xs font-mono tracking-wider uppercase disabled:opacity-50"
+                      autoFocus
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        isLoading || isLockedOut || !forgotPinRecoveryCode.trim()
+                      }
+                      onClick={async () => {
+                        setLocalError(null);
+                        setIsLoading(true);
+                        try {
+                          await resetPinWithReauth(undefined, {
+                            recoveryCode: forgotPinRecoveryCode.trim(),
+                          });
+                          setIsResettingForgotPin(false);
+                          setForgotPinMethod(null);
+                          setForgotPinRecoveryCode('');
+                        } catch (err: any) {
+                          setLocalError(err?.message || 'Неверный резервный код');
+                        } finally {
+                          setIsLoading(false);
+                        }
+                      }}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066DD] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      {isLockedOut
+                        ? `Заблокировано (${pinLockoutSecondsLeft} с)`
+                        : 'Подтвердить код и отключить 6-код'}
+                    </button>
+                  </div>
+                )}
+
+                {/* СПОСОБ 3: ДОВЕРЕННОЕ УСТРОЙСТВО */}
+                {forgotPinMethod === 'trusted_device' && (
+                  <div className="space-y-2.5 text-center py-1">
+                    {pinTrustedStatus === 'starting' && (
+                      <div className="flex flex-col items-center gap-2 py-2">
+                        <Loader2 className="w-6 h-6 animate-spin text-[#0077FF]" />
+                        <span className="text-xs font-medium text-[#626D7A]">
+                          Отправляем запрос на доверенные устройства...
+                        </span>
+                      </div>
+                    )}
+
+                    {pinTrustedStatus === 'pending' && pinTrustedChallenge && (
+                      <div className="space-y-2">
+                        <div className="w-10 h-10 rounded-xl bg-[#E5F1FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                          <Loader2 className="w-5 h-5 animate-spin" />
+                        </div>
+                        <div className="text-xs font-bold text-[#19191A]">
+                          Ожидаем подтверждения ({pinTrustedChallenge.trustedDevicesCount} устр.)
+                        </div>
+                        <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                          Откройте Mender на другом устройстве, где выполнен вход в аккаунт, и подтвердите сброс.
+                        </p>
+                      </div>
+                    )}
+
+                    {pinTrustedStatus === 'approved' && (
+                      <div className="space-y-1.5 py-1">
+                        <CheckCircle2 className="w-8 h-8 text-[#4BB34B] mx-auto" />
+                        <div className="text-xs font-bold text-[#19191A]">
+                          Подтверждено: {pinTrustedDeviceLabel}
+                        </div>
+                      </div>
+                    )}
+
+                    {(pinTrustedStatus === 'no_devices' ||
+                      pinTrustedStatus === 'rejected' ||
+                      pinTrustedStatus === 'expired' ||
+                      pinTrustedStatus === 'error') && (
+                      <div className="space-y-2">
+                        <p className="text-[11px] text-[#626D7A] leading-relaxed">
+                          {pinTrustedStatus === 'no_devices'
+                            ? 'Нет других активных доверенных устройств. Выберите «Пароль» или «Одноразовый код».'
+                            : pinTrustedStatus === 'rejected'
+                            ? 'Запрос отклонён доверенным устройством.'
+                            : pinTrustedStatus === 'expired'
+                            ? 'Время ожидания истекло.'
+                            : 'Не удалось связаться с доверенным устройством.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            void handleStartTrustedDeviceReset();
+                          }}
+                          className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#F2F3F5] border border-[#DCE4F0] text-xs font-semibold text-[#0077FF] cursor-pointer"
+                        >
+                          Повторить запрос
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
     );

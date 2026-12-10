@@ -33,6 +33,8 @@ import { Avatar } from '../common/Avatar';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { listChatDrafts } from '../../utils/offlineSync';
 import { Chat } from '../../types';
+import { usePullToRefresh } from '../../utils/usePullToRefresh';
+import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 
 interface ChatMenuState {
   chat: Chat;
@@ -53,8 +55,17 @@ export const ChatList: React.FC = () => {
     toggleArchiveChat,
     deleteChatForMe,
     deleteChatForBoth,
+    refreshPageDataNow,
   } = useChat();
   const { profile, isUserBlocked } = useAuth();
+
+  const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
+    refreshPageDataNow({ force: true })
+  );
+
+  useEffect(() => {
+    void refreshPageDataNow();
+  }, [refreshPageDataNow]);
 
   const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel'>('all');
   const [localQuery, setLocalQuery] = useState('');
@@ -497,7 +508,13 @@ export const ChatList: React.FC = () => {
       </div>
 
       {/* Main Scrollable Chat Feed */}
-      <div className="flex-1 overflow-y-auto py-1.5">
+      <div {...pullHandlers} className="flex-1 overflow-y-auto py-1.5">
+        <PullToRefreshBanner
+          pullDistance={pullDistance}
+          isPullRefreshing={isPullRefreshing}
+          pullJustUpdated={pullJustUpdated}
+          className="px-2"
+        />
         {/* Archive Folder Banner */}
         {!showArchiveView && archivedUnblockedChats.length > 0 && !normalizedQuery && (
           <button
