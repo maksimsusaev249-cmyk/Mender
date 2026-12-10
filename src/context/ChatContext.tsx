@@ -44,6 +44,7 @@ import {
   CustomWallpaper,
   CustomSticker,
   ProfileFolder,
+  MessageMediaItem,
 } from '../types';
 import { sanitizeId, deriveUidFromEmail, verifyPinHash } from '../utils/crypto';
 import {
@@ -326,6 +327,7 @@ interface ChatContextType {
     content: string;
     type?: MessageType;
     mediaBlobOrFile?: Blob | File | null;
+    mediaItems?: { file: File; type: 'image' | 'video' }[];
     mediaUrl?: string;
     mediaName?: string;
     mediaSize?: number;
@@ -3184,6 +3186,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     content: string;
     type?: MessageType;
     mediaBlobOrFile?: Blob | File | null;
+    mediaItems?: { file: File; type: 'image' | 'video' }[];
     mediaUrl?: string;
     mediaName?: string;
     mediaSize?: number;
@@ -3194,12 +3197,54 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !profile || !activeChat) return;
     const myUid = firebaseUser.uid;
     const chatId = activeChat.chatId;
-    const msgType: MessageType = params.type || 'text';
     const messageId = sanitizeId(`msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     const recipientId =
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
-    const cleanContent = (params.content || 'Медиасообщение').trim().slice(0, 4000);
     const createdAtMs = Date.now();
+    const msgType: MessageType = params.type || 'text';
+
+    // If multi-media files array provided (up to 10), upload in parallel and pack mediaItems
+    let finalMediaUrl = params.mediaUrl || '';
+    let finalMsgType: MessageType = params.type || 'text';
+    let computedMediaItems: MessageMediaItem[] | undefined = undefined;
+
+    if (params.mediaItems && params.mediaItems.length > 0) {
+      const filesToUpload = params.mediaItems.slice(0, 10);
+      const perFileMaxChars = Math.min(760000, Math.floor(640000 / Math.max(1, filesToUpload.length)));
+      const uploadedResults = await Promise.all(
+        filesToUpload.map(async item => {
+          const isVid = item.type === 'video';
+          const folder = isVid ? 'messages' : 'messages';
+          const fname = item.file.name || (isVid ? 'video.mp4' : 'photo.jpg');
+          const url = await uploadMediaFile(item.file, myUid, folder, fname, perFileMaxChars);
+          return {
+            url: url.slice(0, 800000),
+            type: item.type,
+            name: fname.slice(0, 255),
+            size: item.file.size || 0,
+          };
+        })
+      );
+      computedMediaItems = uploadedResults;
+      finalMediaUrl = uploadedResults[0]?.url || '';
+      const hasImages = uploadedResults.some(r => r.type === 'image');
+      finalMsgType = hasImages ? 'image' : 'video';
+    } else {
+      finalMsgType = params.type || 'text';
+    }
+
+    const cleanContent = (
+      params.content ||
+      (computedMediaItems && computedMediaItems.length > 1
+        ? `Медиаальбом (${computedMediaItems.length} файла)`
+        : finalMsgType === 'video'
+        ? 'Видеозапись'
+        : finalMsgType === 'image'
+        ? 'Фотография'
+        : 'Медиасообщение')
+    )
+      .trim()
+      .slice(0, 4000);
 
     // Interactive command handling inside Mender Безопасность
     if (chatId.startsWith('chat_system_security_')) {
@@ -4829,12 +4874,36 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       chat.type === 'group'
         ? activeChatMembers.filter(m => m.userId !== myUid)
         : [];
-    const primaryCalleeId =
-      chat.type === 'group' && groupPeerMembers.length > 0
-        ? groupPeerMembers[0].userId
-        : chat.ownerId === myUid
-        ? chat.peerUserId || myUid
-        : chat.ownerId;
+    let primaryCalleeId = '';
+    if (chat.type === 'group' && groupPeerMembers.length > 0) {
+      primaryCalleeId = groupPeerMembers[0].userId;
+    } else {
+      if (chat.peerUserId && chat.peerUserId !== myUid) {
+        primaryCalleeId = chat.peerUserId;
+      } else if (chat.ownerId && chat.ownerId !== myUid) {
+        primaryCalleeId = chat.ownerId;
+      } else {
+        const otherMember = activeChatMembers.find(m => m.userId && m.userId !== myUid);
+        if (otherMember?.userId) {
+          primaryCalleeId = otherMember.userId;
+        }
+      }
+      if (!primaryCalleeId && chat.chatId.startsWith('dm_')) {
+        const parts = chat.chatId.slice(3).split('_');
+        if (parts.length >= 2) {
+          const matchedUser = usersDirectory.find(
+            u => (u.uid.startsWith(parts[0]) || u.uid.startsWith(parts[1])) && u.uid !== myUid
+          );
+          if (matchedUser) {
+            primaryCalleeId = matchedUser.uid;
+          }
+        }
+      }
+    }
+
+    if (!primaryCalleeId || primaryCalleeId === myUid) {
+      throw new Error('Не удалось определить собеседника для звонка. Выберите контакт другого пользователя.');
+    }
 
     const callId = sanitizeId(`call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 

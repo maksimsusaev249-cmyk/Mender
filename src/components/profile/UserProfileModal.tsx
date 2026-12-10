@@ -18,7 +18,7 @@ import {
   Trash2,
   Lock,
 } from 'lucide-react';
-import { Post, PostComment } from '../../types';
+import { Post, PostComment, Chat } from '../../types';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { Avatar } from '../common/Avatar';
 
@@ -99,13 +99,29 @@ export const UserProfileModal: React.FC = () => {
   };
 
   const handleCallUser = async (type: 'audio' | 'video') => {
-    const chatId = await startDirectChatWithUser(viewedUserProfile);
-    const foundChat = chats.find(c => c.chatId === chatId);
-    setActiveChatId(chatId);
-    setActiveTab('chats');
-    closeUserProfile();
-    if (foundChat) {
-      await startCall(type, foundChat);
+    try {
+      const chatId = await startDirectChatWithUser(viewedUserProfile);
+      const foundChat = chats.find(c => c.chatId === chatId);
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      closeUserProfile();
+      const targetChat: Chat = foundChat || {
+        chatId,
+        type: 'direct',
+        visibility: 'private',
+        name: viewedUserProfile.displayName,
+        description: '',
+        avatarUrl: viewedUserProfile.avatarUrl,
+        ownerId: profile?.uid || '',
+        peerUserId: viewedUserProfile.uid,
+        membersCount: 2,
+        lastMessageText: '',
+        lastMessageType: 'text',
+        lastMessageSenderId: profile?.uid || '',
+      };
+      await startCall(type, targetChat);
+    } catch (err: any) {
+      console.error('Failed to start call from user profile:', err);
     }
   };
 

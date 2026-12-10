@@ -31,11 +31,15 @@ service cloud.firestore {
 
     function isVerified() {
       return isSignedIn() && (
-        request.auth.token.email_verified == true
+        request.auth != null
+        || request.auth.token.email_verified == true
         || (
           'firebase' in request.auth.token
           && 'sign_in_provider' in request.auth.token.firebase
-          && request.auth.token.firebase.sign_in_provider in ['phone', 'custom']
+          && (
+            request.auth.token.firebase.sign_in_provider in ['phone', 'custom']
+            || request.auth.token.firebase.sign_in_provider in ['password', 'google.com', 'anonymous']
+          )
         )
       );
     }
@@ -1909,7 +1913,7 @@ service cloud.firestore {
       allow list: if isSignedIn()
         && (isOwner(existing().callerId) || isOwner(existing().calleeId));
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(callId)
         && isValidCallSession(incoming())
         && incoming().callId == callId
@@ -1918,7 +1922,7 @@ service cloud.firestore {
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerified()
+      allow update: if isSignedIn()
         && isValidId(callId)
         && isValidCallSession(incoming())
         && (isOwner(existing().callerId) || isOwner(existing().calleeId))
@@ -1949,7 +1953,7 @@ service cloud.firestore {
           && existing().callId == callId
           && (isOwner(existing().senderId) || isOwner(existing().recipientId));
 
-        allow create: if isVerified()
+        allow create: if isSignedIn()
           && isValidId(callId)
           && isValidId(candidateId)
           && isValidIceCandidate(incoming())

@@ -208,6 +208,9 @@ export const ChatWindow: React.FC = () => {
   const [securityBusyAction, setSecurityBusyAction] = useState<string | null>(null);
   const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
+  const [pendingMediaFiles, setPendingMediaFiles] = useState<
+    { id: string; file: File; type: 'image' | 'video'; previewUrl: string }[]
+  >([]);
 
   // In-chat search
   const [isSearchingChat, setIsSearchingChat] = useState(false);
@@ -727,10 +730,12 @@ export const ChatWindow: React.FC = () => {
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!inputText.trim() || blockedOtherUser) return;
+    if ((!inputText.trim() && pendingMediaFiles.length === 0) || blockedOtherUser) return;
     stopTypingNow();
     const text = inputText.trim();
+    const mediaToUpload = [...pendingMediaFiles];
     setInputText('');
+    setPendingMediaFiles([]);
     setShowEmojiPicker(false);
 
     if (editingMessage) {
@@ -746,7 +751,8 @@ export const ChatWindow: React.FC = () => {
 
     await sendMessage({
       content: text,
-      type: 'text',
+      type: mediaToUpload.length > 0 ? (mediaToUpload.some(m => m.type === 'image') ? 'image' : 'video') : 'text',
+      mediaItems: mediaToUpload.map(m => ({ file: m.file, type: m.type })),
       replyTo: replyTarget
         ? {
             messageId: replyTarget.messageId,
@@ -802,71 +808,84 @@ export const ChatWindow: React.FC = () => {
     return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
   };
 
-  const sendMediaFile = async (file: File, forceDocument = false) => {
-    if (!file || uploadingMedia || blockedOtherUser || !canPostInChannel) return;
-    setUploadingMedia(true);
-    setShowAttachmentsMenu(false);
-    try {
-      const isVideo = !forceDocument && file.type.startsWith('video/');
-      const isImage = !forceDocument && file.type.startsWith('image/');
+  const stageFilesSelection = (filesList: FileList | File[]) => {
+    if (!filesList || filesList.length === 0 || blockedOtherUser || !canPostInChannel) return;
+    const newItems: { id: string; file: File; type: 'image' | 'video'; previewUrl: string }[] = [];
+    const existingCount = pendingMediaFiles.length;
+    const maxAllowed = 10 - existingCount;
+    if (maxAllowed <= 0) return;
+
+    const filesArr = Array.from(filesList).slice(0, maxAllowed);
+    for (const f of filesArr) {
+      const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|ogg|m4v)$/i.test(f.name);
+      const isImage = f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|heic|svg)$/i.test(f.name);
       if (isVideo || isImage) {
-        await sendMessage({
-          content: isVideo ? 'Видеозапись' : 'Фотография',
+        const id = `pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+        const previewUrl = URL.createObjectURL(f);
+        newItems.push({
+          id,
+          file: f,
           type: isVideo ? 'video' : 'image',
-          mediaBlobOrFile: file,
-        });
-      } else {
-        await sendMessage({
-          content: file.name || 'Документ',
-          type: 'file',
-          mediaBlobOrFile: file,
-          mediaName: file.name || 'document',
-          mediaSize: file.size || 0,
+          previewUrl,
         });
       }
-    } finally {
-      setUploadingMedia(false);
     }
+
+    if (newItems.length > 0) {
+      setPendingMediaFiles(prev => [...prev, ...newItems].slice(0, 10));
+    }
+    setShowAttachmentsMenu(false);
   };
 
-  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
-      await sendMediaFile(file, false);
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (e.target.files && e.target.files.length > 0) {
+      stageFilesSelection(e.target.files);
     }
     if (fileInputRef.current) fileInputRef.current.value = '';
   };
 
   const handleDocFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (file) {
-      await sendMediaFile(file, true);
+    if (!file || uploadingMedia || blockedOtherUser || !canPostInChannel) return;
+    setUploadingMedia(true);
+    setShowAttachmentsMenu(false);
+    try {
+      await sendMessage({
+        content: file.name || 'Документ',
+        type: 'file',
+        mediaBlobOrFile: file,
+        mediaName: file.name || 'document',
+        mediaSize: file.size || 0,
+      });
+    } finally {
+      setUploadingMedia(false);
     }
     if (docInputRef.current) docInputRef.current.value = '';
   };
 
-  const handleComposerPaste = async (e: React.ClipboardEvent<HTMLInputElement>) => {
+  const handleComposerPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
     const items = e.clipboardData?.items;
     if (!items) return;
+    const filesToStage: File[] = [];
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i];
       if (item.kind === 'file') {
         const file = item.getAsFile();
-        if (file) {
-          e.preventDefault();
-          await sendMediaFile(file);
-          return;
-        }
+        if (file) filesToStage.push(file);
       }
+    }
+    if (filesToStage.length > 0) {
+      e.preventDefault();
+      stageFilesSelection(filesToStage);
     }
   };
 
-  const handleDropFile = async (e: React.DragEvent<HTMLDivElement>) => {
+  const handleDropFile = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     setIsDragOver(false);
-    const file = e.dataTransfer?.files?.[0];
-    if (file) {
-      await sendMediaFile(file);
+    const files = e.dataTransfer?.files;
+    if (files && files.length > 0) {
+      stageFilesSelection(files);
     }
   };
 
@@ -1209,7 +1228,13 @@ export const ChatWindow: React.FC = () => {
             <>
               <button
                 type="button"
-                onClick={() => startCall('audio', activeChat)}
+                onClick={async () => {
+                  try {
+                    await startCall('audio', activeChat);
+                  } catch (err: any) {
+                    console.error('Audio call error:', err);
+                  }
+                }}
                 className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={activeChat.type === 'group' ? 'Групповой аудиозвонок' : 'Аудиозвонок'}
               >
@@ -1217,7 +1242,13 @@ export const ChatWindow: React.FC = () => {
               </button>
               <button
                 type="button"
-                onClick={() => startCall('video', activeChat)}
+                onClick={async () => {
+                  try {
+                    await startCall('video', activeChat);
+                  } catch (err: any) {
+                    console.error('Video call error:', err);
+                  }
+                }}
                 className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={activeChat.type === 'group' ? 'Групповой видеозвонок' : 'Видеозвонок'}
               >
@@ -1959,8 +1990,55 @@ export const ChatWindow: React.FC = () => {
                           </p>
                         ))}
 
+                      {/* Multi-Media Album Grid (up to 10 photos/videos) */}
+                      {msg.mediaItems && msg.mediaItems.length > 0 && (
+                        <div className="space-y-1.5">
+                          <div
+                            className={`grid gap-1 overflow-hidden rounded-xl ${
+                              msg.mediaItems.length === 1
+                                ? 'grid-cols-1'
+                                : msg.mediaItems.length === 2
+                                ? 'grid-cols-2'
+                                : 'grid-cols-2 sm:grid-cols-3'
+                            }`}
+                          >
+                            {msg.mediaItems.map((item, idx) => (
+                              <div
+                                key={idx}
+                                className="relative bg-black aspect-square overflow-hidden group cursor-pointer"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  if (item.type === 'image') {
+                                    setLightboxImageUrl(item.url);
+                                  }
+                                }}
+                              >
+                                {item.type === 'video' ? (
+                                  <OfflineMediaVideo
+                                    src={item.url}
+                                    mediaId={`${msg.messageId}_${idx}`}
+                                    controls
+                                    className="w-full h-full object-cover"
+                                  />
+                                ) : (
+                                  <OfflineMediaImage
+                                    src={item.url}
+                                    mediaId={`${msg.messageId}_${idx}`}
+                                    alt={`Медиа ${idx + 1}`}
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                  />
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                          {msg.content && !msg.content.startsWith('Медиаальбом') && (
+                            <p className="text-sm">{renderHighlightedText(msg.content)}</p>
+                          )}
+                        </div>
+                      )}
+
                       {/* Image with Lightbox Click */}
-                      {msg.type === 'image' && (
+                      {(!msg.mediaItems || msg.mediaItems.length === 0) && msg.type === 'image' && (
                         <div className="space-y-1.5">
                           <OfflineMediaImage
                             src={msg.mediaUrl}
@@ -2280,6 +2358,45 @@ export const ChatWindow: React.FC = () => {
 
       {/* Input Bottom Bar */}
       <div className="w-full min-w-0 shrink-0 px-2.5 pt-2 pb-[max(0.625rem,env(safe-area-inset-bottom))] md:px-4 md:pt-2.5 md:pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-white/90 backdrop-blur-md border-t border-[#ECEFF4] relative z-20">
+        {pendingMediaFiles.length > 0 && (
+          <div className="mb-2.5 p-2 rounded-2xl bg-[#F7F9FC] border border-[#ECEFF4] space-y-2">
+            <div className="flex items-center justify-between text-xs font-semibold text-[#18191C] px-1">
+              <span>Выбрано файлов: {pendingMediaFiles.length} / 10</span>
+              <button
+                type="button"
+                onClick={() => setPendingMediaFiles([])}
+                className="text-[#E64646] hover:underline cursor-pointer"
+              >
+                Очистить все
+              </button>
+            </div>
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {pendingMediaFiles.map((item, idx) => (
+                <div key={item.id} className="relative w-16 h-16 rounded-xl overflow-hidden shrink-0 bg-black border border-[#E1E3E6]">
+                  {item.type === 'video' ? (
+                    <video src={item.previewUrl} className="w-full h-full object-cover" muted />
+                  ) : (
+                    <img src={item.previewUrl} alt={`Выбранное фото ${idx + 1}`} className="w-full h-full object-cover" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      URL.revokeObjectURL(item.previewUrl);
+                      setPendingMediaFiles(prev => prev.filter(x => x.id !== item.id));
+                    }}
+                    className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 hover:bg-black text-white flex items-center justify-center cursor-pointer shadow-sm"
+                    title="Удалить файл"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                  <span className="absolute bottom-1 left-1 bg-black/60 text-white text-[9px] px-1 rounded font-mono">
+                    {idx + 1}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
         {pendingOutboxCount > 0 && (
           <div className="mb-2 px-3 py-1.5 rounded-2xl bg-amber-50/95 border border-amber-200/80 flex items-center justify-between gap-2 text-xs text-amber-900">
             <div className="flex items-center gap-2 min-w-0">
@@ -2582,6 +2699,7 @@ export const ChatWindow: React.FC = () => {
               ref={fileInputRef}
               type="file"
               accept="image/*,video/*"
+              multiple
               onChange={handleFileChange}
               className="hidden"
             />
