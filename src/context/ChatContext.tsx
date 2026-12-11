@@ -25,6 +25,8 @@ import {
 import { useAuth } from './AuthContext';
 import {
   Chat,
+  ChatType,
+  ChatFolder,
   ChatMember,
   Message,
   MessageType,
@@ -215,6 +217,27 @@ interface ChatContextType {
   usersDirectory: UserPublic[];
   chats: Chat[];
   publicChannelsAndGroups: Chat[];
+  unreadCountByChat: Record<string, number>;
+  unreadChatsCount: number;
+  markChatAsRead: (chatId: string) => void;
+  chatFolders: ChatFolder[];
+  createChatFolder: (params: {
+    name: string;
+    icon?: string;
+    chatIds?: string[];
+    includeTypes?: ChatType[];
+  }) => Promise<string>;
+  updateChatFolder: (
+    folderId: string,
+    patch: {
+      name?: string;
+      icon?: string;
+      chatIds?: string[];
+      includeTypes?: ChatType[];
+    }
+  ) => Promise<void>;
+  deleteChatFolder: (folderId: string) => Promise<void>;
+  toggleChatInFolder: (folderId: string, chatId: string) => Promise<void>;
   activeChatId: string | null;
   activeChat: Chat | null;
   activeChatMembers: ChatMember[];
@@ -453,6 +476,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const [activeTab, setActiveTab] = useState<'chats' | 'feed' | 'people' | 'video' | 'music' | 'calls' | 'channels' | 'settings' | 'menu'>('chats');
   const [searchQuery, setSearchQuery] = useState('');
+  const [chatFolders, setChatFolders] = useState<ChatFolder[]>([]);
+  const [unreadCountByChat, setUnreadCountByChat] = useState<Record<string, number>>({});
   const [myProfileFolders, setMyProfileFolders] = useState<ProfileFolder[]>([]);
   const [viewedUserProfile, setViewedUserProfile] = useState<UserPublic | null>(null);
   const [viewedUserFolders, setViewedUserFolders] = useState<ProfileFolder[]>([]);
@@ -517,6 +542,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
   const viewedUserFoldersUnsubRef = useRef<(() => void) | null>(null);
+  const readAtMsByChatRef = useRef<Record<string, number>>({});
+  const readAtBaselineInitRef = useRef<boolean>(false);
+  const lastSeenIncomingMsgMsRef = useRef<Record<string, number>>({});
+  const activeUnreadUidRef = useRef<string | undefined>(undefined);
 
   const checkNetworkNow = useCallback(async (): Promise<boolean> => {
     if (isCheckingNetworkRef.current) {
@@ -690,7 +719,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loadOfflineSnapshot<Record<string, Chat>>(`member_chats_${uid}`),
       loadOfflineSnapshot<Record<string, Chat>>(`public_chats_${uid}`),
       loadOfflineSnapshot<Post[]>(`posts_${uid}`),
-    ]).then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap]) => {
+      loadOfflineSnapshot<ChatFolder[]>(`chat_folders_${uid}`),
+    ]).then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap, chatFoldersSnap]) => {
       if (!active) return;
       if (uSnap?.length) setUsersDirectory(prev => (prev.length === 0 ? uSnap : prev));
       if (mSnap && Object.keys(mSnap).length > 0) {
@@ -710,6 +740,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (postSnap?.length) {
         setPosts(prev => (prev.length === 0 ? postSnap : prev));
+      }
+      if (chatFoldersSnap?.length) {
+        setChatFolders(prev => (prev.length === 0 ? chatFoldersSnap : prev));
+      } else {
+        const localFolders = readUidScopedStorageJson<ChatFolder[]>('mender_chat_folders', uid, []);
+        if (localFolders.length > 0) {
+          setChatFolders(prev => (prev.length === 0 ? localFolders : prev));
+        }
       }
     });
     return () => {
@@ -758,6 +796,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       void saveOfflineSnapshot(`posts_${uid}`, sanitizeForSnapshot(posts.slice(0, 60)));
     }
   }, [firebaseUser?.uid, posts]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    writeUidScopedStorageJson('mender_chat_folders', uid, chatFolders);
+    void saveOfflineSnapshot(`chat_folders_${uid}`, sanitizeForSnapshot(chatFolders));
+  }, [firebaseUser?.uid, chatFolders]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -1160,6 +1205,27 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/profile_folders`)
     );
 
+    // User's own chat folders
+    const chatFoldersQuery = query(
+      collection(db, 'users', uid, 'chat_folders'),
+      where('userId', '==', uid),
+      limit(100)
+    );
+    const unsubChatFolders = subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          chatFoldersQuery,
+          snap => {
+            const list = snap.docs
+              .map(d => d.data() as ChatFolder)
+              .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+            setChatFolders(list);
+          },
+          onErr
+        ),
+      err => handleFirestoreError(err, OperationType.LIST, `users/${uid}/chat_folders`)
+    );
+
     return () => {
       clearAllCommentSubscriptions();
       unsubUsers();
@@ -1176,6 +1242,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       unsubCallerCalls();
       unsubCalleeCalls();
       unsubFolders();
+      unsubChatFolders();
     };
   }, [isAuthReady, firebaseUser, profile, hasCloudAuth]);
 
@@ -1352,6 +1419,170 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingOutbox,
     secChatPreview,
   ]);
+
+  // Load saved unread counts & read timestamps when switching user account
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    activeUnreadUidRef.current = uid;
+    if (!uid) {
+      readAtMsByChatRef.current = {};
+      readAtBaselineInitRef.current = false;
+      lastSeenIncomingMsgMsRef.current = {};
+      setUnreadCountByChat({});
+      return;
+    }
+
+    let hasSavedReadMap = false;
+    try {
+      hasSavedReadMap = localStorage.getItem(`mender_chat_read_at_${uid}`) !== null;
+    } catch {
+      hasSavedReadMap = false;
+    }
+
+    readAtMsByChatRef.current = readUidScopedStorageJson<Record<string, number>>(
+      'mender_chat_read_at',
+      uid,
+      {}
+    );
+    readAtBaselineInitRef.current = hasSavedReadMap;
+    lastSeenIncomingMsgMsRef.current = {};
+    setUnreadCountByChat(
+      readUidScopedStorageJson<Record<string, number>>('mender_chat_unread_counts', uid, {})
+    );
+  }, [firebaseUser?.uid]);
+
+  const markChatAsRead = useCallback(
+    (chatId: string) => {
+      const uid = firebaseUser?.uid;
+      if (!uid || !chatId) return;
+      const targetChat = chats.find(c => c.chatId === chatId);
+      const chatUpdatedMs = targetChat?.updatedAt
+        ? extractTimestampMs(targetChat.updatedAt, chatId)
+        : 0;
+      const nowReadMs = Math.max(Date.now(), chatUpdatedMs);
+
+      readAtMsByChatRef.current[chatId] = nowReadMs;
+      if (chatUpdatedMs > 0) {
+        lastSeenIncomingMsgMsRef.current[chatId] = Math.max(
+          lastSeenIncomingMsgMsRef.current[chatId] || 0,
+          chatUpdatedMs
+        );
+      }
+      writeUidScopedStorageJson('mender_chat_read_at', uid, readAtMsByChatRef.current);
+
+      setUnreadCountByChat(prev => {
+        if (!prev[chatId]) return prev;
+        const next = { ...prev };
+        delete next[chatId];
+        writeUidScopedStorageJson('mender_chat_unread_counts', uid, next);
+        return next;
+      });
+    },
+    [firebaseUser?.uid, chats]
+  );
+
+  // Clear unread counter immediately when viewing a chat
+  useEffect(() => {
+    if (!firebaseUser?.uid || !activeChatId || activeTab !== 'chats') return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    markChatAsRead(activeChatId);
+  }, [firebaseUser?.uid, activeChatId, activeTab, visibilityTick, markChatAsRead]);
+
+  // Increment unread incoming counter ONLY when new incoming messages arrive
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || activeUnreadUidRef.current !== uid) return;
+    if (chats.length === 0) return;
+
+    const isWindowVisible = typeof document === 'undefined' || !document.hidden;
+
+    // First time baseline initialization for existing chats: seed readAtMs so historical chats start with 0 badge
+    if (!readAtBaselineInitRef.current) {
+      const seededReadMap: Record<string, number> = { ...readAtMsByChatRef.current };
+      const nowMs = Date.now();
+      for (const c of chats) {
+        const msgMs = c.updatedAt ? extractTimestampMs(c.updatedAt, c.chatId) : 0;
+        seededReadMap[c.chatId] = Math.max(seededReadMap[c.chatId] || 0, msgMs, nowMs);
+        if (msgMs > 0) {
+          lastSeenIncomingMsgMsRef.current[c.chatId] = Math.max(
+            lastSeenIncomingMsgMsRef.current[c.chatId] || 0,
+            msgMs
+          );
+        }
+      }
+      readAtMsByChatRef.current = seededReadMap;
+      readAtBaselineInitRef.current = true;
+      writeUidScopedStorageJson('mender_chat_read_at', uid, seededReadMap);
+      return;
+    }
+
+    let readMapDirty = false;
+    const increments: Record<string, number> = {};
+
+    for (const c of chats) {
+      const msgMs = c.updatedAt ? extractTimestampMs(c.updatedAt, c.chatId) : 0;
+      const isCurrentlyViewing =
+        activeTab === 'chats' && activeChatId === c.chatId && isWindowVisible;
+
+      if (isCurrentlyViewing) {
+        const prevReadMs = readAtMsByChatRef.current[c.chatId] || 0;
+        if (msgMs > prevReadMs) {
+          readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
+          readMapDirty = true;
+        }
+        if (msgMs > 0) {
+          lastSeenIncomingMsgMsRef.current[c.chatId] = Math.max(
+            lastSeenIncomingMsgMsRef.current[c.chatId] || 0,
+            msgMs
+          );
+        }
+        continue;
+      }
+
+      if (!c.lastMessageSenderId || c.lastMessageSenderId === uid || msgMs <= 0) {
+        if (!(c.chatId in readAtMsByChatRef.current)) {
+          readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
+          readMapDirty = true;
+        }
+        continue;
+      }
+
+      const prevReadMs = readAtMsByChatRef.current[c.chatId] || 0;
+      const prevSeenMs = lastSeenIncomingMsgMsRef.current[c.chatId] || 0;
+
+      if (msgMs > prevReadMs && msgMs > prevSeenMs) {
+        lastSeenIncomingMsgMsRef.current[c.chatId] = msgMs;
+        if (!c.isArchived) {
+          increments[c.chatId] = (increments[c.chatId] || 0) + 1;
+        }
+      }
+    }
+
+    if (readMapDirty) {
+      writeUidScopedStorageJson('mender_chat_read_at', uid, readAtMsByChatRef.current);
+    }
+
+    const incKeys = Object.keys(increments);
+    if (incKeys.length > 0) {
+      setUnreadCountByChat(prev => {
+        const next = { ...prev };
+        for (const cid of incKeys) {
+          next[cid] = (next[cid] || 0) + increments[cid];
+        }
+        writeUidScopedStorageJson('mender_chat_unread_counts', uid, next);
+        return next;
+      });
+    }
+  }, [chats, firebaseUser?.uid, activeChatId, activeTab, visibilityTick]);
+
+  const unreadChatsCount = React.useMemo(() => {
+    let total = 0;
+    for (const c of chats) {
+      if (c.isArchived) continue;
+      total += unreadCountByChat[c.chatId] || 0;
+    }
+    return total;
+  }, [chats, unreadCountByChat]);
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
@@ -4218,6 +4449,143 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const createChatFolder = async (params: {
+    name: string;
+    icon?: string;
+    chatIds?: string[];
+    includeTypes?: ChatType[];
+  }): Promise<string> => {
+    if (!firebaseUser) throw new Error('Необходима авторизация');
+    const cleanName = params.name.trim().slice(0, 40);
+    if (!cleanName) throw new Error('Введите название папки');
+    const uid = firebaseUser.uid;
+    const folderId = sanitizeId(`cfld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const cleanIcon = (params.icon || '📁').trim().slice(0, 40) || '📁';
+    const cleanChatIds = Array.from(new Set(params.chatIds || [])).slice(0, 300);
+    const allowedTypes = new Set<ChatType>(['direct', 'group', 'channel']);
+    const cleanIncludeTypes = Array.from(
+      new Set((params.includeTypes || []).filter((t): t is ChatType => allowedTypes.has(t)))
+    ).slice(0, 5);
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    const optimisticFolder: ChatFolder = {
+      folderId,
+      userId: uid,
+      name: cleanName,
+      icon: cleanIcon,
+      chatIds: cleanChatIds,
+      includeTypes: cleanIncludeTypes,
+      createdAt: { seconds: nowSec },
+      updatedAt: { seconds: nowSec },
+    };
+    setChatFolders(prev => [...prev, optimisticFolder]);
+
+    if (!hasCloudAuth) {
+      return folderId;
+    }
+
+    try {
+      await setDoc(doc(db, 'users', uid, 'chat_folders', folderId), {
+        folderId,
+        userId: uid,
+        name: cleanName,
+        icon: cleanIcon,
+        chatIds: cleanChatIds,
+        includeTypes: cleanIncludeTypes,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return folderId;
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${uid}/chat_folders/${folderId}`);
+      throw err;
+    }
+  };
+
+  const updateChatFolder = async (
+    folderId: string,
+    patch: {
+      name?: string;
+      icon?: string;
+      chatIds?: string[];
+      includeTypes?: ChatType[];
+    }
+  ): Promise<void> => {
+    if (!firebaseUser) return;
+    const uid = firebaseUser.uid;
+    const existing = chatFolders.find(f => f.folderId === folderId);
+    if (!existing) return;
+
+    const cleanName = (patch.name !== undefined ? patch.name : existing.name).trim().slice(0, 40);
+    if (!cleanName) throw new Error('Введите название папки');
+    const cleanIcon = ((patch.icon !== undefined ? patch.icon : existing.icon) || '📁')
+      .trim()
+      .slice(0, 40) || '📁';
+    const cleanChatIds = Array.from(
+      new Set(patch.chatIds !== undefined ? patch.chatIds : existing.chatIds || [])
+    ).slice(0, 300);
+    const allowedTypes = new Set<ChatType>(['direct', 'group', 'channel']);
+    const cleanIncludeTypes = Array.from(
+      new Set(
+        (patch.includeTypes !== undefined ? patch.includeTypes : existing.includeTypes || []).filter(
+          (t): t is ChatType => allowedTypes.has(t)
+        )
+      )
+    ).slice(0, 5);
+    const nowSec = Math.floor(Date.now() / 1000);
+
+    setChatFolders(prev =>
+      prev.map(f =>
+        f.folderId === folderId
+          ? {
+              ...f,
+              name: cleanName,
+              icon: cleanIcon,
+              chatIds: cleanChatIds,
+              includeTypes: cleanIncludeTypes,
+              updatedAt: { seconds: nowSec },
+            }
+          : f
+      )
+    );
+
+    if (!hasCloudAuth) return;
+
+    try {
+      await updateDoc(doc(db, 'users', uid, 'chat_folders', folderId), {
+        name: cleanName,
+        icon: cleanIcon,
+        chatIds: cleanChatIds,
+        includeTypes: cleanIncludeTypes,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/chat_folders/${folderId}`);
+      throw err;
+    }
+  };
+
+  const deleteChatFolder = async (folderId: string): Promise<void> => {
+    if (!firebaseUser) return;
+    const uid = firebaseUser.uid;
+    setChatFolders(prev => prev.filter(f => f.folderId !== folderId));
+    if (!hasCloudAuth) return;
+    try {
+      await deleteDoc(doc(db, 'users', uid, 'chat_folders', folderId));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `users/${uid}/chat_folders/${folderId}`);
+    }
+  };
+
+  const toggleChatInFolder = async (folderId: string, chatId: string): Promise<void> => {
+    const folder = chatFolders.find(f => f.folderId === folderId);
+    if (!folder) return;
+    const currentIds = Array.isArray(folder.chatIds) ? folder.chatIds : [];
+    const exists = currentIds.includes(chatId);
+    const nextIds = exists ? currentIds.filter(id => id !== chatId) : [...currentIds, chatId];
+    await updateChatFolder(folderId, { chatIds: nextIds });
+  };
+
   const createPost = async (params: {
     content: string;
     visibility?: VisibilityType;
@@ -5968,6 +6336,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         usersDirectory,
         chats,
         publicChannelsAndGroups,
+        unreadCountByChat,
+        unreadChatsCount,
+        markChatAsRead,
+        chatFolders,
+        createChatFolder,
+        updateChatFolder,
+        deleteChatFolder,
+        toggleChatInFolder,
         activeChatId,
         activeChat,
         activeChatMembers,

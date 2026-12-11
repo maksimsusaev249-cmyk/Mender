@@ -478,6 +478,22 @@
       },
       "required": ["folderId", "userId", "name", "postIds"]
     },
+    "ChatFolder": {
+      "title": "ChatFolder",
+      "description": "User-created folder for grouping chats, groups, and channels.",
+      "type": "object",
+      "properties": {
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "icon": { "type": "string", "maxLength": 40 },
+        "chatIds": { "type": "array" },
+        "includeTypes": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["folderId", "userId", "name", "chatIds"]
+    },
     "MenderVideo": {
       "title": "MenderVideo",
       "description": "Published or draft video in Mender Video with cover, hashtags, category, and real metrics.",
@@ -1101,6 +1117,10 @@
     "/users/{userId}/profile_folders/{folderId}": {
       "schema": "ProfileFolder",
       "description": "User-created folders for organizing posts on their profile."
+    },
+    "/users/{userId}/chat_folders/{folderId}": {
+      "schema": "ChatFolder",
+      "description": "Private user-created folders for organizing chats and channels."
     },
     "/users/{userId}/activeSessions/{sessionId}": {
       "schema": "UserSession",

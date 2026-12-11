@@ -358,6 +358,17 @@ export interface ProfileFolder {
   updatedAt?: any;
 }
 
+export interface ChatFolder {
+  folderId: string;
+  userId: string;
+  name: string;
+  icon?: string;
+  chatIds: string[];
+  includeTypes?: ChatType[];
+  createdAt?: any;
+  updatedAt?: any;
+}
+
 export interface UserSessionDoc {
   sessionId: string;
   userId: string;

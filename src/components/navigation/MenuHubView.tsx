@@ -83,6 +83,7 @@ export const MenuHubView: React.FC = () => {
     posts,
     postLikesByMe,
     usersDirectory,
+    chatFolders,
     myProfileFolders,
     callHistory,
     setActiveTab,
@@ -240,7 +241,7 @@ export const MenuHubView: React.FC = () => {
   };
 
   const openSettingsSection = (
-    target: 'profile' | 'settings' | 'appearance' | 'password_2fa'
+    target: 'profile' | 'settings' | 'appearance' | 'buttons' | 'chat_folders' | 'password_2fa'
   ) => {
     try {
       sessionStorage.setItem('mender_pending_settings_section', target);
@@ -876,23 +877,22 @@ export const MenuHubView: React.FC = () => {
           },
         },
         {
+          id: 'chat_folders_hub',
+          title: 'Папки с чатами',
+          subtitle: 'Создавайте папки и группируйте чаты по темам',
+          icon: Folder,
+          color: 'bg-[#0EA5E9]/12 text-[#0EA5E9]',
+          meta: chatFolders.length > 0 ? `${chatFolders.length} папок` : 'Создать папку',
+          onClick: () => openSettingsSection('chat_folders'),
+        },
+        {
           id: 'mobile_nav_editor',
-          title: 'Кнопки нижней панели',
-          subtitle: 'Предпросмотр, порядок, выбор разделов и стиль',
+          title: 'Редактор кнопок',
+          subtitle: 'Порядок, видимость и стиль кнопок на ПК и телефоне',
           icon: LayoutGrid,
           color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
-          meta: 'Открыть меню',
-          onClick: () => {
-            try {
-              sessionStorage.setItem('mender_open_mobile_nav_menu', '1');
-            } catch {
-              // ignore
-            }
-            openSettingsSection('appearance');
-            setTimeout(() => {
-              window.dispatchEvent(new CustomEvent('mender:open-mobile-nav-menu'));
-            }, 40);
-          },
+          meta: 'Открыть редактор',
+          onClick: () => openSettingsSection('buttons'),
         },
       ],
     },

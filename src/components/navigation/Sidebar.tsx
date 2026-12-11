@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -20,24 +20,28 @@ import { APP_VERSION_FULL } from '../../version';
 import { CreateActionSheet } from './CreateActionSheet';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { Toggle } from '../common/Toggle';
+import {
+  SidebarButtonConfig,
+  SidebarItemId,
+  SIDEBAR_ACCENT_STYLES,
+  getSidebarShapeClass,
+  loadSidebarConfig,
+} from '../../utils/sidebarConfig';
 
 interface SidebarNavItem {
-  id: string;
+  id: SidebarItemId;
   tab: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
+  groupLabel: string;
   count?: number;
   badge?: string;
 }
 
-interface SidebarNavGroup {
-  groupLabel: string;
-  items: SidebarNavItem[];
-}
-
 export const Sidebar: React.FC = () => {
-  const { activeTab, setActiveTab, chats } = useChat();
+  const { activeTab, setActiveTab, unreadChatsCount } = useChat();
   const {
+    profile,
     privateData,
     themeMode,
     setThemeMode,
@@ -49,35 +53,120 @@ export const Sidebar: React.FC = () => {
   const [createChatModalType, setCreateChatModalType] = useState<
     'direct' | 'group' | 'channel' | null
   >(null);
+  const [sidebarConfig, setSidebarConfig] = useState<SidebarButtonConfig>(() =>
+    loadSidebarConfig(profile?.uid)
+  );
+
+  useEffect(() => {
+    setSidebarConfig(loadSidebarConfig(profile?.uid));
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    const syncConfig = (e: Event) => {
+      const custom = e as CustomEvent<SidebarButtonConfig>;
+      if (custom.detail) {
+        setSidebarConfig(custom.detail);
+      } else {
+        setSidebarConfig(loadSidebarConfig(profile?.uid));
+      }
+    };
+    const onStorage = () => setSidebarConfig(loadSidebarConfig(profile?.uid));
+    window.addEventListener('mender:sidebar-config-updated', syncConfig);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener('mender:sidebar-config-updated', syncConfig);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [profile?.uid]);
 
   const isDark = themeMode === 'dark' || Boolean(privateData?.darkMode);
-  const activeChatsCount = chats.filter(c => !c.isArchived).length;
+  const accentStyle = SIDEBAR_ACCENT_STYLES[sidebarConfig.accent] || SIDEBAR_ACCENT_STYLES.blue;
+  const shapeClass = getSidebarShapeClass(sidebarConfig.shape);
 
-  const navGroups: SidebarNavGroup[] = [
-    {
-      groupLabel: 'Общение',
-      items: [
-        { id: 'chats', tab: 'chats', label: 'Чаты', icon: MessageSquare, count: activeChatsCount },
-        { id: 'people', tab: 'people', label: 'Люди', icon: UserCheck, count: incomingFriendRequests.length },
-        { id: 'calls', tab: 'calls', label: 'Звонки', icon: PhoneCall },
-      ],
-    },
-    {
-      groupLabel: 'Медиа и сообщества',
-      items: [
-        { id: 'feed', tab: 'feed', label: 'Новости', icon: Newspaper },
-        { id: 'channels', tab: 'channels', label: 'Сообщества', icon: Users },
-        { id: 'video', tab: 'video', label: 'Видео', icon: Film },
-        { id: 'music', tab: 'music', label: 'Музыка', icon: Music },
-      ],
-    },
-    {
-      groupLabel: 'Экосистема',
-      items: [
-        { id: 'menu', tab: 'menu', label: 'Все разделы', icon: LayoutGrid },
-      ],
-    },
-  ];
+  const itemMap = useMemo<Record<SidebarItemId, SidebarNavItem>>(
+    () => ({
+      chats: {
+        id: 'chats',
+        tab: 'chats',
+        label: 'Чаты',
+        icon: MessageSquare,
+        groupLabel: 'Общение',
+        count: unreadChatsCount > 0 ? unreadChatsCount : undefined,
+      },
+      people: {
+        id: 'people',
+        tab: 'people',
+        label: 'Люди',
+        icon: UserCheck,
+        groupLabel: 'Общение',
+        count: incomingFriendRequests.length > 0 ? incomingFriendRequests.length : undefined,
+      },
+      calls: {
+        id: 'calls',
+        tab: 'calls',
+        label: 'Звонки',
+        icon: PhoneCall,
+        groupLabel: 'Общение',
+      },
+      feed: {
+        id: 'feed',
+        tab: 'feed',
+        label: 'Новости',
+        icon: Newspaper,
+        groupLabel: 'Медиа и сообщества',
+      },
+      channels: {
+        id: 'channels',
+        tab: 'channels',
+        label: 'Сообщества',
+        icon: Users,
+        groupLabel: 'Медиа и сообщества',
+      },
+      video: {
+        id: 'video',
+        tab: 'video',
+        label: 'Видео',
+        icon: Film,
+        groupLabel: 'Медиа и сообщества',
+      },
+      music: {
+        id: 'music',
+        tab: 'music',
+        label: 'Музыка',
+        icon: Music,
+        groupLabel: 'Медиа и сообщества',
+      },
+      menu: {
+        id: 'menu',
+        tab: 'menu',
+        label: 'Все разделы',
+        icon: LayoutGrid,
+        groupLabel: 'Экосистема',
+      },
+    }),
+    [unreadChatsCount, incomingFriendRequests.length]
+  );
+
+  const visibleItems = useMemo(() => {
+    const hiddenSet = new Set(sidebarConfig.hiddenIds);
+    return sidebarConfig.order
+      .filter(id => id === 'chats' || !hiddenSet.has(id))
+      .map(id => itemMap[id])
+      .filter(Boolean);
+  }, [sidebarConfig.order, sidebarConfig.hiddenIds, itemMap]);
+
+  const navGroups = useMemo(() => {
+    const groups: { groupLabel: string; items: SidebarNavItem[] }[] = [];
+    for (const item of visibleItems) {
+      const last = groups[groups.length - 1];
+      if (!last || last.groupLabel !== item.groupLabel) {
+        groups.push({ groupLabel: item.groupLabel, items: [item] });
+      } else {
+        last.items.push(item);
+      }
+    }
+    return groups;
+  }, [visibleItems]);
 
   const handleNavClick = (tab: string, section?: string) => {
     setActiveTab(tab as any);
@@ -100,11 +189,13 @@ export const Sidebar: React.FC = () => {
         <div className="space-y-3 overflow-y-auto no-scrollbar">
           {/* Grouped Primary Navigation */}
           <nav aria-label="Разделы Mender" className="space-y-3">
-            {navGroups.map(group => (
-              <div key={group.groupLabel} className="space-y-0.5">
-                <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#818C99]">
-                  {group.groupLabel}
-                </div>
+            {navGroups.map((group, groupIdx) => (
+              <div key={`${group.groupLabel}_${groupIdx}`} className="space-y-0.5">
+                {sidebarConfig.showGroupLabels && (
+                  <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#818C99]">
+                    {group.groupLabel}
+                  </div>
+                )}
                 {group.items.map(item => {
                   const Icon = item.icon;
                   const isActive = activeTab === item.tab;
@@ -114,9 +205,9 @@ export const Sidebar: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => handleNavClick(item.tab)}
-                      className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-[13px] transition-colors cursor-pointer text-left ${
+                      className={`w-full flex items-center justify-between px-3 py-2 ${shapeClass} text-[13px] transition-colors cursor-pointer text-left ${
                         isActive
-                          ? 'bg-[#EBF3FF] text-[#0077FF] font-semibold'
+                          ? `${isDark ? accentStyle.activeDark : accentStyle.activeLight} font-semibold`
                           : isDark
                           ? 'text-[#D6DAE3] hover:bg-[#24272E] hover:text-white font-medium'
                           : 'text-[#2C3138] hover:bg-[#F3F5F8] hover:text-[#18191C] font-medium'
@@ -125,19 +216,19 @@ export const Sidebar: React.FC = () => {
                       <span className="flex items-center gap-2.5 truncate">
                         <Icon
                           className={`w-[17px] h-[17px] shrink-0 ${
-                            isActive ? 'text-[#0077FF]' : 'text-[#717B8C]'
+                            isActive ? accentStyle.activeIcon : 'text-[#717B8C]'
                           }`}
                         />
                         <span className="truncate whitespace-nowrap">{item.label}</span>
                       </span>
 
-                      {Boolean(item.count) && (
+                      {typeof item.count === 'number' && item.count > 0 && (
                         <span
-                          className={`text-[11px] font-semibold tabular-nums ${
-                            isActive ? 'text-[#0077FF]' : 'text-[#717B8C]'
+                          className={`min-w-[18px] h-[18px] px-1.5 rounded-full text-[10px] font-bold leading-[18px] text-center tabular-nums shrink-0 ${
+                            accentStyle.badgeBg
                           }`}
                         >
-                          {item.count}
+                          {item.count > 99 ? '99+' : item.count}
                         </span>
                       )}
 
@@ -154,16 +245,20 @@ export const Sidebar: React.FC = () => {
           </nav>
 
           {/* Clean Create Action */}
-          <div className="pt-1">
-            <button
-              type="button"
-              onClick={() => setShowCreateSheet(true)}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl bg-[#EBF3FF]/85 hover:bg-[#EBF3FF] text-[#0077FF] text-[13px] font-semibold transition-colors cursor-pointer"
-            >
-              <Plus className="w-[17px] h-[17px] shrink-0" />
-              <span className="whitespace-nowrap">Создать</span>
-            </button>
-          </div>
+          {sidebarConfig.showCreateButton && (
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => setShowCreateSheet(true)}
+                className={`w-full flex items-center gap-2.5 px-3 py-2 ${shapeClass} text-[13px] font-semibold transition-colors cursor-pointer ${
+                  isDark ? accentStyle.createDark : accentStyle.createLight
+                }`}
+              >
+                <Plus className="w-[17px] h-[17px] shrink-0" />
+                <span className="whitespace-nowrap">Создать</span>
+              </button>
+            </div>
+          )}
         </div>
 
         {/* Quiet Bottom Utility Area */}

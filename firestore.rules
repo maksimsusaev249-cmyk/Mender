@@ -826,6 +826,20 @@ service cloud.firestore {
       && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
 
+    function isValidChatFolder(data) {
+      return data.keys().hasAll(['folderId', 'userId', 'name', 'chatIds'])
+      && data.keys().hasOnly(['folderId', 'userId', 'name', 'icon', 'chatIds', 'includeTypes', 'createdAt', 'updatedAt'])
+      && isValidId(data.folderId)
+      && isValidId(data.userId)
+      && isOwner(data.userId)
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 40
+      && (!('icon' in data) || (data.icon is string && data.icon.size() <= 40))
+      && data.chatIds is list && data.chatIds.size() <= 300
+      && (!('includeTypes' in data) || (data.includeTypes is list && data.includeTypes.size() <= 5))
+      && (!('createdAt' in data) || data.createdAt is timestamp)
+      && (!('updatedAt' in data) || data.updatedAt is timestamp);
+    }
+
     function isValidCommunityCategory(data) {
       return data.keys().hasAll(['id', 'slug', 'name', 'description', 'icon', 'order'])
       && data.keys().hasOnly(['id', 'slug', 'name', 'description', 'icon', 'order'])
@@ -1273,6 +1287,31 @@ service cloud.firestore {
           && isValidId(userId)
           && isValidId(folderId)
           && isOwner(userId);
+      }
+
+      match /chat_folders/{folderId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(folderId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().userId);
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && isOwner(userId)
+          && isValidChatFolder(incoming())
+          && incoming().folderId == folderId
+          && incoming().userId == userId;
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && isOwner(userId)
+          && isValidChatFolder(incoming())
+          && incoming().folderId == existing().folderId
+          && incoming().userId == existing().userId
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'icon', 'chatIds', 'includeTypes', 'updatedAt']);
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(folderId)
+          && isOwner(userId)
+          && isOwner(existing().userId);
       }
 
       match /activeSessions/{sessionId} {

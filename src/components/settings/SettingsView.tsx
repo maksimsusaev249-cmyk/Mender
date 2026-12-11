@@ -46,6 +46,13 @@ import {
   Copy,
   Volume2,
   LayoutGrid,
+  ArrowUp,
+  ArrowDown,
+  Eye,
+  EyeOff,
+  RotateCcw,
+  SlidersHorizontal,
+  Plus,
 } from 'lucide-react';
 import { ToggleRow } from '../common/Toggle';
 import { usePWAInstall } from '../../utils/usePWAInstall';
@@ -60,16 +67,29 @@ import { getActiveApiOrigin, normalizeApiOrigin, setActiveApiOrigin } from '../.
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
+import { ChatFolderModal } from '../chats/ChatFolderModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
-import { PrivacyLevel, Post, PostComment } from '../../types';
+import { PrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
 import {
   NAV_ITEM_META,
   parseNavAppearance,
   sanitizeNavOrder,
 } from '../navigation/MobileNav';
 import { MobileNavCustomizerModal } from '../navigation/MobileNavCustomizerModal';
+import {
+  SidebarButtonConfig,
+  SidebarItemId,
+  SidebarButtonShape,
+  SidebarAccentColor,
+  SIDEBAR_ITEM_CATALOG,
+  SIDEBAR_ACCENT_STYLES,
+  getSidebarShapeClass,
+  loadSidebarConfig,
+  saveSidebarConfig,
+  resetSidebarConfig,
+} from '../../utils/sidebarConfig';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { normalizeRecoveryCodeInput } from '../../utils/crypto';
@@ -122,6 +142,12 @@ export const SettingsView: React.FC = () => {
   } = useAuth();
   const {
     usersDirectory,
+    chats,
+    chatFolders,
+    createChatFolder,
+    updateChatFolder,
+    deleteChatFolder,
+    setActiveTab,
     posts,
     postLikesByMe,
     postComments,
@@ -164,6 +190,14 @@ export const SettingsView: React.FC = () => {
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
   const [showMobileNavMenuModal, setShowMobileNavMenuModal] = useState(false);
+  const [buttonEditorScope, setButtonEditorScope] = useState<'desktop' | 'mobile'>('desktop');
+  const [sidebarConfig, setSidebarConfig] = useState<SidebarButtonConfig>(() =>
+    loadSidebarConfig(profile?.uid)
+  );
+  const [sidebarEditorNotice, setSidebarEditorNotice] = useState<string | null>(null);
+  const [chatFolderModalOpen, setChatFolderModalOpen] = useState(false);
+  const [editingChatFolder, setEditingChatFolder] = useState<ChatFolder | null>(null);
+  const [chatFolderNotice, setChatFolderNotice] = useState<string | null>(null);
   const [qrLinkSuccessToast, setQrLinkSuccessToast] = useState<string | null>(null);
   const [shortcutCreatedMessage, setShortcutCreatedMessage] = useState<string | null>(null);
   const [installingWindows, setInstallingWindows] = useState(false);
@@ -175,11 +209,19 @@ export const SettingsView: React.FC = () => {
 
   // Навигация внутри раздела Профиль:
   // 'profile' — Моя страница (шапка профиля, стена «Что у вас нового?», папки, мои записи и понравившиеся)
-  // 'settings' — Настройки (главное меню по референсу: Профиль, Пароль и 2FA, Активные сеансы, Приватность, Чёрный список, Установить приложение, Выйти)
+  // 'settings' — Настройки (главное меню по референсу: Профиль, Оформление, Редактор кнопок, Папки с чатами, Пароль и 2FA, Активные сеансы, Приватность, Приложение, Выйти)
   // 'menu' — быстрое меню профиля
   const [section, setSection] = useState<'menu' | 'profile' | 'settings'>('profile');
   const [settingsSubTab, setSettingsSubTab] = useState<
-    'menu' | 'profile' | 'appearance' | 'password_2fa' | 'sessions' | 'privacy' | 'install_app'
+    | 'menu'
+    | 'profile'
+    | 'appearance'
+    | 'buttons'
+    | 'chat_folders'
+    | 'password_2fa'
+    | 'sessions'
+    | 'privacy'
+    | 'install_app'
   >('menu');
   const [profileTab, setProfileTab] = useState<'my_posts' | 'liked_posts'>('my_posts');
 
@@ -240,6 +282,27 @@ export const SettingsView: React.FC = () => {
   };
 
   useEffect(() => {
+    setSidebarConfig(loadSidebarConfig(profile?.uid));
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    const syncSidebar = () => setSidebarConfig(loadSidebarConfig(profile?.uid));
+    window.addEventListener('mender:sidebar-config-updated', syncSidebar);
+    return () => window.removeEventListener('mender:sidebar-config-updated', syncSidebar);
+  }, [profile?.uid]);
+
+  const updateSidebarConfigState = (next: SidebarButtonConfig, notice?: string) => {
+    const saved = saveSidebarConfig(profile?.uid, next);
+    setSidebarConfig(saved);
+    if (notice) {
+      setSidebarEditorNotice(notice);
+      window.setTimeout(() => {
+        setSidebarEditorNotice(prev => (prev === notice ? null : prev));
+      }, 2200);
+    }
+  };
+
+  useEffect(() => {
     const applySectionTarget = (target: string | null | undefined) => {
       if (!target) return;
       if (target === 'profile' || target === 'settings' || target === 'menu') {
@@ -252,6 +315,8 @@ export const SettingsView: React.FC = () => {
         target === 'sessions' ||
         target === 'privacy' ||
         target === 'appearance' ||
+        target === 'buttons' ||
+        target === 'chat_folders' ||
         target === 'install_app'
       ) {
         setSection('settings');
@@ -268,7 +333,8 @@ export const SettingsView: React.FC = () => {
       if (sessionStorage.getItem('mender_open_mobile_nav_menu') === '1') {
         sessionStorage.removeItem('mender_open_mobile_nav_menu');
         setSection('settings');
-        setSettingsSubTab('appearance');
+        setSettingsSubTab('buttons');
+        setButtonEditorScope('mobile');
         setShowMobileNavMenuModal(true);
       }
     } catch {
@@ -281,7 +347,8 @@ export const SettingsView: React.FC = () => {
     };
     const openMobileNavMenuHandler = () => {
       setSection('settings');
-      setSettingsSubTab('appearance');
+      setSettingsSubTab('buttons');
+      setButtonEditorScope('mobile');
       setShowMobileNavMenuModal(true);
     };
     window.addEventListener('mender:profile-section', handler);
@@ -1571,15 +1638,32 @@ export const SettingsView: React.FC = () => {
                     },
                     {
                       id: 'appearance' as const,
-                      title: 'Оформление, темы и панель',
+                      title: 'Оформление и темы',
                       subtitle:
                         themeMode === 'light'
-                          ? 'Светлая тема · Кнопки панели'
+                          ? 'Светлая тема · Обои чатов'
                           : themeMode === 'dark'
-                          ? 'Тёмная тема · Кнопки панели'
-                          : 'Свой фон · Кнопки панели',
+                          ? 'Тёмная тема · Обои чатов'
+                          : 'Свой фон · Обои чатов',
                       icon: Palette,
                       color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
+                    },
+                    {
+                      id: 'buttons' as const,
+                      title: 'Редактор кнопок',
+                      subtitle: `ПК: ${SIDEBAR_ITEM_CATALOG.length - sidebarConfig.hiddenIds.length}/${SIDEBAR_ITEM_CATALOG.length} · Телефон: ${sanitizeNavOrder(privateData?.navOrder).length}`,
+                      icon: LayoutGrid,
+                      color: 'bg-[#0077FF]/12 text-[#0077FF]',
+                    },
+                    {
+                      id: 'chat_folders' as const,
+                      title: 'Папки с чатами',
+                      subtitle:
+                        chatFolders.length > 0
+                          ? `Создано папок: ${chatFolders.length}`
+                          : 'Создать папку с чатами',
+                      icon: FolderPlus,
+                      color: 'bg-[#0EA5E9]/12 text-[#0EA5E9]',
                     },
                     {
                       id: 'password_2fa' as const,
@@ -1685,7 +1769,9 @@ export const SettingsView: React.FC = () => {
                 <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                   {[
                     { id: 'profile' as const, label: 'Профиль' },
-                    { id: 'appearance' as const, label: 'Темы и панель' },
+                    { id: 'appearance' as const, label: 'Темы' },
+                    { id: 'buttons' as const, label: 'Кнопки' },
+                    { id: 'chat_folders' as const, label: 'Папки чатов' },
                     { id: 'password_2fa' as const, label: 'Безопасность' },
                     { id: 'sessions' as const, label: 'Устройства' },
                     { id: 'privacy' as const, label: 'Приватность' },
@@ -2127,6 +2213,544 @@ export const SettingsView: React.FC = () => {
                           </button>
                         );
                       })()}
+                    </div>
+                  </div>
+                )}
+
+                {/* КАТЕГОРИЯ 2.5: РЕДАКТОР КНОПОК (БОКОВАЯ ПАНЕЛЬ ПК + НИЖНЯЯ ПАНЕЛЬ ТЕЛЕФОНА) */}
+                {activeDesktopSettingsTab === 'buttons' && (
+                  <div className="space-y-4">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
+                            <SlidersHorizontal className="w-4 h-4 text-[#0077FF]" />
+                            <span>Редактор кнопок навигации</span>
+                          </h2>
+                          <p className="text-xs text-[#818C99] mt-0.5">
+                            Настраивайте порядок, видимость и стиль кнопок боковой панели ПК и нижней панели телефона
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F3F5F8] dark:bg-[#15171A] shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setButtonEditorScope('desktop')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                              buttonEditorScope === 'desktop'
+                                ? 'bg-white text-[#0077FF] shadow-xs'
+                                : 'text-[#626D7A] hover:text-[#19191A]'
+                            }`}
+                          >
+                            Боковая (ПК)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setButtonEditorScope('mobile')}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
+                              buttonEditorScope === 'mobile'
+                                ? 'bg-white text-[#0077FF] shadow-xs'
+                                : 'text-[#626D7A] hover:text-[#19191A]'
+                            }`}
+                          >
+                            Нижняя (Телефон)
+                          </button>
+                        </div>
+                      </div>
+
+                      {sidebarEditorNotice && (
+                        <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] dark:bg-emerald-500/15 border border-[#C8E6C9] dark:border-emerald-500/30 text-xs font-semibold text-[#2E7D32] dark:text-emerald-300 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{sidebarEditorNotice}</span>
+                        </div>
+                      )}
+
+                      {buttonEditorScope === 'desktop' ? (
+                        <div className="space-y-4">
+                          {/* Живой предпросмотр боковой панели */}
+                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
+                            <div className="flex items-center justify-between text-xs font-bold text-[#19191A]">
+                              <span className="flex items-center gap-1.5">
+                                <Monitor className="w-3.5 h-3.5 text-[#0077FF]" />
+                                <span>Предпросмотр кнопок боковой панели</span>
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const defaults = resetSidebarConfig(profile?.uid);
+                                  setSidebarConfig(defaults);
+                                  setSidebarEditorNotice('Кнопки боковой панели сброшены по умолчанию');
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-[11px] font-semibold text-[#0077FF] flex items-center gap-1 cursor-pointer"
+                              >
+                                <RotateCcw className="w-3 h-3" />
+                                <span>Сбросить</span>
+                              </button>
+                            </div>
+
+                            <div className="flex flex-wrap gap-1.5 pt-1">
+                              {sidebarConfig.order
+                                .filter(
+                                  id => id === 'chats' || !sidebarConfig.hiddenIds.includes(id)
+                                )
+                                .map((id, i) => {
+                                  const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
+                                  if (!meta) return null;
+                                  const accent = SIDEBAR_ACCENT_STYLES[sidebarConfig.accent];
+                                  const shapeCls = getSidebarShapeClass(sidebarConfig.shape);
+                                  const isSampleActive = i === 0;
+                                  return (
+                                    <span
+                                      key={id}
+                                      className={`px-3 py-1.5 ${shapeCls} text-xs font-semibold transition-all ${
+                                        isSampleActive
+                                          ? accent.activeLight
+                                          : 'bg-white border border-[#E1E3E6] text-[#2C3138]'
+                                      }`}
+                                    >
+                                      {meta.label}
+                                    </span>
+                                  );
+                                })}
+                              {sidebarConfig.showCreateButton && (
+                                <span
+                                  className={`px-3 py-1.5 ${getSidebarShapeClass(
+                                    sidebarConfig.shape
+                                  )} text-xs font-semibold flex items-center gap-1 ${
+                                    SIDEBAR_ACCENT_STYLES[sidebarConfig.accent].createLight
+                                  }`}
+                                >
+                                  <Plus className="w-3.5 h-3.5" />
+                                  <span>Создать</span>
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* Порядок и видимость кнопок */}
+                          <div className="space-y-2">
+                            <div className="text-xs font-bold text-[#19191A]">
+                              Порядок и отображение разделов
+                            </div>
+                            <div className="space-y-1.5">
+                              {sidebarConfig.order.map((id, idx) => {
+                                const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
+                                if (!meta) return null;
+                                const isHidden =
+                                  id !== 'chats' && sidebarConfig.hiddenIds.includes(id);
+
+                                const moveItem = (dir: -1 | 1) => {
+                                  const targetIdx = idx + dir;
+                                  if (targetIdx < 0 || targetIdx >= sidebarConfig.order.length) return;
+                                  const nextOrder = [...sidebarConfig.order];
+                                  const [moved] = nextOrder.splice(idx, 1);
+                                  nextOrder.splice(targetIdx, 0, moved);
+                                  updateSidebarConfigState(
+                                    { ...sidebarConfig, order: nextOrder },
+                                    'Порядок кнопок обновлён'
+                                  );
+                                };
+
+                                const toggleVisibility = () => {
+                                  if (id === 'chats') return;
+                                  const nextHidden = isHidden
+                                    ? sidebarConfig.hiddenIds.filter(h => h !== id)
+                                    : [...sidebarConfig.hiddenIds, id];
+                                  updateSidebarConfigState(
+                                    { ...sidebarConfig, hiddenIds: nextHidden },
+                                    isHidden
+                                      ? `Кнопка «${meta.label}» включена`
+                                      : `Кнопка «${meta.label}» скрыта`
+                                  );
+                                };
+
+                                return (
+                                  <div
+                                    key={id}
+                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                                      isHidden
+                                        ? 'bg-[#F3F5F8] dark:bg-[#15171A] border-[#E1E3E6] dark:border-[#262930] opacity-65'
+                                        : 'bg-white border-[#E1E3E6]'
+                                    }`}
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="text-xs font-bold text-[#19191A] flex items-center gap-2">
+                                        <span>{meta.label}</span>
+                                        {id === 'chats' && (
+                                          <span className="px-1.5 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold">
+                                            Основной
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[11px] text-[#818C99] truncate">
+                                        {meta.description}
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      <button
+                                        type="button"
+                                        disabled={idx === 0}
+                                        onClick={() => moveItem(-1)}
+                                        className="p-1.5 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:hover:bg-[#2E333D] disabled:opacity-35 text-[#2C3138] cursor-pointer"
+                                        title="Выше"
+                                      >
+                                        <ArrowUp className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={idx === sidebarConfig.order.length - 1}
+                                        onClick={() => moveItem(1)}
+                                        className="p-1.5 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:hover:bg-[#2E333D] disabled:opacity-35 text-[#2C3138] cursor-pointer"
+                                        title="Ниже"
+                                      >
+                                        <ArrowDown className="w-3.5 h-3.5" />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={id === 'chats'}
+                                        onClick={toggleVisibility}
+                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                                          isHidden
+                                            ? 'bg-[#F3F5F8] text-[#626D7A]'
+                                            : 'bg-[#EBF3FF] text-[#0077FF]'
+                                        }`}
+                                        title={
+                                          id === 'chats'
+                                            ? 'Раздел «Чаты» всегда отображается'
+                                            : isHidden
+                                            ? 'Показать кнопку'
+                                            : 'Скрыть кнопку'
+                                        }
+                                      >
+                                        {isHidden ? (
+                                          <>
+                                            <EyeOff className="w-3.5 h-3.5" />
+                                            <span>Скрыта</span>
+                                          </>
+                                        ) : (
+                                          <>
+                                            <Eye className="w-3.5 h-3.5" />
+                                            <span>Видна</span>
+                                          </>
+                                        )}
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* Форма, акцент и дополнительные элементы */}
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#E1E3E6]">
+                            <div className="space-y-1.5">
+                              <div className="text-xs font-bold text-[#19191A]">Форма кнопок</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {(
+                                  [
+                                    { id: 'rounded', label: 'Округлые' },
+                                    { id: 'pill', label: 'Капсула' },
+                                    { id: 'squircle', label: 'Squircle' },
+                                    { id: 'square', label: 'Строгие' },
+                                    { id: 'soft', label: 'С рамкой' },
+                                  ] as { id: SidebarButtonShape; label: string }[]
+                                ).map(s => (
+                                  <button
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() =>
+                                      updateSidebarConfigState(
+                                        { ...sidebarConfig, shape: s.id },
+                                        `Форма кнопок: ${s.label}`
+                                      )
+                                    }
+                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                                      sidebarConfig.shape === s.id
+                                        ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                        : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
+                                    }`}
+                                  >
+                                    {s.label}
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <div className="text-xs font-bold text-[#19191A]">Акцент кнопок</div>
+                              <div className="flex flex-wrap gap-1.5">
+                                {(Object.keys(SIDEBAR_ACCENT_STYLES) as SidebarAccentColor[]).map(
+                                  accKey => {
+                                    const acc = SIDEBAR_ACCENT_STYLES[accKey];
+                                    const active = sidebarConfig.accent === accKey;
+                                    return (
+                                      <button
+                                        key={accKey}
+                                        type="button"
+                                        onClick={() =>
+                                          updateSidebarConfigState(
+                                            { ...sidebarConfig, accent: accKey },
+                                            `Цвет акцента: ${acc.label}`
+                                          )
+                                        }
+                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                                          active
+                                            ? 'bg-[#19191A] dark:bg-[#0077FF] text-white border-[#19191A] dark:border-[#0077FF]'
+                                            : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
+                                        }`}
+                                      >
+                                        <span
+                                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                                          style={{ backgroundColor: acc.hex }}
+                                        />
+                                        <span>{acc.label}</span>
+                                      </button>
+                                    );
+                                  }
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="space-y-2 pt-2 border-t border-[#E1E3E6]">
+                            <ToggleRow
+                              label="Показывать заголовки групп"
+                              description="Отображать подписи «Общение», «Медиа и сообщества», «Экосистема»"
+                              checked={sidebarConfig.showGroupLabels}
+                              onChange={val =>
+                                updateSidebarConfigState({
+                                  ...sidebarConfig,
+                                  showGroupLabels: val,
+                                })
+                              }
+                              className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                            />
+                            <ToggleRow
+                              label="Кнопка быстрого создания «Создать»"
+                              description="Показывать синюю кнопку создания чата, поста и канала в боковой панели"
+                              checked={sidebarConfig.showCreateButton}
+                              onChange={val =>
+                                updateSidebarConfigState({
+                                  ...sidebarConfig,
+                                  showCreateButton: val,
+                                })
+                              }
+                              className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-4">
+                          {(() => {
+                            const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
+                            const navAppearance = parseNavAppearance(privateData?.navButtonShape);
+                            const summaryLabels = activeNavItems
+                              .map(key => NAV_ITEM_META[key]?.label || key)
+                              .join(' · ');
+
+                            return (
+                              <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                                <div className="flex items-start justify-between gap-3 flex-wrap">
+                                  <div>
+                                    <div className="text-sm font-bold text-[#19191A]">
+                                      Нижняя панель телефона ({activeNavItems.length} кнопок)
+                                    </div>
+                                    <div className="text-xs text-[#626D7A] mt-0.5">
+                                      Текущие разделы: <span className="font-semibold text-[#0077FF]">{summaryLabels}</span>
+                                    </div>
+                                    <div className="text-[11px] text-[#818C99] mt-1">
+                                      Форма: {navAppearance.shape} · Стиль панели: {navAppearance.barStyle} · {navAppearance.showLabels ? 'с подписями' : 'без подписей'}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowMobileNavMenuModal(true)}
+                                    className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shrink-0"
+                                  >
+                                    <LayoutGrid className="w-4 h-4" />
+                                    <span>Открыть живой редактор</span>
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })()}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {/* КАТЕГОРИЯ 2.6: ПАПКИ С ЧАТАМИ */}
+                {activeDesktopSettingsTab === 'chat_folders' && (
+                  <div className="space-y-4">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
+                            <FolderPlus className="w-4 h-4 text-[#0077FF]" />
+                            <span>Папки с чатами</span>
+                          </h2>
+                          <p className="text-xs text-[#818C99] mt-0.5">
+                            Создавайте собственные папки, объединяйте личные диалоги, беседы и каналы в удобные вкладки
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingChatFolder(null);
+                            setChatFolderModalOpen(true);
+                          }}
+                          className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shrink-0"
+                        >
+                          <FolderPlus className="w-4 h-4" />
+                          <span>Создать папку с чатами</span>
+                        </button>
+                      </div>
+
+                      {chatFolderNotice && (
+                        <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] dark:bg-emerald-500/15 border border-[#C8E6C9] dark:border-emerald-500/30 text-xs font-semibold text-[#2E7D32] dark:text-emerald-300 flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{chatFolderNotice}</span>
+                        </div>
+                      )}
+
+                      {chatFolders.length === 0 ? (
+                        <div className="p-6 rounded-2xl bg-[#F7F8FA] border border-dashed border-[#CBD5E1] dark:border-[#343A46] text-center space-y-3">
+                          <Folder className="w-10 h-10 text-[#0077FF]/60 mx-auto" />
+                          <div className="space-y-1">
+                            <div className="text-sm font-bold text-[#19191A]">
+                              У вас пока нет папок с чатами
+                            </div>
+                            <p className="text-xs text-[#626D7A] max-w-md mx-auto">
+                              Разделите переписки по темам — например «Работа», «Друзья» или «Каналы». Новая папка сразу появится в списке чатов.
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                            {(
+                              [
+                                { name: 'Работа', icon: '💼', includeTypes: [] as ChatType[] },
+                                { name: 'Личные', icon: '💬', includeTypes: ['direct'] as ChatType[] },
+                                { name: 'Беседы и каналы', icon: '📢', includeTypes: ['group', 'channel'] as ChatType[] },
+                              ] as const
+                            ).map(preset => (
+                              <button
+                                key={preset.name}
+                                type="button"
+                                onClick={async () => {
+                                  await createChatFolder({
+                                    name: preset.name,
+                                    icon: preset.icon,
+                                    chatIds: [],
+                                    includeTypes: [...preset.includeTypes],
+                                  });
+                                  setChatFolderNotice(`Папка «${preset.name}» создана`);
+                                  window.setTimeout(() => setChatFolderNotice(null), 2200);
+                                }}
+                                className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#EBF3FF] border border-[#E1E3E6] hover:border-[#0077FF]/45 text-xs font-semibold text-[#19191A] cursor-pointer transition-colors"
+                              >
+                                {preset.icon} + {preset.name}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="space-y-2.5">
+                          {chatFolders.map(folder => {
+                            const includeTypes = Array.isArray(folder.includeTypes)
+                              ? folder.includeTypes
+                              : [];
+                            const matchedCount = chats.filter(
+                              c =>
+                                !c.isArchived &&
+                                ((folder.chatIds && folder.chatIds.includes(c.chatId)) ||
+                                  includeTypes.includes(c.type))
+                            ).length;
+                            const typeLabels = includeTypes
+                              .map(t =>
+                                t === 'direct'
+                                  ? 'Личные'
+                                  : t === 'group'
+                                  ? 'Беседы'
+                                  : 'Каналы'
+                              )
+                              .join(', ');
+
+                            return (
+                              <div
+                                key={folder.folderId}
+                                className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                              >
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div className="w-10 h-10 rounded-xl bg-white border border-[#E1E3E6] text-lg flex items-center justify-center shrink-0">
+                                    {folder.icon || '📁'}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="text-sm font-bold text-[#19191A] truncate">
+                                      {folder.name}
+                                    </div>
+                                    <div className="text-[11px] text-[#626D7A] truncate">
+                                      Чатов в папке: {matchedCount}
+                                      {typeLabels ? ` · Типы: ${typeLabels}` : ''}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      try {
+                                        sessionStorage.setItem(
+                                          'mender_pending_chat_folder',
+                                          folder.folderId
+                                        );
+                                      } catch {
+                                        // ignore
+                                      }
+                                      setActiveTab('chats');
+                                      window.setTimeout(() => {
+                                        window.dispatchEvent(
+                                          new CustomEvent('mender:open-chat-folder', {
+                                            detail: folder.folderId,
+                                          })
+                                        );
+                                      }, 30);
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    Открыть в чатах
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingChatFolder(folder);
+                                      setChatFolderModalOpen(true);
+                                    }}
+                                    className="p-2 rounded-xl bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-[#2C3138] hover:text-[#0077FF] cursor-pointer"
+                                    title="Редактировать папку"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      await deleteChatFolder(folder.folderId);
+                                      setChatFolderNotice(`Папка «${folder.name}» удалена`);
+                                      window.setTimeout(() => setChatFolderNotice(null), 2200);
+                                    }}
+                                    className="p-2 rounded-xl bg-white border border-[#E1E3E6] hover:border-[#E64646] text-[#818C99] hover:text-[#E64646] cursor-pointer"
+                                    title="Удалить папку"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -3516,6 +4140,31 @@ export const SettingsView: React.FC = () => {
       <MobileNavCustomizerModal
         isOpen={showMobileNavMenuModal}
         onClose={() => setShowMobileNavMenuModal(false)}
+      />
+
+      <ChatFolderModal
+        isOpen={chatFolderModalOpen}
+        onClose={() => {
+          setChatFolderModalOpen(false);
+          setEditingChatFolder(null);
+        }}
+        editingFolder={editingChatFolder}
+        chats={chats.filter(c => !c.isArchived)}
+        onSave={async data => {
+          if (editingChatFolder) {
+            await updateChatFolder(editingChatFolder.folderId, data);
+            setChatFolderNotice(`Папка «${data.name}» обновлена`);
+          } else {
+            await createChatFolder(data);
+            setChatFolderNotice(`Папка «${data.name}» создана`);
+          }
+          window.setTimeout(() => setChatFolderNotice(null), 2200);
+        }}
+        onDelete={async folderId => {
+          await deleteChatFolder(folderId);
+          setChatFolderNotice('Папка удалена');
+          window.setTimeout(() => setChatFolderNotice(null), 2200);
+        }}
       />
     </div>
   );

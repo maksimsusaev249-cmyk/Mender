@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
@@ -22,17 +22,23 @@ import {
   Archive,
   ArchiveRestore,
   Trash2,
+  ChevronLeft,
   ChevronRight,
   ArrowLeft,
   Smile,
+  FolderPlus,
+  Folder,
+  Pencil,
+  Check,
 } from 'lucide-react';
 import { CreateGroupModal } from './CreateGroupModal';
+import { ChatFolderModal } from './ChatFolderModal';
 import { SearchModal } from '../search/SearchModal';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { Avatar } from '../common/Avatar';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { listChatDrafts } from '../../utils/offlineSync';
-import { Chat } from '../../types';
+import { Chat, ChatFolder } from '../../types';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 
@@ -47,6 +53,13 @@ export const ChatList: React.FC = () => {
     chats,
     activeChatId,
     setActiveChatId,
+    unreadCountByChat,
+    markChatAsRead,
+    chatFolders,
+    createChatFolder,
+    updateChatFolder,
+    deleteChatFolder,
+    toggleChatInFolder,
     usersDirectory,
     typingUsersByChat,
     startDirectChatWithUser,
@@ -68,6 +81,10 @@ export const ChatList: React.FC = () => {
   }, [refreshPageDataNow]);
 
   const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel'>('all');
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [editingFolder, setEditingFolder] = useState<ChatFolder | null>(null);
+  const [initialFolderChatId, setInitialFolderChatId] = useState<string | null>(null);
   const [localQuery, setLocalQuery] = useState('');
   const [showArchiveView, setShowArchiveView] = useState(false);
   const [menuState, setMenuState] = useState<ChatMenuState | null>(null);
@@ -77,6 +94,125 @@ export const ChatList: React.FC = () => {
     width: typeof window !== 'undefined' ? window.innerWidth : 1024,
     height: typeof window !== 'undefined' ? window.innerHeight : 768,
   }));
+
+  useEffect(() => {
+    try {
+      const pendingFolderId = sessionStorage.getItem('mender_pending_chat_folder');
+      if (pendingFolderId) {
+        sessionStorage.removeItem('mender_pending_chat_folder');
+        setShowArchiveView(false);
+        setActiveFolderId(pendingFolderId);
+      }
+    } catch {
+      // ignore
+    }
+    const onOpenFolder = (e: Event) => {
+      const custom = e as CustomEvent<string | null>;
+      setShowArchiveView(false);
+      setActiveFolderId(custom.detail || null);
+    };
+    window.addEventListener('mender:open-chat-folder', onOpenFolder);
+    return () => window.removeEventListener('mender:open-chat-folder', onOpenFolder);
+  }, []);
+
+  useEffect(() => {
+    if (activeFolderId && !chatFolders.some(f => f.folderId === activeFolderId)) {
+      setActiveFolderId(null);
+    }
+  }, [activeFolderId, chatFolders]);
+
+  const foldersScrollRef = useRef<HTMLDivElement | null>(null);
+  const folderDragRef = useRef<{
+    active: boolean;
+    startX: number;
+    startScrollLeft: number;
+    didDrag: boolean;
+  }>({ active: false, startX: 0, startScrollLeft: 0, didDrag: false });
+  const [canScrollFoldersLeft, setCanScrollFoldersLeft] = useState(false);
+  const [canScrollFoldersRight, setCanScrollFoldersRight] = useState(false);
+
+  const updateFoldersScrollState = useCallback(() => {
+    const el = foldersScrollRef.current;
+    if (!el) {
+      setCanScrollFoldersLeft(false);
+      setCanScrollFoldersRight(false);
+      return;
+    }
+    setCanScrollFoldersLeft(el.scrollLeft > 4);
+    setCanScrollFoldersRight(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+  }, []);
+
+  useEffect(() => {
+    updateFoldersScrollState();
+    const el = foldersScrollRef.current;
+    if (!el) return;
+
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        updateFoldersScrollState();
+      }
+    };
+
+    el.addEventListener('wheel', onWheel, { passive: false });
+    window.addEventListener('resize', updateFoldersScrollState);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(updateFoldersScrollState);
+      ro.observe(el);
+    }
+
+    return () => {
+      el.removeEventListener('wheel', onWheel);
+      window.removeEventListener('resize', updateFoldersScrollState);
+      if (ro) ro.disconnect();
+    };
+  }, [updateFoldersScrollState, chatFolders.length, activeFolderId, showArchiveView]);
+
+  const scrollFoldersBy = (delta: number) => {
+    const el = foldersScrollRef.current;
+    if (!el) return;
+    el.scrollBy({ left: delta, behavior: 'smooth' });
+  };
+
+  const handleFoldersMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const el = foldersScrollRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth) return;
+
+    folderDragRef.current = {
+      active: true,
+      startX: e.clientX,
+      startScrollLeft: el.scrollLeft,
+      didDrag: false,
+    };
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      if (!folderDragRef.current.active || !foldersScrollRef.current) return;
+      const dx = moveEvent.clientX - folderDragRef.current.startX;
+      if (Math.abs(dx) > 5) {
+        folderDragRef.current.didDrag = true;
+      }
+      if (folderDragRef.current.didDrag) {
+        foldersScrollRef.current.scrollLeft = folderDragRef.current.startScrollLeft - dx;
+        updateFoldersScrollState();
+      }
+    };
+
+    const onMouseUp = () => {
+      folderDragRef.current.active = false;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+      window.setTimeout(() => {
+        folderDragRef.current.didDrag = false;
+      }, 0);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
 
   useEffect(() => {
     if (!menuState) {
@@ -143,26 +279,53 @@ export const ChatList: React.FC = () => {
     [unblockedChats]
   );
 
-  const tabCounts = useMemo(() => {
-    return {
-      all: activeUnblockedChats.length,
-      direct: activeUnblockedChats.filter(c => c.type === 'direct').length,
-      group: activeUnblockedChats.filter(c => c.type === 'group').length,
-      channel: activeUnblockedChats.filter(c => c.type === 'channel').length,
-    };
-  }, [activeUnblockedChats]);
+  const unreadByTab = useMemo(() => {
+    const counts = { all: 0, direct: 0, group: 0, channel: 0 };
+    for (const chat of activeUnblockedChats) {
+      const u = unreadCountByChat[chat.chatId] || 0;
+      if (u <= 0) continue;
+      counts.all += u;
+      if (chat.type === 'direct') counts.direct += u;
+      else if (chat.type === 'group') counts.group += u;
+      else if (chat.type === 'channel') counts.channel += u;
+    }
+    return counts;
+  }, [activeUnblockedChats, unreadCountByChat]);
+
+  const activeFolder = useMemo(
+    () => (activeFolderId ? chatFolders.find(f => f.folderId === activeFolderId) || null : null),
+    [activeFolderId, chatFolders]
+  );
+
+  const chatMatchesFolder = (chat: Chat, folder: ChatFolder) => {
+    const inIds = Array.isArray(folder.chatIds) && folder.chatIds.includes(chat.chatId);
+    const inTypes =
+      Array.isArray(folder.includeTypes) && folder.includeTypes.includes(chat.type);
+    return inIds || inTypes;
+  };
 
   const filteredChats = useMemo(() => {
     const sourceList = showArchiveView ? archivedUnblockedChats : activeUnblockedChats;
     return sourceList.filter(chat => {
-      if (!showArchiveView && filter !== 'all' && chat.type !== filter) return false;
+      if (!showArchiveView && activeFolder) {
+        if (!chatMatchesFolder(chat, activeFolder)) return false;
+      } else if (!showArchiveView && filter !== 'all' && chat.type !== filter) {
+        return false;
+      }
       if (!normalizedQuery) return true;
       const nameMatch = chat.name?.toLowerCase().includes(normalizedQuery);
       const lastMsgMatch = chat.lastMessageText?.toLowerCase().includes(normalizedQuery);
       const descMatch = chat.description?.toLowerCase().includes(normalizedQuery);
       return Boolean(nameMatch || lastMsgMatch || descMatch);
     });
-  }, [showArchiveView, archivedUnblockedChats, activeUnblockedChats, filter, normalizedQuery]);
+  }, [
+    showArchiveView,
+    archivedUnblockedChats,
+    activeUnblockedChats,
+    activeFolder,
+    filter,
+    normalizedQuery,
+  ]);
 
   const pinnedChats = useMemo(
     () => filteredChats.filter(c => c.isPinned),
@@ -240,6 +403,7 @@ export const ChatList: React.FC = () => {
     const isSentByMe = Boolean(profile?.uid && chat.lastMessageSenderId === profile.uid);
     const chatTypingUsers = typingUsersByChat[chat.chatId] || [];
     const chatDraftText = chatDrafts[chat.chatId] || '';
+    const unreadCount = unreadCountByChat[chat.chatId] || 0;
 
     const mediaPreviewIcon =
       chat.lastMessageType === 'image' ? (
@@ -263,7 +427,10 @@ export const ChatList: React.FC = () => {
     return (
       <div
         key={chat.chatId}
-        onClick={() => setActiveChatId(chat.chatId)}
+        onClick={() => {
+          setActiveChatId(chat.chatId);
+          markChatAsRead(chat.chatId);
+        }}
         onContextMenu={e => {
           e.preventDefault();
           e.stopPropagation();
@@ -275,14 +442,15 @@ export const ChatList: React.FC = () => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
             setActiveChatId(chat.chatId);
+            markChatAsRead(chat.chatId);
           }
         }}
         className={`group mx-1.5 sm:mx-2 my-0.5 rounded-2xl px-3 sm:px-2.5 py-2.5 min-h-[64px] sm:min-h-[60px] min-w-0 flex items-center gap-2.5 sm:gap-3 transition-colors cursor-pointer ${
           isActive
-            ? 'bg-[#EBF3FF]/85 text-[#18191C]'
+            ? 'bg-[#EBF3FF]/85 dark:bg-[#0077FF]/16 text-[#18191C] dark:text-[#F2F4F8]'
             : isSystemSecurityChat
-            ? 'bg-[#F7F9FC] hover:bg-[#F3F5F8]'
-            : 'hover:bg-[#F3F5F8]'
+            ? 'bg-[#F7F9FC] dark:bg-[#1E222A] hover:bg-[#F3F5F8] dark:hover:bg-[#262B34]'
+            : 'hover:bg-[#F3F5F8] dark:hover:bg-[#22252A]'
         }`}
       >
         {/* Avatar */}
@@ -294,17 +462,17 @@ export const ChatList: React.FC = () => {
             className="w-11.5 h-11.5 sm:w-10.5 sm:h-10.5 rounded-full"
           />
           {isSystemSecurityChat ? (
-            <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white">
+            <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F]">
               <ShieldCheck className="w-3 h-3" />
             </span>
           ) : isOnline ? (
-            <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#4BB34B] ring-2 ring-white" />
+            <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#4BB34B] ring-2 ring-white dark:ring-[#191B1F]" />
           ) : chat.type === 'group' ? (
-            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white">
+            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F]">
               <Users className="w-2.5 h-2.5" />
             </span>
           ) : chat.type === 'channel' ? (
-            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#2688EB] text-white flex items-center justify-center ring-2 ring-white">
+            <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full bg-[#2688EB] text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F]">
               <Radio className="w-2.5 h-2.5" />
             </span>
           ) : null}
@@ -342,29 +510,42 @@ export const ChatList: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1 min-w-0 text-[13px] sm:text-xs text-[#626D7A]">
-            {chatTypingUsers.length > 0 ? (
-              <TypingIndicatorText
-                typingUsers={chatTypingUsers}
-                isDirect={chat.type === 'direct'}
-                showPrefix={chat.type !== 'direct'}
-                className="text-[#0077FF] font-medium min-w-0"
-              />
-            ) : chatDraftText ? (
-              <>
-                <span className="text-[#E64646] font-semibold shrink-0">Черновик:</span>
-                <p className="truncate text-[#18191C]">{chatDraftText}</p>
-              </>
-            ) : (
-              <>
-                {isSentByMe && (
-                  <span className="text-[#0077FF] font-medium shrink-0">Вы:</span>
-                )}
-                {mediaPreviewIcon}
-                <p className="truncate">
-                  {chat.lastMessageText || chat.description || 'Открыть диалог'}
-                </p>
-              </>
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1 min-w-0 text-[13px] sm:text-xs text-[#626D7A]">
+              {chatTypingUsers.length > 0 ? (
+                <TypingIndicatorText
+                  typingUsers={chatTypingUsers}
+                  isDirect={chat.type === 'direct'}
+                  showPrefix={chat.type !== 'direct'}
+                  className="text-[#0077FF] font-medium min-w-0"
+                />
+              ) : chatDraftText ? (
+                <>
+                  <span className="text-[#E64646] font-semibold shrink-0">Черновик:</span>
+                  <p className="truncate text-[#18191C]">{chatDraftText}</p>
+                </>
+              ) : (
+                <>
+                  {isSentByMe && (
+                    <span className="text-[#0077FF] font-medium shrink-0">Вы:</span>
+                  )}
+                  {mediaPreviewIcon}
+                  <p className="truncate">
+                    {chat.lastMessageText || chat.description || 'Открыть диалог'}
+                  </p>
+                </>
+              )}
+            </div>
+            {unreadCount > 0 && (
+              <span
+                className={`min-w-[20px] h-[20px] px-1.5 rounded-full text-[11px] font-bold leading-[20px] text-center tabular-nums shrink-0 ${
+                  chat.isMuted
+                    ? 'bg-[#CBD5E1] dark:bg-[#333945] text-[#334155] dark:text-[#CBD5E1]'
+                    : 'bg-[#0077FF] text-white'
+                }`}
+              >
+                {unreadCount > 99 ? '99+' : unreadCount}
+              </span>
             )}
           </div>
         </div>
@@ -446,19 +627,19 @@ export const ChatList: React.FC = () => {
 
         {/* Live Inline Search Input */}
         <div className="relative flex items-center">
-          <Search className="w-3.5 h-3.5 text-[#717B8C] absolute left-3 pointer-events-none" />
+          <Search className="w-3.5 h-3.5 text-[#717B8C] dark:text-[#8E96A4] absolute left-3 pointer-events-none" />
           <input
             type="text"
             value={localQuery}
             onChange={e => setLocalQuery(e.target.value)}
             placeholder={showArchiveView ? 'Поиск в архиве…' : 'Поиск диалогов и контактов…'}
-            className="w-full bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-xl py-2 sm:py-1.5 pl-8.5 pr-8 text-[15px] sm:text-xs text-[#18191C] placeholder-[#828C9D] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
+            className="w-full bg-[#F3F5F8] dark:bg-[#22252A] focus:bg-white dark:focus:bg-[#15171A] border border-transparent focus:border-[#0077FF]/45 rounded-xl py-2 sm:py-1.5 pl-8.5 pr-8 text-[15px] sm:text-xs text-[#18191C] dark:text-[#F2F4F8] placeholder-[#828C9D] dark:placeholder-[#818C99] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/12 transition-all"
           />
           {localQuery && (
             <button
               type="button"
               onClick={() => setLocalQuery('')}
-              className="absolute right-2 p-1 rounded-md text-[#717B8C] hover:text-[#18191C] cursor-pointer"
+              className="absolute right-2 p-1 rounded-md text-[#717B8C] hover:text-[#18191C] dark:text-[#949CA8] dark:hover:text-[#F2F4F8] cursor-pointer"
               title="Очистить поиск"
             >
               <X className="w-3.5 h-3.5" />
@@ -466,43 +647,178 @@ export const ChatList: React.FC = () => {
           )}
         </div>
 
-        {/* Clean Segmented Filter Tabs */}
+        {/* Unified Scrollable Filter & Folders Bar (wheel, drag, touch & left/right arrows) */}
         {!showArchiveView && (
-          <div className="flex bg-[#F3F5F8] p-0.5 rounded-xl gap-0.5">
-            {(
-              [
-                { id: 'all', label: 'Все' },
-                { id: 'direct', label: 'Личные' },
-                { id: 'group', label: 'Беседы' },
-                { id: 'channel', label: 'Каналы' },
-              ] as const
-            ).map(tab => {
-              const isActive = filter === tab.id;
-              const count = tabCounts[tab.id];
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setFilter(tab.id)}
-                  className={`flex-1 min-h-[32px] py-1 px-1 text-[11.5px] font-medium rounded-[10px] transition-all cursor-pointer whitespace-nowrap shrink-0 flex items-center justify-center gap-1 ${
-                    isActive
-                      ? 'bg-white text-[#0077FF] font-semibold shadow-[0_1px_2px_rgba(15,23,42,0.06)]'
-                      : 'text-[#626D7A] hover:text-[#18191C]'
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  {count > 0 && (
-                    <span
-                      className={`text-[10px] tabular-nums ${
-                        isActive ? 'text-[#0077FF]' : 'text-[#717B8C]'
+          <div className="relative flex items-center gap-1 min-w-0">
+            {canScrollFoldersLeft && (
+              <button
+                type="button"
+                onClick={() => scrollFoldersBy(-160)}
+                aria-label="Прокрутить вкладки влево"
+                title="Прокрутить влево"
+                className="w-7 h-7 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:bg-[#22252A] dark:hover:bg-[#2D323C] text-[#2C3138] dark:text-[#E2E8F0] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+              </button>
+            )}
+
+            <div
+              ref={foldersScrollRef}
+              onScroll={updateFoldersScrollState}
+              onMouseDown={handleFoldersMouseDown}
+              onClickCapture={e => {
+                if (folderDragRef.current.didDrag) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                }
+              }}
+              className={`flex-1 min-w-0 flex items-center gap-1 overflow-x-auto no-scrollbar touch-pan-x select-none ${
+                canScrollFoldersLeft || canScrollFoldersRight
+                  ? 'cursor-grab active:cursor-grabbing'
+                  : ''
+              }`}
+            >
+              {(
+                [
+                  { id: 'all', label: 'Все' },
+                  { id: 'direct', label: 'Личные' },
+                  { id: 'group', label: 'Беседы' },
+                  { id: 'channel', label: 'Каналы' },
+                ] as const
+              ).map(tab => {
+                const isActive = !activeFolderId && filter === tab.id;
+                const unread = unreadByTab[tab.id];
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveFolderId(null);
+                      setFilter(tab.id);
+                    }}
+                    className={`min-h-[34px] px-2.5 py-1.5 rounded-xl text-[12px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                      isActive
+                        ? 'bg-[#EBF3FF] dark:bg-[#0077FF]/20 text-[#0077FF] dark:text-[#4DA3FF] shadow-[inset_0_0_0_1px_rgba(0,119,255,0.22)] dark:shadow-[inset_0_0_0_1px_rgba(77,163,255,0.28)]'
+                        : 'text-[#626D7A] dark:text-[#949CA8] hover:text-[#18191C] dark:hover:text-[#F2F4F8] hover:bg-[#F3F5F8] dark:hover:bg-[#22252A]'
+                    }`}
+                  >
+                    <span>{tab.label}</span>
+                    {unread > 0 && (
+                      <span
+                        className={`min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold leading-[17px] text-center tabular-nums ${
+                          isActive
+                            ? 'bg-[#0077FF] text-white'
+                            : 'bg-[#0077FF]/15 dark:bg-[#0077FF]/25 text-[#0077FF] dark:text-[#60A5FA]'
+                        }`}
+                      >
+                        {unread > 99 ? '99+' : unread}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+
+              {chatFolders.length > 0 && (
+                <span
+                  className="w-px h-4 bg-[#E1E3E6] dark:bg-[#2C303A] shrink-0 mx-0.5"
+                  aria-hidden="true"
+                />
+              )}
+
+              {chatFolders.map(folder => {
+                const isFolderActive = activeFolderId === folder.folderId;
+                const folderChats = activeUnblockedChats.filter(c => chatMatchesFolder(c, folder));
+                const folderUnread = folderChats.reduce(
+                  (sum, c) => sum + (unreadCountByChat[c.chatId] || 0),
+                  0
+                );
+                return (
+                  <div
+                    key={folder.folderId}
+                    onContextMenu={e => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setEditingFolder(folder);
+                      setInitialFolderChatId(null);
+                      setFolderModalOpen(true);
+                    }}
+                    className={`min-h-[34px] inline-flex items-center rounded-xl text-[12px] font-semibold whitespace-nowrap shrink-0 transition-all ${
+                      isFolderActive
+                        ? 'bg-[#0077FF] text-white shadow-xs'
+                        : 'bg-[#F3F5F8] dark:bg-[#22252A] text-[#2C3138] dark:text-[#E2E8F0] hover:bg-[#EBF3FF]/75 dark:hover:bg-[#292E38]'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setActiveFolderId(prev =>
+                          prev === folder.folderId ? null : folder.folderId
+                        )
+                      }
+                      className={`h-full py-1.5 flex items-center gap-1.5 cursor-pointer ${
+                        isFolderActive ? 'pl-2.5 pr-1.5' : 'px-2.5'
                       }`}
                     >
-                      {count}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+                      <span className="leading-none">{folder.icon || '📁'}</span>
+                      <span>{folder.name}</span>
+                      {folderUnread > 0 && (
+                        <span
+                          className={`min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold leading-[17px] text-center tabular-nums ${
+                            isFolderActive
+                              ? 'bg-white text-[#0077FF]'
+                              : 'bg-[#0077FF] text-white'
+                          }`}
+                        >
+                          {folderUnread > 99 ? '99+' : folderUnread}
+                        </span>
+                      )}
+                    </button>
+                    {isFolderActive && (
+                      <button
+                        type="button"
+                        onClick={e => {
+                          e.stopPropagation();
+                          setEditingFolder(folder);
+                          setInitialFolderChatId(null);
+                          setFolderModalOpen(true);
+                        }}
+                        className="pr-2 pl-0.5 py-1.5 text-white/85 hover:text-white cursor-pointer"
+                        title="Настроить папку"
+                        aria-label={`Настроить папку ${folder.name}`}
+                      >
+                        <Pencil className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingFolder(null);
+                  setInitialFolderChatId(null);
+                  setFolderModalOpen(true);
+                }}
+                className="min-h-[34px] px-2.5 py-1.5 rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#343B48] hover:border-[#0077FF] dark:hover:border-[#4DA3FF] text-[#0077FF] dark:text-[#4DA3FF] bg-[#F7F8FA] dark:bg-[#22252A] hover:bg-[#EBF3FF]/70 dark:hover:bg-[#0077FF]/16 text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                title="Создать новую папку с чатами"
+              >
+                <FolderPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Папка</span>
+              </button>
+            </div>
+
+            {canScrollFoldersRight && (
+              <button
+                type="button"
+                onClick={() => scrollFoldersBy(160)}
+                aria-label="Прокрутить вкладки вправо"
+                title="Прокрутить вправо"
+                className="w-7 h-7 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:bg-[#22252A] dark:hover:bg-[#2D323C] text-[#2C3138] dark:text-[#E2E8F0] flex items-center justify-center shrink-0 cursor-pointer transition-colors"
+              >
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -520,7 +836,7 @@ export const ChatList: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowArchiveView(true)}
-            className="w-[calc(100%-12px)] sm:w-[calc(100%-16px)] mx-1.5 sm:mx-2 mb-1.5 rounded-2xl px-3 py-2.5 bg-[#F7F9FC] hover:bg-[#F3F5F8] border border-[#ECEFF4] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+            className="w-[calc(100%-12px)] sm:w-[calc(100%-16px)] mx-1.5 sm:mx-2 mb-1.5 rounded-2xl px-3 py-2.5 bg-[#F7F9FC] dark:bg-[#1E222A] hover:bg-[#F3F5F8] dark:hover:bg-[#262B34] border border-[#ECEFF4] dark:border-[#262930] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
           >
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-9.5 h-9.5 rounded-full bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
@@ -773,6 +1089,56 @@ export const ChatList: React.FC = () => {
                   <span>{chat.isPinned ? 'Открепить' : 'Закрепить'}</span>
                 </button>
 
+                {/* 3.5. Добавить / убрать в папку с чатами */}
+                <div className="my-1.5 border-t border-[#E1E3E6]" />
+                <div className="px-2 pt-0.5 pb-1 flex items-center justify-between gap-2 text-[11px] font-semibold text-[#626D7A]">
+                  <span className="flex items-center gap-1.5">
+                    <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
+                    <span>Папки с чатами</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cid = chat.chatId;
+                      setMenuState(null);
+                      setEditingFolder(null);
+                      setInitialFolderChatId(cid);
+                      setFolderModalOpen(true);
+                    }}
+                    className="text-[11px] font-bold text-[#0077FF] hover:underline cursor-pointer"
+                  >
+                    + Новая
+                  </button>
+                </div>
+                {chatFolders.length > 0 && (
+                  <div className="space-y-0.5 max-h-36 overflow-y-auto px-0.5">
+                    {chatFolders.map(folder => {
+                      const inFolder = Array.isArray(folder.chatIds) && folder.chatIds.includes(chat.chatId);
+                      return (
+                        <button
+                          key={folder.folderId}
+                          type="button"
+                          disabled={busyAction}
+                          onClick={async () => {
+                            await toggleChatInFolder(folder.folderId, chat.chatId);
+                          }}
+                          className={`w-full min-h-[36px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-2 text-left text-xs font-medium cursor-pointer transition-colors ${
+                            inFolder
+                              ? 'bg-[#EBF3FF]/75 text-[#0077FF] font-semibold'
+                              : 'hover:bg-[#F5F6F8] text-[#19191A]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2 truncate">
+                            <span>{folder.icon || '📁'}</span>
+                            <span className="truncate">{folder.name}</span>
+                          </span>
+                          {inFolder && <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
                 <div className="my-1.5 border-t border-[#E1E3E6]" />
 
                 {/* 4. Удалить чат: сразу видны «Удалить у себя» и «Удалить у двоих» */}
@@ -859,6 +1225,31 @@ export const ChatList: React.FC = () => {
       )}
       {showSearchModal && <SearchModal onClose={() => setShowSearchModal(false)} />}
       {showWallpaperModal && <WallpaperStudioModal onClose={() => setShowWallpaperModal(false)} />}
+      <ChatFolderModal
+        isOpen={folderModalOpen}
+        onClose={() => {
+          setFolderModalOpen(false);
+          setEditingFolder(null);
+          setInitialFolderChatId(null);
+        }}
+        editingFolder={editingFolder}
+        initialChatId={initialFolderChatId}
+        chats={activeUnblockedChats}
+        onSave={async data => {
+          if (editingFolder) {
+            await updateChatFolder(editingFolder.folderId, data);
+          } else {
+            const newId = await createChatFolder(data);
+            setActiveFolderId(newId);
+          }
+        }}
+        onDelete={async folderId => {
+          await deleteChatFolder(folderId);
+          if (activeFolderId === folderId) {
+            setActiveFolderId(null);
+          }
+        }}
+      />
     </div>
   );
 };

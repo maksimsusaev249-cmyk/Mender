@@ -123,7 +123,7 @@ export const MobileNavCustomizerModal: React.FC<MobileNavCustomizerModalProps> =
   onClose,
 }) => {
   const { privateData, themeMode, updatePrivatePreferences } = useAuth();
-  const { chats } = useChat();
+  const { unreadChatsCount } = useChat();
 
   const appIsDark = themeMode === 'dark' || Boolean(privateData?.darkMode);
   const [activeSubTab, setActiveSubTab] = useState<'buttons' | 'style'>('buttons');
@@ -136,7 +136,6 @@ export const MobileNavCustomizerModal: React.FC<MobileNavCustomizerModalProps> =
   const currentOrder = sanitizeNavOrder(privateData?.navOrder);
   const appearance = parseNavAppearance(privateData?.navButtonShape);
   const currentPlusStyle = (privateData?.navPlusStyle || 'circle') as NavPlusStyle;
-  const activeChatsCount = chats.filter(c => !c.isArchived).length;
   const availableOtherButtons = NAV_BUTTON_CATALOG.filter(
     item => !currentOrder.includes(item.id)
   );
@@ -415,12 +414,12 @@ export const MobileNavCustomizerModal: React.FC<MobileNavCustomizerModalProps> =
                             </span>
                           )}
                           {key === 'chats' &&
-                            activeChatsCount > 0 &&
+                            unreadChatsCount > 0 &&
                             (!appearance.showLabels || isDense) && (
                               <span
                                 className={`absolute -top-1.5 -right-2.5 min-w-[14px] h-[14px] px-1 rounded-full ${acc.badgeBg} text-white text-[8px] font-bold leading-[14px] text-center tabular-nums`}
                               >
-                                {activeChatsCount > 99 ? '99+' : activeChatsCount}
+                                {unreadChatsCount > 99 ? '99+' : unreadChatsCount}
                               </span>
                             )}
                         </div>

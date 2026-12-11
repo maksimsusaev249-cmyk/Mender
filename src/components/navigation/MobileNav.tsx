@@ -382,7 +382,7 @@ export function getNavPlusStyles(
 }
 
 export const MobileNav: React.FC = () => {
-  const { activeTab, setActiveTab, activeChatId, activeChat, chats } = useChat();
+  const { activeTab, setActiveTab, activeChatId, activeChat, unreadChatsCount } = useChat();
   const { themeMode, privateData } = useAuth();
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [createChatModalType, setCreateChatModalType] = useState<
@@ -396,7 +396,6 @@ export const MobileNav: React.FC = () => {
     return null;
   }
 
-  const activeChatsCount = chats.filter(c => !c.isArchived).length;
   const sanitizedOrder = sanitizeNavOrder(privateData?.navOrder);
   const appearance = parseNavAppearance(privateData?.navButtonShape);
   const plusStyle = privateData?.navPlusStyle || 'circle';
@@ -501,11 +500,11 @@ export const MobileNav: React.FC = () => {
                 8.0
               </span>
             )}
-            {key === 'chats' && activeChatsCount > 0 && (!appearance.showLabels || isDense) && (
+            {key === 'chats' && unreadChatsCount > 0 && (!appearance.showLabels || isDense) && (
               <span
                 className={`absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full ${acc.badgeBg} text-white text-[9px] font-bold leading-[15px] text-center tabular-nums`}
               >
-                {activeChatsCount > 99 ? '99+' : activeChatsCount}
+                {unreadChatsCount > 99 ? '99+' : unreadChatsCount}
               </span>
             )}
           </div>
@@ -515,8 +514,8 @@ export const MobileNav: React.FC = () => {
                 isDense ? 'text-[10px]' : 'text-[11px]'
               } leading-tight whitespace-nowrap tabular-nums`}
             >
-              {key === 'chats' && !isDense && activeChatsCount > 0
-                ? `Чаты · ${activeChatsCount}`
+              {key === 'chats' && !isDense && unreadChatsCount > 0
+                ? `Чаты · ${unreadChatsCount}`
                 : meta.label}
             </span>
           )}
