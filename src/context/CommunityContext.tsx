@@ -865,8 +865,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         reactionsEnabled: input.reactionsEnabled,
         rulesText: input.rulesText.trim().slice(0, 4000),
         ownerId: firebaseUser.uid,
-        ownerName: profile.displayName || 'Пользователь Mender',
-        ownerUsername: profile.username || 'user',
+        ownerName: (profile.displayName || 'Пользователь Mender').trim().slice(0, 80) || 'Пользователь Mender',
+        ownerUsername: (profile.username || 'user').trim().slice(0, 40) || 'user',
         membersCount: 1,
         postsCount: 0,
         isVerified: false,
@@ -886,9 +886,9 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       batch.set(doc(db, 'communities', communityId, 'members', firebaseUser.uid), {
         communityId,
         userId: firebaseUser.uid,
-        displayName: profile.displayName || 'Пользователь Mender',
-        username: profile.username || 'user',
-        avatarUrl: profile.avatarUrl || '',
+        displayName: (profile.displayName || 'Пользователь Mender').trim().slice(0, 80) || 'Пользователь Mender',
+        username: (profile.username || 'user').trim().slice(0, 40) || 'user',
+        avatarUrl: profile.avatarUrl && profile.avatarUrl.length <= 2000 ? profile.avatarUrl : '',
         role: 'owner',
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -936,45 +936,129 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [firebaseUser, communities]
   );
 
+  const requestJoinCommunity = useCallback(
+    async (communityId: string, message = '') => {
+      if (!firebaseUser) {
+        throw new Error('Войдите в аккаунт, чтобы подать заявку.');
+      }
+      const safeName =
+        (profile?.displayName || firebaseUser.displayName || 'Пользователь Mender')
+          .trim()
+          .slice(0, 80) || 'Пользователь Mender';
+      const safeUsername = (profile?.username || 'user').trim().slice(0, 40) || 'user';
+      const safeAvatar =
+        profile?.avatarUrl && profile.avatarUrl.length <= 2000 ? profile.avatarUrl : '';
+
+      const reqRef = doc(db, 'communities', communityId, 'join_requests', firebaseUser.uid);
+      const existingReq = await getDoc(reqRef).catch(() => null);
+      if (existingReq?.exists()) {
+        const prevStatus = (existingReq.data() as CommunityJoinRequest).status;
+        if (prevStatus === 'pending') {
+          rememberCommunityId(communityId);
+          setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
+          return;
+        }
+        await deleteDoc(reqRef);
+      }
+
+      await setDoc(reqRef, {
+        requestId: firebaseUser.uid,
+        communityId,
+        userId: firebaseUser.uid,
+        displayName: safeName,
+        username: safeUsername,
+        avatarUrl: safeAvatar,
+        message: message.trim().slice(0, 300),
+        status: 'pending',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      rememberCommunityId(communityId);
+      setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
+    },
+    [firebaseUser, profile, rememberCommunityId]
+  );
+
   const joinCommunity = useCallback(
     async (communityId: string) => {
-      if (!firebaseUser || !profile) return;
+      if (!firebaseUser) {
+        throw new Error('Войдите в аккаунт, чтобы вступить в сообщество.');
+      }
+      const safeName =
+        (profile?.displayName || firebaseUser.displayName || 'Пользователь Mender')
+          .trim()
+          .slice(0, 80) || 'Пользователь Mender';
+      const safeUsername = (profile?.username || 'user').trim().slice(0, 40) || 'user';
+      const safeAvatar =
+        profile?.avatarUrl && profile.avatarUrl.length <= 2000 ? profile.avatarUrl : '';
+
       const memberRef = doc(db, 'communities', communityId, 'members', firebaseUser.uid);
       const existing = await getDoc(memberRef);
       if (existing.exists()) {
         const existingRole = (existing.data() as CommunityMember).role;
         rememberCommunityId(communityId);
         setMyRolesByCommunity((prev) => ({ ...prev, [communityId]: existingRole }));
+        setMyPendingRequestsByCommunity((prev) => {
+          if (!prev[communityId]) return prev;
+          const next = { ...prev };
+          delete next[communityId];
+          return next;
+        });
         return;
+      }
+
+      const commRef = doc(db, 'communities', communityId);
+      const commSnap = await getDoc(commRef).catch(() => null);
+      if (commSnap?.exists()) {
+        const commData = commSnap.data() as Community;
+        if (commData.visibility === 'private' && commData.ownerId !== firebaseUser.uid) {
+          await requestJoinCommunity(communityId);
+          return;
+        }
       }
 
       const batch = writeBatch(db);
       batch.set(memberRef, {
         communityId,
         userId: firebaseUser.uid,
-        displayName: profile.displayName || 'Пользователь Mender',
-        username: profile.username || 'user',
-        avatarUrl: profile.avatarUrl || '',
+        displayName: safeName,
+        username: safeUsername,
+        avatarUrl: safeAvatar,
         role: 'member',
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'communities', communityId), {
+      batch.update(commRef, {
         membersCount: increment(1),
         updatedAt: serverTimestamp(),
       });
-      batch.set(doc(db, 'users', firebaseUser.uid, 'subscriptions', communityId), {
-        subscriberId: firebaseUser.uid,
-        targetId: communityId,
-        targetType: 'channel',
-        createdAt: serverTimestamp(),
-      });
       await batch.commit();
+
+      const subRef = doc(db, 'users', firebaseUser.uid, 'subscriptions', communityId);
+      void getDoc(subRef)
+        .then((subSnap) => {
+          if (!subSnap.exists()) {
+            return setDoc(subRef, {
+              subscriberId: firebaseUser.uid,
+              targetId: communityId,
+              targetType: 'channel',
+              createdAt: serverTimestamp(),
+            });
+          }
+          return undefined;
+        })
+        .catch(() => {});
 
       rememberCommunityId(communityId);
       setMyRolesByCommunity((prev) => ({ ...prev, [communityId]: 'member' }));
+      setMyPendingRequestsByCommunity((prev) => {
+        if (!prev[communityId]) return prev;
+        const next = { ...prev };
+        delete next[communityId];
+        return next;
+      });
     },
-    [firebaseUser, profile, rememberCommunityId]
+    [firebaseUser, profile, rememberCommunityId, requestJoinCommunity]
   );
 
   const leaveCommunity = useCallback(
@@ -996,7 +1080,11 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       }
 
       const commRef = doc(db, 'communities', communityId);
-      const commSnap = await getDoc(commRef);
+      const subRef = doc(db, 'users', firebaseUser.uid, 'subscriptions', communityId);
+      const [commSnap, subSnap] = await Promise.all([
+        getDoc(commRef),
+        getDoc(subRef).catch(() => null),
+      ]);
       const currentMembersCount = Number(commSnap.data()?.membersCount || 1);
 
       const batch = writeBatch(db);
@@ -1007,7 +1095,9 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           updatedAt: serverTimestamp(),
         });
       }
-      batch.delete(doc(db, 'users', firebaseUser.uid, 'subscriptions', communityId));
+      if (subSnap?.exists()) {
+        batch.delete(subRef);
+      }
       await batch.commit();
 
       setMyRolesByCommunity((prev) => {
@@ -1017,28 +1107,6 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       });
     },
     [firebaseUser, myRolesByCommunity]
-  );
-
-  const requestJoinCommunity = useCallback(
-    async (communityId: string, message = '') => {
-      if (!firebaseUser || !profile) return;
-      const reqRef = doc(db, 'communities', communityId, 'join_requests', firebaseUser.uid);
-      await setDoc(reqRef, {
-        requestId: firebaseUser.uid,
-        communityId,
-        userId: firebaseUser.uid,
-        displayName: profile.displayName || 'Пользователь Mender',
-        username: profile.username || 'user',
-        avatarUrl: profile.avatarUrl || '',
-        message: message.trim().slice(0, 300),
-        status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      rememberCommunityId(communityId);
-      setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
-    },
-    [firebaseUser, profile, rememberCommunityId]
   );
 
   const reviewJoinRequest = useCallback(
@@ -1058,9 +1126,9 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         batch.set(doc(db, 'communities', communityId, 'members', targetUserId), {
           communityId,
           userId: targetUserId,
-          displayName: reqData.displayName || 'Участник',
-          username: reqData.username || 'user',
-          avatarUrl: reqData.avatarUrl || '',
+          displayName: (reqData.displayName || 'Участник').trim().slice(0, 80) || 'Участник',
+          username: (reqData.username || 'user').trim().slice(0, 40) || 'user',
+          avatarUrl: reqData.avatarUrl && reqData.avatarUrl.length <= 2000 ? reqData.avatarUrl : '',
           role: 'member',
           joinedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),

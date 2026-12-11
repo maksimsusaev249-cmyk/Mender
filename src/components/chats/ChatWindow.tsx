@@ -542,7 +542,12 @@ export const ChatWindow: React.FC = () => {
                   <button
                     key={person.uid}
                     type="button"
-                    onClick={() => startDirectChatWithUser(person)}
+                    onClick={() => {
+                      setRecordingError(null);
+                      void startDirectChatWithUser(person).catch((err: any) => {
+                        setRecordingError(err?.message || 'Не удалось открыть чат с пользователем.');
+                      });
+                    }}
                     className="flex items-center gap-2.5 p-2 rounded-2xl bg-[#F7F9FC] hover:bg-[#EBF3FF]/70 text-left transition-colors cursor-pointer"
                   >
                     <Avatar
@@ -730,8 +735,11 @@ export const ChatWindow: React.FC = () => {
 
   const handleSendText = async (e: React.FormEvent) => {
     e.preventDefault();
-    if ((!inputText.trim() && pendingMediaFiles.length === 0) || blockedOtherUser) return;
+    if ((!inputText.trim() && pendingMediaFiles.length === 0) || blockedOtherUser || uploadingMedia) {
+      return;
+    }
     stopTypingNow();
+    setRecordingError(null);
     const text = inputText.trim();
     const mediaToUpload = [...pendingMediaFiles];
     setInputText('');
@@ -741,26 +749,60 @@ export const ChatWindow: React.FC = () => {
     if (editingMessage) {
       const targetMsg = editingMessage;
       setEditingMessage(null);
-      await editMessage(targetMsg.messageId, text);
+      try {
+        await editMessage(targetMsg.messageId, text);
+      } catch (err: any) {
+        setInputText(text);
+        setEditingMessage(targetMsg);
+        setRecordingError(err?.message || 'Не удалось изменить сообщение.');
+      }
       return;
     }
 
-    clearChatDraft(profile?.uid, activeChat.chatId);
     const replyTarget = replyingToMessage;
     setReplyingToMessage(null);
+    if (mediaToUpload.length > 0) {
+      setUploadingMedia(true);
+    }
 
-    await sendMessage({
-      content: text,
-      type: mediaToUpload.length > 0 ? (mediaToUpload.some(m => m.type === 'image') ? 'image' : 'video') : 'text',
-      mediaItems: mediaToUpload.map(m => ({ file: m.file, type: m.type })),
-      replyTo: replyTarget
-        ? {
-            messageId: replyTarget.messageId,
-            senderName: replyTarget.senderName,
-            content: replyTarget.content,
-          }
-        : null,
-    });
+    try {
+      await sendMessage({
+        content: text,
+        type:
+          mediaToUpload.length > 0
+            ? mediaToUpload.some(m => m.type === 'image')
+              ? 'image'
+              : 'video'
+            : 'text',
+        mediaItems: mediaToUpload.map(m => ({ file: m.file, type: m.type })),
+        replyTo: replyTarget
+          ? {
+              messageId: replyTarget.messageId,
+              senderName: replyTarget.senderName,
+              content: replyTarget.content,
+            }
+          : null,
+      });
+      clearChatDraft(profile?.uid, activeChat.chatId);
+      mediaToUpload.forEach(item => {
+        try {
+          URL.revokeObjectURL(item.previewUrl);
+        } catch {
+          // ignore
+        }
+      });
+    } catch (err: any) {
+      if (text) setInputText(text);
+      if (mediaToUpload.length > 0) setPendingMediaFiles(mediaToUpload);
+      if (replyTarget) setReplyingToMessage(replyTarget);
+      setRecordingError(
+        err?.message || 'Не удалось отправить сообщение. Проверьте подключение и повторите попытку.'
+      );
+    } finally {
+      if (mediaToUpload.length > 0) {
+        setUploadingMedia(false);
+      }
+    }
   };
 
   const handleSendSticker = async (sticker: {
@@ -770,21 +812,27 @@ export const ChatWindow: React.FC = () => {
   }) => {
     if (blockedOtherUser || !canPostInChannel) return;
     setShowEmojiPicker(false);
+    setRecordingError(null);
     const replyTarget = replyingToMessage;
     setReplyingToMessage(null);
     const label = `${sticker.emojiTag ? `${sticker.emojiTag} ` : ''}${sticker.name}`.trim() || 'Стикер';
-    await sendMessage({
-      content: label,
-      type: 'sticker',
-      mediaUrl: sticker.imageUrl,
-      replyTo: replyTarget
-        ? {
-            messageId: replyTarget.messageId,
-            senderName: replyTarget.senderName,
-            content: replyTarget.content,
-          }
-        : null,
-    });
+    try {
+      await sendMessage({
+        content: label,
+        type: 'sticker',
+        mediaUrl: sticker.imageUrl,
+        replyTo: replyTarget
+          ? {
+              messageId: replyTarget.messageId,
+              senderName: replyTarget.senderName,
+              content: replyTarget.content,
+            }
+          : null,
+      });
+    } catch (err: any) {
+      if (replyTarget) setReplyingToMessage(replyTarget);
+      setRecordingError(err?.message || 'Не удалось отправить стикер.');
+    }
   };
 
   const handleStartEditMessage = (msg: Message) => {
@@ -857,6 +905,8 @@ export const ChatWindow: React.FC = () => {
         mediaName: file.name || 'document',
         mediaSize: file.size || 0,
       });
+    } catch (err: any) {
+      setRecordingError(err?.message || 'Не удалось отправить файл.');
     } finally {
       setUploadingMedia(false);
     }
@@ -2006,12 +2056,6 @@ export const ChatWindow: React.FC = () => {
                               <div
                                 key={idx}
                                 className="relative bg-black aspect-square overflow-hidden group cursor-pointer"
-                                onClick={e => {
-                                  e.stopPropagation();
-                                  if (item.type === 'image') {
-                                    setLightboxImageUrl(item.url);
-                                  }
-                                }}
                               >
                                 {item.type === 'video' ? (
                                   <OfflineMediaVideo
@@ -2025,6 +2069,10 @@ export const ChatWindow: React.FC = () => {
                                     src={item.url}
                                     mediaId={`${msg.messageId}_${idx}`}
                                     alt={`Медиа ${idx + 1}`}
+                                    onClick={(e, resolvedUrl) => {
+                                      e.stopPropagation();
+                                      if (resolvedUrl) setLightboxImageUrl(resolvedUrl);
+                                    }}
                                     className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                                   />
                                 )}
@@ -2073,7 +2121,7 @@ export const ChatWindow: React.FC = () => {
                       )}
 
                       {/* Video */}
-                      {msg.type === 'video' && (
+                      {(!msg.mediaItems || msg.mediaItems.length === 0) && msg.type === 'video' && (
                         <div className="space-y-1.5">
                           <OfflineMediaVideo
                             src={msg.mediaUrl}
@@ -2364,7 +2412,16 @@ export const ChatWindow: React.FC = () => {
               <span>Выбрано файлов: {pendingMediaFiles.length} / 10</span>
               <button
                 type="button"
-                onClick={() => setPendingMediaFiles([])}
+                onClick={() => {
+                  pendingMediaFiles.forEach(item => {
+                    try {
+                      URL.revokeObjectURL(item.previewUrl);
+                    } catch {
+                      // ignore
+                    }
+                  });
+                  setPendingMediaFiles([]);
+                }}
                 className="text-[#E64646] hover:underline cursor-pointer"
               >
                 Очистить все
@@ -2792,7 +2849,7 @@ export const ChatWindow: React.FC = () => {
 
               <button
                 type="submit"
-                disabled={!inputText.trim()}
+                disabled={(!inputText.trim() && pendingMediaFiles.length === 0) || uploadingMedia}
                 className="w-9.5 h-9.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-35 text-white transition-all active:scale-95 cursor-pointer shrink-0 flex items-center justify-center"
                 title={editingMessage ? 'Сохранить' : 'Отправить'}
               >

@@ -13,7 +13,6 @@ import {
   onSnapshot,
   writeBatch,
   serverTimestamp,
-  enableNetwork,
 } from 'firebase/firestore';
 import {
   auth,
@@ -535,9 +534,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const onlineNow = Boolean(res.online || res.serverReachable);
         setIsOnline(onlineNow);
         if (onlineNow && wasOfflineRef.current) {
-          void enableNetwork(db)
-            .then(() => syncOutboxTriggerRef.current?.())
-            .catch(() => {});
+          void syncOutboxTriggerRef.current?.();
         }
         wasOfflineRef.current = !onlineNow;
         return onlineNow;
@@ -568,9 +565,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setServerReachable(true);
         setIsOnline(true);
         if (wasOfflineRef.current) {
-          void enableNetwork(db)
-            .then(() => syncOutboxTriggerRef.current?.())
-            .catch(() => {});
+          void syncOutboxTriggerRef.current?.();
         }
         wasOfflineRef.current = false;
         return true;
@@ -586,9 +581,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const onlineNow = Boolean(remoteOk || navOnline);
       setIsOnline(onlineNow);
       if (onlineNow && wasOfflineRef.current) {
-        void enableNetwork(db)
-          .then(() => syncOutboxTriggerRef.current?.())
-          .catch(() => {});
+        void syncOutboxTriggerRef.current?.();
       }
       wasOfflineRef.current = !onlineNow;
       return onlineNow;
@@ -1438,6 +1431,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           getSyncCachedMediaUrl(item.localPreviewUrl, item.messageId) ||
           item.localPreviewUrl ||
           '',
+        mediaItems: item.mediaItems?.map((mi, idx) => ({
+          url:
+            getSyncCachedMediaUrl(mi.localPreviewUrl, `${item.messageId}_${idx}`) ||
+            mi.localPreviewUrl ||
+            '',
+          type: mi.type,
+          name: mi.name,
+          size: mi.size,
+        })),
         mediaName: item.mediaFilename,
         mediaSize: item.mediaSize,
         duration: item.duration,
@@ -2025,21 +2027,31 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const startDirectChatWithUser = async (peerUser: UserPublic): Promise<string> => {
     if (!firebaseUser || !profile) throw new Error('Необходима авторизация');
     const myUid = firebaseUser.uid;
-    const peerUid = peerUser.uid;
+    const peerUid = sanitizeId(peerUser.uid);
+    if (!peerUid) throw new Error('Некорректный идентификатор собеседника');
 
     const sortedPair = [myUid, peerUid].sort();
     const chatId = sanitizeId(`dm_${sortedPair[0].slice(0, 20)}_${sortedPair[1].slice(0, 20)}`);
 
+    const safePeerName =
+      (peerUser.displayName || peerUser.username || 'Собеседник').trim().slice(0, 100) ||
+      'Собеседник';
+    const safePeerMemberName = safePeerName.slice(0, 80) || 'Собеседник';
+    const safePeerUsername = (peerUser.username || 'user').trim().slice(0, 40) || 'user';
+    const safePeerAvatar = (peerUser.avatarUrl || '').slice(0, 2000);
+    const safeMyName =
+      (profile.displayName || profile.username || 'Пользователь').trim().slice(0, 80) ||
+      'Пользователь';
+    const safeMyAvatar = (profile.avatarUrl || '').slice(0, 2000);
+
     const existing = chats.find(c => c.chatId === chatId);
     if (existing) {
+      if (chatPrefs[chatId]?.isHidden || memberships[chatId]?.isHidden) {
+        await upsertChatPreference(chatId, { isHidden: false });
+      }
       setActiveChatId(chatId);
       setActiveTab('chats');
       return chatId;
-    }
-
-    // Unhide if this direct chat was previously deleted only for current user
-    if (chatPrefs[chatId]?.isHidden || memberships[chatId]?.isHidden) {
-      await upsertChatPreference(chatId, { isHidden: false });
     }
 
     if (!hasCloudAuth) {
@@ -2048,9 +2060,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         chatId,
         type: 'direct',
         visibility: 'private',
-        name: peerUser.displayName.slice(0, 100),
-        description: `Личный диалог с @${peerUser.username}`.slice(0, 500),
-        avatarUrl: peerUser.avatarUrl.slice(0, 2000),
+        name: safePeerName,
+        description: `Личный диалог с @${safePeerUsername}`.slice(0, 500),
+        avatarUrl: safePeerAvatar,
         ownerId: myUid,
         peerUserId: peerUid,
         membersCount: 2,
@@ -2061,6 +2073,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: nowTs,
       };
       setOwnedChatsMap(prev => ({ ...prev, [chatId]: localChat }));
+      await upsertChatPreference(chatId, { isHidden: false });
       setActiveChatId(chatId);
       setActiveTab('chats');
       return chatId;
@@ -2069,15 +2082,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       const chatRef = doc(db, 'chats', chatId);
       const snap = await getDoc(chatRef);
+      const myMemberRef = doc(db, 'chats', chatId, 'members', myUid);
+      const myMemRef = doc(db, 'users', myUid, 'memberships', chatId);
+
       if (!snap.exists()) {
-        const batch = writeBatch(db);
+        // Clean up any leftover own member/membership docs (e.g. after partial deleteChatForBoth)
+        const [myMemberSnap, myMemSnap] = await Promise.all([
+          getDoc(myMemberRef).catch(() => null),
+          getDoc(myMemRef).catch(() => null),
+        ]);
+        if (myMemberSnap?.exists()) {
+          await deleteDoc(myMemberRef).catch(() => {});
+        }
+        if (myMemSnap?.exists()) {
+          await deleteDoc(myMemRef).catch(() => {});
+        }
+
+        const coreBatch = writeBatch(db);
         const newChat: Chat = {
           chatId,
           type: 'direct',
           visibility: 'private',
-          name: peerUser.displayName.slice(0, 100),
-          description: `Личный диалог с @${peerUser.username}`.slice(0, 500),
-          avatarUrl: peerUser.avatarUrl.slice(0, 2000),
+          name: safePeerName,
+          description: `Личный диалог с @${safePeerUsername}`.slice(0, 500),
+          avatarUrl: safePeerAvatar,
           ownerId: myUid,
           peerUserId: peerUid,
           membersCount: 2,
@@ -2088,64 +2116,99 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           updatedAt: serverTimestamp(),
         };
 
-        batch.set(chatRef, newChat);
-        batch.set(doc(db, 'chats', chatId, 'members', myUid), {
+        coreBatch.set(chatRef, newChat);
+        coreBatch.set(myMemberRef, {
           chatId,
           userId: myUid,
           role: 'owner',
-          displayName: profile.displayName.slice(0, 80),
-          avatarUrl: profile.avatarUrl.slice(0, 2000),
+          displayName: safeMyName,
+          avatarUrl: safeMyAvatar,
           joinedAt: serverTimestamp(),
         });
-        if (peerUid !== myUid) {
-          batch.set(doc(db, 'chats', chatId, 'members', peerUid), {
-            chatId,
-            userId: peerUid,
-            role: 'member',
-            displayName: peerUser.displayName.slice(0, 80),
-            avatarUrl: peerUser.avatarUrl.slice(0, 2000),
-            joinedAt: serverTimestamp(),
-          });
-        }
-        batch.set(doc(db, 'users', myUid, 'memberships', chatId), {
+        coreBatch.set(myMemRef, {
           userId: myUid,
           chatId,
           role: 'owner',
           isPinned: false,
           isMuted: false,
+          isHidden: false,
           joinedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
+        await coreBatch.commit();
+
+        // Add peer member/membership separately so orphaned docs from prior deletion never abort chat creation
         if (peerUid !== myUid) {
-          batch.set(doc(db, 'users', peerUid, 'memberships', chatId), {
-            userId: peerUid,
-            chatId,
-            role: 'member',
-            isPinned: false,
-            isMuted: false,
-            joinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          await Promise.all([
+            setDoc(doc(db, 'chats', chatId, 'members', peerUid), {
+              chatId,
+              userId: peerUid,
+              role: 'member',
+              displayName: safePeerMemberName,
+              avatarUrl: safePeerAvatar,
+              joinedAt: serverTimestamp(),
+            }).catch(() => {}),
+            setDoc(doc(db, 'users', peerUid, 'memberships', chatId), {
+              userId: peerUid,
+              chatId,
+              role: 'member',
+              isPinned: false,
+              isMuted: false,
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }).catch(() => {}),
+          ]);
         }
-        await batch.commit();
+
+        const hydratedChat: Chat = {
+          ...newChat,
+          name: safePeerName,
+          avatarUrl: safePeerAvatar,
+        };
         setOwnedChatsMap(prev => ({
           ...prev,
-          [chatId]: {
-            ...newChat,
-            name: peerUser.displayName,
-            avatarUrl: peerUser.avatarUrl,
-          },
+          [chatId]: hydratedChat,
         }));
       } else {
         const existingData = snap.data() as Chat;
-        setOwnedChatsMap(prev => ({
-          ...prev,
-          [chatId]: {
-            ...existingData,
-            name: peerUser.displayName,
-            avatarUrl: peerUser.avatarUrl,
-          },
-        }));
+        const hydratedExisting: Chat = {
+          ...existingData,
+          name: safePeerName,
+          avatarUrl: safePeerAvatar,
+        };
+        if (existingData.ownerId === myUid) {
+          setOwnedChatsMap(prev => ({ ...prev, [chatId]: hydratedExisting }));
+        } else if (existingData.peerUserId === myUid) {
+          setPeerChatsMap(prev => ({ ...prev, [chatId]: hydratedExisting }));
+        } else {
+          setMemberFetchedChatsMap(prev => ({ ...prev, [chatId]: hydratedExisting }));
+        }
+
+        // Ensure own membership is present and unhidden so the reopened chat stays visible
+        const myMemSnap = await getDoc(myMemRef).catch(() => null);
+        if (myMemSnap?.exists()) {
+          if (myMemSnap.data()?.isHidden) {
+            await updateDoc(myMemRef, {
+              isHidden: false,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } else {
+          await setDoc(myMemRef, {
+            userId: myUid,
+            chatId,
+            role: existingData.ownerId === myUid ? 'owner' : 'member',
+            isPinned: false,
+            isMuted: false,
+            isHidden: false,
+            joinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+
+      if (chatPrefs[chatId]?.isHidden) {
+        await upsertChatPreference(chatId, { isHidden: false });
       }
       setActiveChatId(chatId);
       setActiveTab('chats');
@@ -2163,7 +2226,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanInput = emailOrUsername.trim().toLowerCase().replace(/^@/, '');
     if (!cleanInput) throw new Error('Введите почту или @username собеседника');
 
-    // 1. Check if user already exists in usersDirectory by username or displayName
+    // 1. Check if user already exists in in-memory usersDirectory by username or displayName
     const existingByUsername = usersDirectory.find(
       u =>
         u.uid !== firebaseUser.uid &&
@@ -2172,6 +2235,37 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
     if (existingByUsername) {
       return await startDirectChatWithUser(existingByUsername);
+    }
+
+    // 1b. Query Firestore users directory directly in case account was created recently or beyond first 250 cached users
+    if (hasCloudAuth) {
+      try {
+        const usersSnap = await getDocs(
+          query(
+            collection(db, 'users'),
+            where('status', 'in', ['online', 'offline', 'busy']),
+            limit(500)
+          )
+        );
+        const freshUsers = usersSnap.docs.map(d => d.data() as UserPublic);
+        const remoteMatch = freshUsers.find(
+          u =>
+            u.uid &&
+            u.uid !== firebaseUser.uid &&
+            ((u.username || '').toLowerCase() === cleanInput ||
+              (u.displayName || '').toLowerCase() === cleanInput)
+        );
+        if (remoteMatch) {
+          setUsersDirectory(prev => {
+            const byUid = new Map(prev.map(u => [u.uid, u]));
+            byUid.set(remoteMatch.uid, remoteMatch);
+            return Array.from(byUid.values());
+          });
+          return await startDirectChatWithUser(remoteMatch);
+        }
+      } catch {
+        // Fallback to email UID lookup below
+      }
     }
 
     // 2. Derive deterministic UID from email (or username@mender.app)
@@ -2938,7 +3032,34 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           let uploadedUrl = '';
-          if (item.mediaBlob) {
+          let uploadedMediaItems: MessageMediaItem[] | undefined = undefined;
+          if (item.mediaItems && item.mediaItems.length > 0) {
+            const perFileMaxChars = Math.min(550000, Math.floor(580000 / Math.max(1, item.mediaItems.length)));
+            const results = await Promise.all(
+              item.mediaItems.slice(0, 10).map(async (mi, idx) => {
+                const fname = mi.name || (mi.type === 'video' ? `video_${idx}.mp4` : `photo_${idx}.jpg`);
+                let url = '';
+                if (mi.blob) {
+                  url = await uploadMediaFile(mi.blob, uid, 'messages', fname, perFileMaxChars);
+                } else if (mi.localPreviewUrl && !mi.localPreviewUrl.startsWith('blob:')) {
+                  url = mi.localPreviewUrl;
+                }
+                return {
+                  url: url.slice(0, 800000),
+                  type: mi.type,
+                  name: fname.slice(0, 255),
+                  size: mi.size || 0,
+                };
+              })
+            );
+            const validItems = results.filter(r => r.url);
+            if (validItems.length === 1) {
+              uploadedUrl = validItems[0].url;
+            } else if (validItems.length > 1) {
+              uploadedMediaItems = validItems;
+              uploadedUrl = validItems[0].url.startsWith('http') ? validItems[0].url : '';
+            }
+          } else if (item.mediaBlob) {
             const folder =
               item.type === 'voice'
                 ? 'voice'
@@ -2957,12 +3078,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
 
           const batch = writeBatch(db);
+          const safeSenderName = (item.senderName || 'Пользователь').trim().slice(0, 80) || 'Пользователь';
           const newMsg: Record<string, any> = {
             messageId: item.messageId,
             chatId: item.chatId,
             senderId: uid,
-            senderName: item.senderName.slice(0, 80),
-            senderAvatar: item.senderAvatar.slice(0, 2000),
+            senderName: safeSenderName,
+            senderAvatar: (item.senderAvatar || '').slice(0, 2000),
             recipientId: sanitizeId(item.recipientId),
             chatVisibility: item.chatVisibility,
             type: item.type,
@@ -2974,6 +3096,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           };
+          if (uploadedMediaItems && uploadedMediaItems.length > 0) {
+            newMsg.mediaItems = uploadedMediaItems;
+          }
           if (item.mediaFilename) {
             newMsg.mediaName = item.mediaFilename.slice(0, 255);
           }
@@ -3080,7 +3205,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const uid = firebaseUser?.uid;
 
         if (onlineNow && uid && hasCloudAuth) {
-          await enableNetwork(db).catch(() => {});
           await syncOfflineOutboxNow().catch(() => {});
 
           const [pubSnap, ownSnap] = await Promise.all([
@@ -3203,40 +3327,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const createdAtMs = Date.now();
     const msgType: MessageType = params.type || 'text';
 
-    // If multi-media files array provided (up to 10), upload in parallel and pack mediaItems
-    let finalMediaUrl = params.mediaUrl || '';
-    let finalMsgType: MessageType = params.type || 'text';
-    let computedMediaItems: MessageMediaItem[] | undefined = undefined;
-
-    if (params.mediaItems && params.mediaItems.length > 0) {
-      const filesToUpload = params.mediaItems.slice(0, 10);
-      const perFileMaxChars = Math.min(760000, Math.floor(640000 / Math.max(1, filesToUpload.length)));
-      const uploadedResults = await Promise.all(
-        filesToUpload.map(async item => {
-          const isVid = item.type === 'video';
-          const folder = isVid ? 'messages' : 'messages';
-          const fname = item.file.name || (isVid ? 'video.mp4' : 'photo.jpg');
-          const url = await uploadMediaFile(item.file, myUid, folder, fname, perFileMaxChars);
-          return {
-            url: url.slice(0, 800000),
-            type: item.type,
-            name: fname.slice(0, 255),
-            size: item.file.size || 0,
-          };
-        })
-      );
-      computedMediaItems = uploadedResults;
-      finalMediaUrl = uploadedResults[0]?.url || '';
-      const hasImages = uploadedResults.some(r => r.type === 'image');
-      finalMsgType = hasImages ? 'image' : 'video';
-    } else {
-      finalMsgType = params.type || 'text';
-    }
+    const safeMyName =
+      (profile.displayName || profile.username || 'Пользователь').trim().slice(0, 80) ||
+      'Пользователь';
+    const safeMyAvatar = (profile.avatarUrl || '').slice(0, 2000);
+    const hasMediaItems = Boolean(params.mediaItems && params.mediaItems.length > 0);
+    const filesToUpload = hasMediaItems ? params.mediaItems!.slice(0, 10) : [];
+    const finalMsgType: MessageType = hasMediaItems
+      ? filesToUpload.some(m => m.type === 'image')
+        ? 'image'
+        : 'video'
+      : params.type || 'text';
 
     const cleanContent = (
       params.content ||
-      (computedMediaItems && computedMediaItems.length > 1
-        ? `Медиаальбом (${computedMediaItems.length} файла)`
+      (filesToUpload.length > 1
+        ? `Медиаальбом (${filesToUpload.length} файла)`
         : finalMsgType === 'video'
         ? 'Видеозапись'
         : finalMsgType === 'image'
@@ -3252,8 +3358,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         messageId,
         chatId,
         senderId: myUid,
-        senderName: profile.displayName.slice(0, 80),
-        senderAvatar: profile.avatarUrl.slice(0, 2000),
+        senderName: safeMyName,
+        senderAvatar: safeMyAvatar,
         recipientId: 'mender_security_bot',
         chatVisibility: 'private',
         type: 'text',
@@ -3343,19 +3449,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return;
     }
+
     const attachedName =
       params.mediaName ||
       (params.mediaBlobOrFile instanceof File
         ? params.mediaBlobOrFile.name
         : msgType === 'file'
         ? cleanContent.slice(0, 120)
-        : `${msgType}_${createdAtMs}.webm`);
+        : `${finalMsgType}_${createdAtMs}.webm`);
     const attachedSize = params.mediaSize ?? params.mediaBlobOrFile?.size;
 
     let localPreviewUrl = params.mediaUrl || '';
     let precomputedImageDataUrl =
       params.mediaUrl && params.mediaUrl.startsWith('data:') ? params.mediaUrl : '';
-    if (params.mediaBlobOrFile && !localPreviewUrl) {
+    if (!hasMediaItems && params.mediaBlobOrFile && !localPreviewUrl) {
       const fallbackMime =
         msgType === 'image'
           ? 'image/jpeg'
@@ -3385,17 +3492,62 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     }
 
+    // Prepare local offline previews & cached blobs for multi-media album items (1..10)
+    const stagedMediaItems = hasMediaItems
+      ? await Promise.all(
+          filesToUpload.map(async (item, idx) => {
+            const fname = item.file.name || (item.type === 'video' ? `video_${idx}.mp4` : `photo_${idx}.jpg`);
+            const fallbackMime = item.type === 'video' ? 'video/mp4' : 'image/jpeg';
+            let preview = await saveLocalMediaBlobForOffline(
+              `${messageId}_${idx}`,
+              item.file,
+              fallbackMime
+            );
+            if (item.type === 'image' && item.file.size > 0 && filesToUpload.length <= 4) {
+              const thumb = await compressImageToDataUrl(
+                item.file,
+                720,
+                0.7,
+                Math.floor(240000 / filesToUpload.length)
+              );
+              if (thumb) preview = thumb;
+            }
+            return {
+              file: item.file,
+              type: item.type,
+              name: fname.slice(0, 255),
+              size: item.file.size || 0,
+              previewUrl: preview,
+            };
+          })
+        )
+      : [];
+
+    if (stagedMediaItems.length > 0 && !localPreviewUrl) {
+      localPreviewUrl = stagedMediaItems[0].previewUrl;
+    }
+
     const outboxItem: OfflineOutboxMessage = {
       messageId,
       chatId,
       chatVisibility: activeChat.visibility,
       senderId: myUid,
-      senderName: profile.displayName.slice(0, 80),
-      senderAvatar: profile.avatarUrl.slice(0, 2000),
+      senderName: safeMyName,
+      senderAvatar: safeMyAvatar,
       recipientId: sanitizeId(recipientId),
-      type: msgType,
+      type: finalMsgType,
       content: cleanContent,
       mediaBlob: params.mediaBlobOrFile || null,
+      mediaItems:
+        stagedMediaItems.length > 0
+          ? stagedMediaItems.map(m => ({
+              blob: m.file,
+              type: m.type,
+              name: m.name,
+              size: m.size,
+              localPreviewUrl: m.previewUrl,
+            }))
+          : undefined,
       mediaFilename: attachedName,
       mediaMimeType: params.mediaBlobOrFile?.type || '',
       mediaSize: typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
@@ -3417,15 +3569,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         messageId,
         chatId,
         senderId: myUid,
-        senderName: profile.displayName.slice(0, 80),
-        senderAvatar: profile.avatarUrl.slice(0, 2000),
+        senderName: safeMyName,
+        senderAvatar: safeMyAvatar,
         recipientId: sanitizeId(recipientId),
         chatVisibility: activeChat.visibility,
-        type: msgType,
+        type: finalMsgType,
         content: cleanContent,
-        mediaUrl: localPreviewUrl,
-        mediaName: msgType === 'file' ? attachedName.slice(0, 255) : undefined,
-        mediaSize: msgType === 'file' && typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
+        mediaUrl: stagedMediaItems.length > 1 ? '' : localPreviewUrl,
+        mediaItems:
+          stagedMediaItems.length > 1
+            ? stagedMediaItems.map(m => ({
+                url: m.previewUrl,
+                type: m.type,
+                name: m.name,
+                size: m.size,
+              }))
+            : undefined,
+        mediaName: finalMsgType === 'file' ? attachedName.slice(0, 255) : undefined,
+        mediaSize: finalMsgType === 'file' && typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
         duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
         status: 'sent',
         likesCount: 0,
@@ -3449,7 +3610,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               [chatId]: {
                 ...prev[chatId],
                 lastMessageText: cleanContent.slice(0, 500),
-                lastMessageType: msgType,
+                lastMessageType: finalMsgType,
                 lastMessageSenderId: myUid,
                 updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
               },
@@ -3479,7 +3640,36 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       let mediaUrl = params.mediaUrl || '';
-      if (!mediaUrl && params.mediaBlobOrFile) {
+      let computedMediaItems: MessageMediaItem[] | undefined = undefined;
+
+      if (stagedMediaItems.length > 0) {
+        const perFileMaxChars = Math.min(550000, Math.floor(580000 / Math.max(1, stagedMediaItems.length)));
+        const uploadedResults = await Promise.all(
+          stagedMediaItems.map(async item => {
+            const url = await uploadMediaFile(
+              item.file,
+              myUid,
+              'messages',
+              item.name,
+              perFileMaxChars
+            );
+            return {
+              url: url.slice(0, 800000),
+              type: item.type,
+              name: item.name,
+              size: item.size,
+            };
+          })
+        );
+        if (uploadedResults.length === 1) {
+          mediaUrl = uploadedResults[0]?.url || '';
+        } else {
+          computedMediaItems = uploadedResults;
+          // Avoid duplicating large data: URL in both mediaUrl and mediaItems[0].url (keeps doc well under 1 MiB)
+          const firstUrl = uploadedResults[0]?.url || '';
+          mediaUrl = firstUrl.startsWith('http') ? firstUrl : '';
+        }
+      } else if (!mediaUrl && params.mediaBlobOrFile) {
         const folder =
           msgType === 'voice'
             ? 'voice'
@@ -3498,54 +3688,107 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      const batch = writeBatch(db);
-      const msgRef = doc(db, 'chats', chatId, 'messages', messageId);
-      const newMsg: Record<string, any> = {
-        messageId,
-        chatId,
-        senderId: myUid,
-        senderName: profile.displayName.slice(0, 80),
-        senderAvatar: profile.avatarUrl.slice(0, 2000),
-        recipientId: sanitizeId(recipientId),
-        chatVisibility: activeChat.visibility,
-        type: msgType,
-        content: cleanContent,
-        mediaUrl: mediaUrl.slice(0, 800000),
-        duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
-        status: 'sent',
-        likesCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const buildCommitBatch = () => {
+        const batch = writeBatch(db);
+        const msgRef = doc(db, 'chats', chatId, 'messages', messageId);
+        const newMsg: Record<string, any> = {
+          messageId,
+          chatId,
+          senderId: myUid,
+          senderName: safeMyName,
+          senderAvatar: safeMyAvatar,
+          recipientId: sanitizeId(recipientId),
+          chatVisibility: activeChat.visibility,
+          type: finalMsgType,
+          content: cleanContent,
+          mediaUrl: mediaUrl.slice(0, 800000),
+          duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
+          status: 'sent',
+          likesCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        if (computedMediaItems && computedMediaItems.length > 0) {
+          newMsg.mediaItems = computedMediaItems;
+        }
+        if (attachedName && finalMsgType === 'file') {
+          newMsg.mediaName = attachedName.slice(0, 255);
+        }
+        if (typeof attachedSize === 'number' && attachedSize >= 0 && finalMsgType === 'file') {
+          newMsg.mediaSize = Math.round(attachedSize);
+        }
+
+        if (params.replyTo?.messageId) {
+          newMsg.replyToId = sanitizeId(params.replyTo.messageId);
+          newMsg.replyToSender = (params.replyTo.senderName || 'Собеседник').slice(0, 80);
+          newMsg.replyToText = (params.replyTo.content || 'Сообщение').slice(0, 500);
+        }
+        if (params.forwardedFromName) {
+          newMsg.forwardedFromName = params.forwardedFromName.slice(0, 80);
+        }
+
+        batch.set(msgRef, newMsg);
+        batch.update(doc(db, 'chats', chatId), {
+          lastMessageText: cleanContent.slice(0, 500),
+          lastMessageType: finalMsgType,
+          lastMessageSenderId: myUid,
+          membersCount: activeChat.membersCount || 1,
+          updatedAt: serverTimestamp(),
+        });
+        return batch;
       };
-      if (attachedName && msgType === 'file') {
-        newMsg.mediaName = attachedName.slice(0, 255);
-      }
-      if (typeof attachedSize === 'number' && attachedSize >= 0 && msgType === 'file') {
-        newMsg.mediaSize = Math.round(attachedSize);
+
+      const commitWithTimeout = () =>
+        Promise.race([
+          buildCommitBatch().commit(),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+        ]);
+
+      try {
+        await commitWithTimeout();
+      } catch (commitErr: any) {
+        const commitCode = String(commitErr?.code || '').toLowerCase();
+        // If parent direct chat document didn't exist yet on Firestore (e.g. recreated or missing), create it first and retry
+        if (commitCode.includes('not-found') && activeChat.type === 'direct') {
+          const chatDocRef = doc(db, 'chats', chatId);
+          const chatSnap = await getDoc(chatDocRef).catch(() => null);
+          if (!chatSnap?.exists()) {
+            const peerUid = sanitizeId(recipientId) || myUid;
+            const repairBatch = writeBatch(db);
+            repairBatch.set(chatDocRef, {
+              chatId,
+              type: 'direct',
+              visibility: 'private',
+              name: (activeChat.name || 'Диалог').trim().slice(0, 100) || 'Диалог',
+              description: (activeChat.description || '').slice(0, 500),
+              avatarUrl: (activeChat.avatarUrl || '').slice(0, 2000),
+              ownerId: myUid,
+              peerUserId: peerUid,
+              membersCount: 2,
+              lastMessageText: cleanContent.slice(0, 500),
+              lastMessageType: finalMsgType,
+              lastMessageSenderId: myUid,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            repairBatch.set(doc(db, 'chats', chatId, 'members', myUid), {
+              chatId,
+              userId: myUid,
+              role: 'owner',
+              displayName: safeMyName,
+              avatarUrl: safeMyAvatar,
+              joinedAt: serverTimestamp(),
+            });
+            await repairBatch.commit();
+            await commitWithTimeout();
+          } else {
+            throw commitErr;
+          }
+        } else {
+          throw commitErr;
+        }
       }
 
-      if (params.replyTo?.messageId) {
-        newMsg.replyToId = sanitizeId(params.replyTo.messageId);
-        newMsg.replyToSender = (params.replyTo.senderName || 'Собеседник').slice(0, 80);
-        newMsg.replyToText = (params.replyTo.content || 'Сообщение').slice(0, 500);
-      }
-      if (params.forwardedFromName) {
-        newMsg.forwardedFromName = params.forwardedFromName.slice(0, 80);
-      }
-
-      batch.set(msgRef, newMsg);
-      batch.update(doc(db, 'chats', chatId), {
-        lastMessageText: cleanContent.slice(0, 500),
-        lastMessageType: msgType,
-        lastMessageSenderId: myUid,
-        membersCount: activeChat.membersCount || 1,
-        updatedAt: serverTimestamp(),
-      });
-
-      await Promise.race([
-        batch.commit(),
-        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
-      ]);
       await removeOutboxMessage(messageId);
       setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
       setLastSyncedAt(Date.now());

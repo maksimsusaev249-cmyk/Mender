@@ -61,6 +61,7 @@ export const PeopleView: React.FC = () => {
   const [filter, setFilter] = useState<PeopleFilter>('all');
   const [showFindModal, setShowFindModal] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   const normalizedQuery = queryText.trim().toLowerCase();
   const friendsSet = useMemo(() => new Set(friendsUids), [friendsUids]);
@@ -349,6 +350,20 @@ export const PeopleView: React.FC = () => {
           </div>
         </div>
 
+        {actionError && (
+          <div className="p-3 rounded-2xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium flex items-center justify-between gap-2">
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              className="text-red-500 hover:text-red-700 font-bold cursor-pointer"
+              aria-label="Закрыть ошибку"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
         {/* Incoming Requests View */}
         {filter === 'incoming' ? (
           filteredIncoming.length === 0 ? (
@@ -506,7 +521,12 @@ export const PeopleView: React.FC = () => {
                   <div className="flex items-center gap-1.5 pt-0.5">
                     <button
                       type="button"
-                      onClick={() => startDirectChatWithUser(person)}
+                      onClick={() => {
+                        setActionError(null);
+                        void startDirectChatWithUser(person).catch((err: any) => {
+                          setActionError(err?.message || 'Не удалось начать переписку.');
+                        });
+                      }}
                       className="flex-1 min-h-[38px] px-2.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap active:scale-[0.98]"
                     >
                       <MessageSquare className="w-3.5 h-3.5 shrink-0" />

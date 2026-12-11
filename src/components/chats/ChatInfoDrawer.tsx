@@ -328,43 +328,63 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                         <span>Фото и видео ({mediaMessages.length})</span>
                       </div>
                       <div className="grid grid-cols-3 gap-1.5">
-                        {mediaMessages.map(m => {
-                          const syncUrl = getSyncCachedMediaUrl(m.mediaUrl, m.messageId);
-                          if (m.type === 'image') {
+                        {mediaMessages.flatMap(m => {
+                          const entries =
+                            m.mediaItems && m.mediaItems.length > 0
+                              ? m.mediaItems.map((mi, idx) => ({
+                                  key: `${m.messageId}_${idx}`,
+                                  mediaId: `${m.messageId}_${idx}`,
+                                  url: mi.url,
+                                  type: mi.type,
+                                  content: m.content,
+                                }))
+                              : [
+                                  {
+                                    key: m.messageId,
+                                    mediaId: m.messageId,
+                                    url: m.mediaUrl,
+                                    type: m.type,
+                                    content: m.content,
+                                  },
+                                ];
+                          return entries.map(entry => {
+                            const syncUrl = getSyncCachedMediaUrl(entry.url, entry.mediaId);
+                            if (entry.type === 'image') {
+                              return (
+                                <button
+                                  key={entry.key}
+                                  type="button"
+                                  onClick={async () => {
+                                    const resolved =
+                                      (await resolvePlayableMediaUrl(entry.url, entry.mediaId)) ||
+                                      syncUrl;
+                                    if (resolved) onOpenLightbox(resolved);
+                                  }}
+                                  className="aspect-square rounded-xl overflow-hidden bg-[#EDEFEF] border border-[#E1E3E6] cursor-pointer group"
+                                >
+                                  <OfflineMediaImage
+                                    src={entry.url}
+                                    mediaId={entry.mediaId}
+                                    alt={entry.content || 'Фото'}
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                  />
+                                </button>
+                              );
+                            }
                             return (
-                              <button
-                                key={m.messageId}
-                                type="button"
-                                onClick={async () => {
-                                  const resolved =
-                                    (await resolvePlayableMediaUrl(m.mediaUrl, m.messageId)) ||
-                                    syncUrl;
-                                  if (resolved) onOpenLightbox(resolved);
-                                }}
-                                className="aspect-square rounded-xl overflow-hidden bg-[#EDEFEF] border border-[#E1E3E6] cursor-pointer group"
+                              <div
+                                key={entry.key}
+                                className="aspect-square rounded-xl overflow-hidden bg-black border border-[#E1E3E6] relative"
                               >
-                                <OfflineMediaImage
-                                  src={m.mediaUrl}
-                                  mediaId={m.messageId}
-                                  alt={m.content || 'Фото'}
-                                  className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                                <OfflineMediaVideo
+                                  src={entry.url}
+                                  mediaId={entry.mediaId}
+                                  controls
+                                  className="w-full h-full object-cover"
                                 />
-                              </button>
+                              </div>
                             );
-                          }
-                          return (
-                            <div
-                              key={m.messageId}
-                              className="aspect-square rounded-xl overflow-hidden bg-black border border-[#E1E3E6] relative"
-                            >
-                              <OfflineMediaVideo
-                                src={m.mediaUrl}
-                                mediaId={m.messageId}
-                                controls
-                                className="w-full h-full object-cover"
-                              />
-                            </div>
-                          );
+                          });
                         })}
                       </div>
                     </div>
