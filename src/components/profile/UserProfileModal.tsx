@@ -156,8 +156,8 @@ export const UserProfileModal: React.FC = () => {
   };
 
   return (
-    <div className="fixed inset-0 bg-black/50 backdrop-blur-xs z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 select-none">
-      <div className="w-full max-w-2xl bg-[#EDEEF0] border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden text-[#19191A] flex flex-col max-h-[92dvh] sm:max-h-[88vh]">
+    <div className="fixed inset-0 bg-[#EDEEF0] z-50 flex flex-col select-none overflow-hidden text-[#19191A]">
+      <div className="w-full h-full bg-[#EDEEF0] shadow-none overflow-hidden flex flex-col">
         {/* Шапка модального окна профиля */}
         <div className="px-5 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between bg-white">
           <div className="flex items-center gap-2">

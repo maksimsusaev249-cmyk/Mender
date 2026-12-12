@@ -913,8 +913,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Users Directory (deduplicated strictly by uid so distinct users with same name never disappear)
     const usersQuery = query(
       collection(db, 'users'),
-      where('status', 'in', ['online', 'offline', 'busy']),
-      limit(250)
+      limit(1000)
     );
     const unsubUsers = subscribeWithRecovery(
       onErr =>
@@ -2531,7 +2530,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanInput = emailOrUsername.trim().toLowerCase().replace(/^@/, '');
     if (!cleanInput) throw new Error('Введите почту или @username собеседника');
 
-    // 1. Check if user already exists in in-memory usersDirectory by username or displayName
+    // 1. Check if user exists in in-memory usersDirectory by username or displayName
     const existingByUsername = usersDirectory.find(
       u =>
         u.uid !== firebaseUser.uid &&
@@ -2542,103 +2541,60 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return await startDirectChatWithUser(existingByUsername);
     }
 
-    // 1b. Query Firestore users directory directly in case account was created recently or beyond first 250 cached users
-    if (hasCloudAuth) {
-      try {
-        const usersSnap = await getDocs(
-          query(
-            collection(db, 'users'),
-            where('status', 'in', ['online', 'offline', 'busy']),
-            limit(500)
-          )
-        );
-        const freshUsers = usersSnap.docs.map(d => d.data() as UserPublic);
-        const remoteMatch = freshUsers.find(
-          u =>
-            u.uid &&
-            u.uid !== firebaseUser.uid &&
-            ((u.username || '').toLowerCase() === cleanInput ||
-              (u.displayName || '').toLowerCase() === cleanInput)
-        );
-        if (remoteMatch) {
-          setUsersDirectory(prev => {
-            const byUid = new Map(prev.map(u => [u.uid, u]));
-            byUid.set(remoteMatch.uid, remoteMatch);
-            return Array.from(byUid.values());
-          });
-          return await startDirectChatWithUser(remoteMatch);
+    // 2. Check local storage offline profiles cache
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('mender_offline_profile_')) {
+          const raw = localStorage.getItem(key);
+          if (raw) {
+            const u = JSON.parse(raw) as UserPublic;
+            if (
+              u &&
+              u.uid &&
+              u.uid !== firebaseUser.uid &&
+              ((u.username || '').toLowerCase() === cleanInput ||
+                (u.displayName || '').toLowerCase() === cleanInput)
+            ) {
+              return await startDirectChatWithUser(u);
+            }
+          }
         }
-      } catch {
-        // Fallback to email UID lookup below
       }
+    } catch {
+      // ignore
     }
 
-    // 2. Derive deterministic UID from email (or username@mender.app)
-    const normalizedEmail = cleanInput.includes('@') ? cleanInput : `${cleanInput}@mender.app`;
-    const peerUid = await deriveUidFromEmail(normalizedEmail);
-
-    if (peerUid === firebaseUser.uid) {
-      throw new Error('Нельзя создать личный чат со своим собственным адресом');
-    }
-
-    let peerUser: UserPublic;
-    if (hasCloudAuth) {
-      const peerRef = doc(db, 'users', peerUid);
-      const peerSnap = await getDoc(peerRef);
-      if (peerSnap.exists()) {
-        peerUser = peerSnap.data() as UserPublic;
-      } else {
-        const prefix = normalizedEmail.split('@')[0] || 'contact';
-        const cleanUname = prefix.replace(/[^a-z0-9_]/g, '_');
-        const validUsername = (cleanUname.length >= 3 ? cleanUname : `user_${cleanUname}`).slice(0, 40);
-        const resolvedDisplayName = (customName?.trim() || prefix).slice(0, 80);
-        const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-          resolvedDisplayName
-        )}&background=6366f1&color=fff&bold=true`;
-
-        peerUser = {
-          uid: peerUid,
-          displayName: resolvedDisplayName,
-          username: validUsername,
-          avatarUrl,
-          bio: `Контакт ${normalizedEmail}`,
-          status: 'online',
-          privacyLastSeen: 'everyone',
-          privacyPhoto: 'everyone',
-          privacyCalls: 'everyone',
-          followersCount: 0,
-          followingCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        };
+    // 3. Query Firestore users directory directly
+    try {
+      const usersSnap = await getDocs(
+        query(
+          collection(db, 'users'),
+          limit(1000)
+        )
+      );
+      const freshUsers = usersSnap.docs.map(d => d.data() as UserPublic);
+      const remoteMatch = freshUsers.find(
+        u =>
+          u.uid &&
+          u.uid !== firebaseUser.uid &&
+          ((u.username || '').toLowerCase() === cleanInput ||
+            (u.displayName || '').toLowerCase() === cleanInput)
+      );
+      if (remoteMatch) {
+        setUsersDirectory(prev => {
+          const byUid = new Map(prev.map(u => [u.uid, u]));
+          byUid.set(remoteMatch.uid, remoteMatch);
+          return Array.from(byUid.values());
+        });
+        return await startDirectChatWithUser(remoteMatch);
       }
-    } else {
-      const prefix = normalizedEmail.split('@')[0] || 'contact';
-      const cleanUname = prefix.replace(/[^a-z0-9_]/g, '_');
-      const validUsername = (cleanUname.length >= 3 ? cleanUname : `user_${cleanUname}`).slice(0, 40);
-      const resolvedDisplayName = (customName?.trim() || prefix).slice(0, 80);
-      const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-        resolvedDisplayName
-      )}&background=6366f1&color=fff&bold=true`;
-
-      peerUser = {
-        uid: peerUid,
-        displayName: resolvedDisplayName,
-        username: validUsername,
-        avatarUrl,
-        bio: `Контакт ${normalizedEmail}`,
-        status: 'online',
-        privacyLastSeen: 'everyone',
-        privacyPhoto: 'everyone',
-        privacyCalls: 'everyone',
-        followersCount: 0,
-        followingCount: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      };
+    } catch {
+      // Fall through to error
     }
 
-    return await startDirectChatWithUser(peerUser);
+    // 4. NO FAKE USERS! If user is not found, throw an error stating the person does not exist.
+    throw new Error(`Такого человека или @${cleanInput} не существует в системе.`);
   };
 
   const createGroupOrChannel = async (params: {
