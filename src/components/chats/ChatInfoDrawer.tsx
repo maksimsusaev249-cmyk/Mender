@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   ArrowLeft,
   X,
-  UserPlus,
   Loader2,
   Users,
   Crown,
@@ -23,10 +22,33 @@ import {
   Archive,
   ArchiveRestore,
   Trash2,
+  LogOut,
+  QrCode,
+  Copy,
+  Check,
+  Globe,
+  Lock,
+  Share2,
+  RefreshCw,
+  UserCheck,
 } from 'lucide-react';
-import { Chat, ChatMember, Message, UserPublic } from '../../types';
+import { Chat, ChatInvite, ChatJoinRequest, ChatMember, Message, UserPublic, VisibilityType } from '../../types';
 import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
+import { LeaveChatModal } from './LeaveChatModal';
+import QRCode from 'qrcode';
+import { auth } from '../../firebase';
+import { useAuth } from '../../context/AuthContext';
+import {
+  buildDirectUserInviteCode,
+  buildInviteShareUrl,
+  ensureOrRotateChatInvite,
+  listPendingJoinRequests,
+  resolveChatInvitePreview,
+  reviewJoinRequestAction,
+  saveDirectUserInviteHint,
+  updateChatAccessSettings,
+} from '../../utils/chatInvites';
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Владелец',
@@ -41,7 +63,7 @@ interface ChatInfoDrawerProps {
   blockedOtherUser: boolean;
   myUid?: string;
   activeChatMembers: ChatMember[];
-  candidateUsersToAdd: UserPublic[];
+  candidateUsersToAdd?: UserPublic[];
   messages: Message[];
   canManageMembers: boolean;
   isOwnerOrAdmin: boolean;
@@ -58,7 +80,7 @@ interface ChatInfoDrawerProps {
   onOpenReportModal: () => void;
   onOpenSearchInChat: () => void;
   onOpenLightbox: (url: string) => void;
-  onAddMember: (
+  onAddMember?: (
     chatId: string,
     contactOrUser: UserPublic | string,
     role: 'member' | 'moderator' | 'admin'
@@ -69,6 +91,7 @@ interface ChatInfoDrawerProps {
     newRole: 'admin' | 'moderator' | 'member'
   ) => Promise<void>;
   onRemoveMember: (chatId: string, memberUid: string) => Promise<void>;
+  initialModal?: 'qr' | 'requests' | null;
 }
 
 export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
@@ -77,7 +100,6 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   blockedOtherUser,
   myUid,
   activeChatMembers,
-  candidateUsersToAdd,
   messages,
   canManageMembers,
   isOwnerOrAdmin,
@@ -94,23 +116,53 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   onOpenReportModal,
   onOpenSearchInChat,
   onOpenLightbox,
-  onAddMember,
   onUpdateMemberRole,
   onRemoveMember,
+  initialModal = null,
 }) => {
+  const { profile: myProfile, isCloudSession, isEmailVerificationPending } = useAuth();
+  const hasCloudAuth = Boolean(isCloudSession && !isEmailVerificationPending && auth.currentUser);
+
   const [drawerTab, setDrawerTab] = useState<'overview' | 'media'>('overview');
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [deletingChat, setDeletingChat] = useState(false);
-  const [newMemberInput, setNewMemberInput] = useState('');
-  const [newMemberRole, setNewMemberRole] = useState<'member' | 'moderator' | 'admin'>('member');
-  const [addingMember, setAddingMember] = useState(false);
-  const [addMemberFeedback, setAddMemberFeedback] = useState<{
+  const [showQrModal, setShowQrModal] = useState(initialModal === 'qr');
+  const [showRequestsModal, setShowRequestsModal] = useState(initialModal === 'requests');
+  const [directQrTarget, setDirectQrTarget] = useState<'self' | 'peer'>('self');
+
+  const [inviteData, setInviteData] = useState<ChatInvite | null>(null);
+  const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [inviteError, setInviteError] = useState<string | null>(null);
+  const [joinRequests, setJoinRequests] = useState<Array<ChatJoinRequest & { createdAtMs?: number }>>(
+    []
+  );
+  const [loadingInvite, setLoadingInvite] = useState(false);
+  const [loadingRequests, setLoadingRequests] = useState(false);
+  const [copiedLink, setCopiedLink] = useState(false);
+  const [sharedFeedback, setSharedFeedback] = useState<string | null>(null);
+  const [rotatingInvite, setRotatingInvite] = useState(false);
+  const [reviewingRequestId, setReviewingRequestId] = useState<string | null>(null);
+  const [requestFeedback, setRequestFeedback] = useState<string | null>(null);
+
+  const [currentVisibility, setCurrentVisibility] = useState<VisibilityType>(
+    activeChat.visibility === 'private' ? 'private' : 'public'
+  );
+  const [currentJoinByRequest, setCurrentJoinByRequest] = useState<boolean>(
+    typeof activeChat.joinByRequest === 'boolean'
+      ? activeChat.joinByRequest
+      : activeChat.visibility === 'private'
+  );
+  const [savingAccessSettings, setSavingAccessSettings] = useState(false);
+  const [accessFeedback, setAccessFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
 
   const isSystemChat =
     activeChat.peerUserId === 'mender_security_bot' ||
-    activeChat.chatId.startsWith('chat_system_security_');
+    activeChat.chatId.startsWith('chat_system_security_') ||
+    activeChat.peerUserId === 'mender_channels_bot' ||
+    activeChat.chatId.startsWith('chat_system_channels_');
   const canDeleteForBoth =
     !isSystemChat &&
     (activeChat.type === 'direct' || (Boolean(myUid) && activeChat.ownerId === myUid));
@@ -120,46 +172,338 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   );
   const voiceMessages = messages.filter(m => m.type === 'voice');
 
-  const handleAddMemberSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newMemberInput.trim() || addingMember) return;
-    setAddingMember(true);
-    setAddMemberFeedback(null);
+  const generateQrForCode = async (code: string) => {
+    if (!code) return;
+    const shareUrl = buildInviteShareUrl(code);
     try {
-      await onAddMember(activeChat.chatId, newMemberInput.trim(), newMemberRole);
-      setNewMemberInput('');
-      setAddMemberFeedback({
-        type: 'ok',
-        text: `Участник добавлен с ролью «${ROLE_LABELS[newMemberRole]}»!`,
+      const qrcodeUrl = await QRCode.toDataURL(shareUrl, {
+        width: 220,
+        margin: 2,
+        color: { dark: '#19191A', light: '#FFFFFF' },
       });
+      setQrDataUrl(qrcodeUrl);
     } catch {
-      setAddMemberFeedback({
-        type: 'err',
-        text: 'Не удалось добавить участника',
-      });
-    } finally {
-      setAddingMember(false);
+      setQrDataUrl('');
     }
   };
 
-  const handleQuickAddUser = async (userObj: UserPublic) => {
-    if (addingMember) return;
-    setAddingMember(true);
-    setAddMemberFeedback(null);
+  useEffect(() => {
+    setCurrentVisibility(activeChat.visibility === 'private' ? 'private' : 'public');
+    setCurrentJoinByRequest(
+      typeof activeChat.joinByRequest === 'boolean'
+        ? activeChat.joinByRequest
+        : activeChat.visibility === 'private'
+    );
+  }, [activeChat.chatId, activeChat.visibility, activeChat.joinByRequest]);
+
+  const loadInviteAndRequests = async () => {
+    if (activeChat.type === 'direct' || isSystemChat) return;
+    setLoadingInvite(true);
+    setInviteError(null);
+
     try {
-      await onAddMember(activeChat.chatId, userObj, newMemberRole);
-      setAddMemberFeedback({
-        type: 'ok',
-        text: `${userObj.displayName} добавлен(а) как «${ROLE_LABELS[newMemberRole]}»!`,
+      let resolvedInvite: ChatInvite | null = null;
+      const lookupKey = activeChat.inviteCode || activeChat.chatId;
+      try {
+        const preview = await resolveChatInvitePreview({
+          codeOrUrl: lookupKey,
+          localChatHint: activeChat,
+          currentUid: myUid,
+          isMemberHint: true,
+          hasCloudAuth,
+        });
+        resolvedInvite = preview.invite;
+      } catch {
+        resolvedInvite = null;
+      }
+
+      if (
+        isOwnerOrAdmin &&
+        (!resolvedInvite ||
+          !resolvedInvite.inviteCode ||
+          resolvedInvite.inviteCode === activeChat.chatId)
+      ) {
+        resolvedInvite = await ensureOrRotateChatInvite({
+          chat: activeChat,
+          forceNew: false,
+          joinByRequest: currentJoinByRequest,
+          currentUid: myUid,
+          members: activeChatMembers,
+          hasCloudAuth,
+        });
+      }
+
+      if (resolvedInvite) {
+        setInviteData(resolvedInvite);
+        await generateQrForCode(resolvedInvite.inviteCode);
+      } else if (activeChat.inviteCode) {
+        await generateQrForCode(activeChat.inviteCode);
+      } else {
+        setInviteError('Пригласительная ссылка ещё не создана администратором.');
+      }
+    } catch (err: any) {
+      setInviteError(err?.message || 'Не удалось загрузить QR-код и ссылку');
+    } finally {
+      setLoadingInvite(false);
+    }
+
+    if (isOwnerOrAdmin) {
+      setLoadingRequests(true);
+      try {
+        const reqs = await listPendingJoinRequests({
+          chat: activeChat,
+          currentUid: myUid,
+          hasCloudAuth,
+        });
+        setJoinRequests(reqs);
+      } catch {
+        setJoinRequests([]);
+      } finally {
+        setLoadingRequests(false);
+      }
+    }
+  };
+
+  const isDirectChat = activeChat.type === 'direct' && !isSystemChat;
+  const resolvedPeerUid =
+    otherUser?.uid ||
+    (activeChat.peerUserId && activeChat.peerUserId !== myUid
+      ? activeChat.peerUserId
+      : activeChat.ownerId && activeChat.ownerId !== myUid
+      ? activeChat.ownerId
+      : '');
+  const canSwitchDirectQrTarget = Boolean(
+    isDirectChat && myUid && resolvedPeerUid && resolvedPeerUid !== myUid
+  );
+
+  useEffect(() => {
+    if (!isDirectChat) return;
+    setLoadingInvite(true);
+    setInviteError(null);
+    const usePeer = directQrTarget === 'peer' && canSwitchDirectQrTarget;
+    const targetUid = usePeer ? resolvedPeerUid : myUid || resolvedPeerUid;
+    if (!targetUid) {
+      setQrDataUrl('');
+      setInviteError('Не удалось определить профиль для QR-кода');
+      setLoadingInvite(false);
+      return;
+    }
+
+    if (usePeer) {
+      saveDirectUserInviteHint({
+        uid: resolvedPeerUid,
+        displayName: otherUser?.displayName || activeChat.name,
+        username: otherUser?.username,
+        avatarUrl: otherUser?.avatarUrl || activeChat.avatarUrl,
+        bio: otherUser?.bio,
+        viewerUid: myUid,
       });
-    } catch {
-      setAddMemberFeedback({
+    } else if (myProfile?.uid) {
+      saveDirectUserInviteHint({
+        uid: myProfile.uid,
+        displayName: myProfile.displayName,
+        username: myProfile.username,
+        avatarUrl: myProfile.avatarUrl,
+        bio: myProfile.bio,
+        viewerUid: myProfile.uid,
+      });
+    }
+
+    const directCode = buildDirectUserInviteCode(targetUid);
+    void generateQrForCode(directCode).finally(() => setLoadingInvite(false));
+  }, [
+    isDirectChat,
+    directQrTarget,
+    canSwitchDirectQrTarget,
+    resolvedPeerUid,
+    myUid,
+    activeChat.chatId,
+    activeChat.name,
+    activeChat.avatarUrl,
+    otherUser?.displayName,
+    otherUser?.username,
+    otherUser?.avatarUrl,
+    myProfile?.uid,
+    myProfile?.displayName,
+    myProfile?.username,
+    myProfile?.avatarUrl,
+  ]);
+
+  useEffect(() => {
+    if (activeChat.type !== 'direct' && !isSystemChat) {
+      void loadInviteAndRequests();
+    }
+  }, [activeChat.chatId, activeChat.inviteCode, isOwnerOrAdmin]);
+
+  useEffect(() => {
+    const onJoinReqUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.chatId === activeChat.chatId && isOwnerOrAdmin) {
+        void listPendingJoinRequests({
+          chat: activeChat,
+          currentUid: myUid,
+          hasCloudAuth,
+        }).then(setJoinRequests);
+      }
+    };
+    const onChatUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.chatId !== activeChat.chatId) return;
+      if (detail.visibility) setCurrentVisibility(detail.visibility);
+      if (typeof detail.joinByRequest === 'boolean') {
+        setCurrentJoinByRequest(detail.joinByRequest);
+      }
+      if (detail.inviteCode) {
+        void generateQrForCode(detail.inviteCode);
+      }
+    };
+    window.addEventListener('mender:join-requests-updated', onJoinReqUpdated);
+    window.addEventListener('mender:chat-updated', onChatUpdated);
+    return () => {
+      window.removeEventListener('mender:join-requests-updated', onJoinReqUpdated);
+      window.removeEventListener('mender:chat-updated', onChatUpdated);
+    };
+  }, [activeChat.chatId, isOwnerOrAdmin, myUid, hasCloudAuth]);
+
+  const handleRotateInvite = async () => {
+    if (rotatingInvite || !isOwnerOrAdmin) return;
+    setRotatingInvite(true);
+    setInviteError(null);
+    try {
+      const nextInvite = await ensureOrRotateChatInvite({
+        chat: activeChat,
+        forceNew: true,
+        joinByRequest: currentJoinByRequest,
+        currentUid: myUid,
+        members: activeChatMembers,
+        hasCloudAuth,
+      });
+      setInviteData(nextInvite);
+      await generateQrForCode(nextInvite.inviteCode);
+    } catch (err: any) {
+      setInviteError(err?.message || 'Не удалось сбросить ссылку');
+    } finally {
+      setRotatingInvite(false);
+    }
+  };
+
+  const handleSaveAccessSettings = async (
+    nextVisibility: VisibilityType,
+    nextJoinByRequest: boolean
+  ) => {
+    if (savingAccessSettings || !isOwnerOrAdmin) return;
+    setSavingAccessSettings(true);
+    setAccessFeedback(null);
+    const effectiveReq = nextVisibility === 'public' ? false : nextJoinByRequest;
+    try {
+      const result = await updateChatAccessSettings({
+        chat: activeChat,
+        visibility: nextVisibility,
+        joinByRequest: effectiveReq,
+        currentUid: myUid,
+        members: activeChatMembers,
+        hasCloudAuth,
+      });
+      setCurrentVisibility(result.visibility);
+      setCurrentJoinByRequest(result.joinByRequest);
+      setInviteData(result.invite);
+      await generateQrForCode(result.inviteCode);
+      setAccessFeedback({
+        type: 'ok',
+        text:
+          result.visibility === 'public'
+            ? 'Тип доступа изменён на «Открытый»'
+            : result.joinByRequest
+            ? 'Закрытый доступ: включён приём по заявкам'
+            : 'Закрытый доступ: вход по приглашению без одобрения',
+      });
+    } catch (err: any) {
+      setAccessFeedback({
         type: 'err',
-        text: 'Ошибка добавления участника',
+        text: err?.message || 'Не удалось обновить настройки приватности',
       });
     } finally {
-      setAddingMember(false);
+      setSavingAccessSettings(false);
     }
+  };
+
+  const handleReviewRequest = async (
+    requestObj: ChatJoinRequest,
+    decision: 'approve' | 'reject'
+  ) => {
+    if (reviewingRequestId) return;
+    setReviewingRequestId(requestObj.requestId);
+    setRequestFeedback(null);
+    try {
+      await reviewJoinRequestAction({
+        requestObj,
+        chat: activeChat,
+        decision,
+        currentUid: myUid,
+        hasCloudAuth,
+      });
+      setJoinRequests(prev => prev.filter(r => r.requestId !== requestObj.requestId));
+      setRequestFeedback(
+        decision === 'approve'
+          ? `${requestObj.displayName} принят(а) в ${activeChat.type === 'channel' ? 'канал' : 'группу'}`
+          : `Заявка от ${requestObj.displayName} отклонена`
+      );
+    } catch (err: any) {
+      setRequestFeedback(err?.message || 'Ошибка обработки заявки');
+    } finally {
+      setReviewingRequestId(null);
+    }
+  };
+
+  const directTargetUid =
+    directQrTarget === 'peer' && canSwitchDirectQrTarget
+      ? resolvedPeerUid
+      : myUid || resolvedPeerUid;
+  const effectiveInviteCode = isDirectChat
+    ? buildDirectUserInviteCode(directTargetUid)
+    : inviteData?.inviteCode || activeChat.inviteCode || activeChat.chatId;
+  const shareUrl = buildInviteShareUrl(effectiveInviteCode);
+
+  const handleCopyInviteLink = () => {
+    navigator.clipboard
+      .writeText(shareUrl)
+      .then(() => {
+        setCopiedLink(true);
+        setTimeout(() => setCopiedLink(false), 2500);
+      })
+      .catch(() => {});
+  };
+
+  const handleShareInviteLink = async () => {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: isDirectChat
+            ? directQrTarget === 'peer' && canSwitchDirectQrTarget
+              ? activeChat.name
+              : myProfile?.displayName || 'Mender'
+            : activeChat.name,
+          text: isDirectChat
+            ? directQrTarget === 'peer' && canSwitchDirectQrTarget
+              ? `Написать ${activeChat.name} в Mender`
+              : `Написать мне в личные сообщения в Mender`
+            : `Присоединяйтесь к ${activeChat.type === 'channel' ? 'каналу' : 'группе'} «${activeChat.name}» в Mender`,
+          url: shareUrl,
+        });
+        setSharedFeedback('Окно отправки открыто');
+        setTimeout(() => setSharedFeedback(null), 2500);
+        return;
+      } catch (err: any) {
+        if (err?.name === 'AbortError') return;
+      }
+    }
+    navigator.clipboard
+      .writeText(shareUrl)
+      .then(() => {
+        setSharedFeedback('Ссылка скопирована для отправки');
+        setTimeout(() => setSharedFeedback(null), 2500);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -418,103 +762,181 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
             </div>
           ) : (
             <>
-              {/* Add Members in Groups/Channels */}
-              {activeChat.type !== 'direct' && (
+              {/* Privacy & Access Settings (Public / Private + Join by Request) */}
+              {activeChat.type !== 'direct' && !isSystemChat && (
                 <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
-                    <UserPlus className="w-3.5 h-3.5 text-[#0077FF]" />
-                    <span>Добавить участников</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
+                      {currentVisibility === 'private' ? (
+                        <Lock className="w-4 h-4 text-amber-500" />
+                      ) : (
+                        <Globe className="w-4 h-4 text-[#0077FF]" />
+                      )}
+                      <span>Доступ и приватность</span>
+                    </div>
+                    {savingAccessSettings && (
+                      <Loader2 className="w-3.5 h-3.5 text-[#0077FF] animate-spin" />
+                    )}
                   </div>
 
-                  <form onSubmit={handleAddMemberSubmit} className="space-y-2.5">
-                    <input
-                      type="text"
-                      value={newMemberInput}
-                      onChange={e => setNewMemberInput(e.target.value)}
-                      placeholder="Почта, @username или имя..."
-                      className="v7-input text-xs py-2"
-                    />
-
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs text-[#656565]">Права:</span>
-                      <select
-                        value={newMemberRole}
-                        onChange={e =>
-                          setNewMemberRole(e.target.value as 'member' | 'moderator' | 'admin')
-                        }
-                        className="bg-white border border-[#E1E3E6] rounded-lg text-xs text-[#19191A] px-3 py-1.5 focus:outline-none focus:border-[#0077FF]"
-                      >
-                        <option value="member">Участник</option>
-                        <option value="moderator">Модератор</option>
-                        <option value="admin">Администратор</option>
-                      </select>
-                    </div>
-
-                    <button
-                      type="submit"
-                      disabled={addingMember || !newMemberInput.trim()}
-                      className="v7-btn text-xs py-2"
-                    >
-                      {addingMember ? (
-                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      ) : (
-                        <UserPlus className="w-4 h-4 shrink-0" />
-                      )}
-                      <span>+ Добавить ({ROLE_LABELS[newMemberRole]})</span>
-                    </button>
-                  </form>
-
-                  {addMemberFeedback && (
-                    <div
-                      className={`text-xs px-3 py-2 rounded-xl border ${
-                        addMemberFeedback.type === 'ok'
-                          ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
-                          : 'bg-red-50 border-red-200 text-red-700'
-                      }`}
-                    >
-                      {addMemberFeedback.text}
-                    </div>
-                  )}
-
-                  {candidateUsersToAdd.length > 0 && (
-                    <div className="pt-2 border-t border-[#E1E3E6] space-y-2">
-                      <div className="text-[11px] font-semibold text-[#818C99]">
-                        Быстро добавить из людей:
+                  {isOwnerOrAdmin ? (
+                    <>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={savingAccessSettings}
+                          onClick={() => handleSaveAccessSettings('public', false)}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
+                            currentVisibility === 'public'
+                              ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
+                              : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                          }`}
+                        >
+                          <Globe className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">Открытый</div>
+                            <div className="text-[10px] text-[#818C99] truncate">
+                              Виден в поиске
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingAccessSettings}
+                          onClick={() => handleSaveAccessSettings('private', true)}
+                          className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
+                            currentVisibility === 'private'
+                              ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
+                              : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                          }`}
+                        >
+                          <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">Закрытый</div>
+                            <div className="text-[10px] text-[#818C99] truncate">
+                              По QR и ссылке
+                            </div>
+                          </div>
+                        </button>
                       </div>
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
-                        {candidateUsersToAdd.map(u => (
-                          <div
-                            key={u.uid}
-                            className="flex items-center justify-between gap-2 p-2 rounded-xl bg-white border border-[#E1E3E6]"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <img
-                                src={u.avatarUrl}
-                                alt={u.displayName}
-                                className="w-7 h-7 rounded-full object-cover shrink-0"
-                              />
-                              <div className="min-w-0">
-                                <div className="text-xs font-semibold text-[#19191A] truncate">
-                                  {u.displayName}
-                                </div>
-                                <div className="text-[10px] text-[#818C99] truncate">
-                                  @{u.username}
-                                </div>
+
+                      {currentVisibility === 'private' && (
+                        <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#19191A]">
+                                Принимать по заявкам
+                              </div>
+                              <div className="text-[10px] text-[#818C99] leading-snug">
+                                {currentJoinByRequest
+                                  ? 'Включено: новые участники ждут вашего подтверждения'
+                                  : 'Выключено: вход сразу по QR-коду или ссылке'}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => handleQuickAddUser(u)}
-                              disabled={addingMember}
-                              className="px-2.5 py-1 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-medium cursor-pointer shrink-0"
-                            >
-                              + Добавить
-                            </button>
                           </div>
-                        ))}
-                      </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={currentJoinByRequest}
+                            disabled={savingAccessSettings}
+                            onClick={() =>
+                              handleSaveAccessSettings('private', !currentJoinByRequest)
+                            }
+                            className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                              currentJoinByRequest ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                            }`}
+                          >
+                            <div
+                              className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                                currentJoinByRequest ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      )}
+
+                      {accessFeedback && (
+                        <div
+                          className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
+                            accessFeedback.type === 'ok'
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-500'
+                              : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                          }`}
+                        >
+                          {accessFeedback.text}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2">
+                      {currentVisibility === 'private'
+                        ? 'Закрытый доступ — подключение только по QR-коду или пригласительной ссылке.'
+                        : 'Открытый доступ — можно делиться пригласительной ссылкой и QR-кодом.'}
                     </div>
                   )}
+                </div>
+              )}
+
+              {/* Combined Action Card: 1. QR-code (new window) & 2. Join Requests (new window) */}
+              {!isSystemChat && (
+                <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
+                      <QrCode className="w-4 h-4 text-[#0077FF]" />
+                      <span>
+                        {activeChat.type === 'direct'
+                          ? 'Личный чат по QR-коду'
+                          : 'Приглашение и заявки'}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#818C99] leading-relaxed">
+                    {activeChat.type === 'direct'
+                      ? 'Откройте QR-код и ссылку для быстрого перехода в личный диалог.'
+                      : isOwnerOrAdmin
+                      ? 'Откройте QR-код приглашения или список заявок на вступление в отдельном окне.'
+                      : 'Откройте QR-код и пригласительную ссылку в отдельном окне.'}
+                  </p>
+                  <div
+                    className={`grid gap-2 ${
+                      activeChat.type !== 'direct' && isOwnerOrAdmin
+                        ? 'grid-cols-2'
+                        : 'grid-cols-1'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setShowQrModal(true)}
+                      className="py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0" />
+                      <span>QR-код</span>
+                    </button>
+
+                    {activeChat.type !== 'direct' && isOwnerOrAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRequestsModal(true);
+                          void loadInviteAndRequests();
+                        }}
+                        className="py-2.5 px-3 rounded-xl bg-white hover:bg-[#EDEFEF] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0" />
+                        <span>По заявкам</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                            joinRequests.length > 0
+                              ? 'bg-[#0077FF] text-white'
+                              : 'bg-[#E5EBF1] text-[#0077FF]'
+                          }`}
+                        >
+                          {joinRequests.length}
+                        </span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 
@@ -645,6 +1067,17 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   )}
                   <span>{activeChat.isArchived ? 'Вернуть из архива' : 'В архив'}</span>
                 </button>
+
+                {activeChat.type !== 'direct' && (
+                  <button
+                    type="button"
+                    onClick={() => setShowLeaveModal(true)}
+                    className="v7-btn-danger text-xs"
+                  >
+                    <LogOut className="w-4 h-4 shrink-0" />
+                    <span>Покинуть {activeChat.type === 'channel' ? 'канал' : 'группу'}</span>
+                  </button>
+                )}
               </div>
 
               {/* Block & Report & Delete */}
@@ -727,6 +1160,364 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
           )}
         </div>
       </div>
+
+      {showQrModal && !isSystemChat && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={e => {
+            e.stopPropagation();
+            setShowQrModal(false);
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                  <QrCode className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h4 className="text-sm font-bold text-[#19191A] truncate">
+                    {isDirectChat ? 'QR-код личного чата' : 'Пригласительная ссылка и QR-код'}
+                  </h4>
+                  <p className="text-[11px] text-[#818C99] truncate">{activeChat.name}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                {!isDirectChat && isOwnerOrAdmin && (
+                  <button
+                    type="button"
+                    onClick={handleRotateInvite}
+                    disabled={rotatingInvite || loadingInvite}
+                    className="px-2.5 py-1.5 rounded-lg bg-white border border-[#E1E3E6] text-[11px] font-semibold text-[#0077FF] hover:bg-[#EDEFEF] cursor-pointer disabled:opacity-50"
+                  >
+                    {rotatingInvite ? 'Сброс...' : 'Сбросить'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowQrModal(false)}
+                  className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+                  title="Закрыть"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              {canSwitchDirectQrTarget && (
+                <div className="grid grid-cols-2 gap-1.5 bg-[#EDEFEF] p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => setDirectQrTarget('self')}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer truncate ${
+                      directQrTarget === 'self'
+                        ? 'bg-white text-[#0077FF] shadow-2xs'
+                        : 'text-[#626D7A] hover:text-[#19191A]'
+                    }`}
+                  >
+                    Мой QR-код
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDirectQrTarget('peer')}
+                    className={`py-1.5 px-2.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer truncate ${
+                      directQrTarget === 'peer'
+                        ? 'bg-white text-[#0077FF] shadow-2xs'
+                        : 'text-[#626D7A] hover:text-[#19191A]'
+                    }`}
+                  >
+                    QR собеседника
+                  </button>
+                </div>
+              )}
+
+              <p className="text-xs text-[#626D7A] leading-relaxed text-center">
+                {isDirectChat
+                  ? directQrTarget === 'peer' && canSwitchDirectQrTarget
+                    ? `Отсканируйте QR-код, чтобы открыть личный диалог с ${activeChat.name}.`
+                    : 'Дайте отсканировать этот QR-код или отправьте ссылку, чтобы собеседник сразу открыл с вами личный чат.'
+                  : `Новые участники подключаются в ${
+                      activeChat.type === 'channel' ? 'канал' : 'группу'
+                    } по этому QR-коду или пригласительной ссылке.`}
+              </p>
+
+              {loadingInvite && !qrDataUrl ? (
+                <div className="py-8 flex flex-col items-center justify-center gap-2 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                  <Loader2 className="w-6 h-6 text-[#0077FF] animate-spin" />
+                  <span className="text-xs text-[#818C99]">Подготовка QR-кода...</span>
+                </div>
+              ) : (
+                <div className="flex flex-col items-center justify-center p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                  {qrDataUrl && (
+                    <div
+                      className="p-2.5 rounded-2xl border border-[#E1E3E6] shadow-2xs"
+                      style={{ backgroundColor: '#FFFFFF' }}
+                    >
+                      <img src={qrDataUrl} alt="QR-код приглашения" className="w-44 h-44 block" />
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    readOnly
+                    value={shareUrl}
+                    onClick={e => (e.target as HTMLInputElement).select()}
+                    className="w-full bg-white border border-[#DCE1E6] rounded-xl py-2 px-3 text-[11px] font-mono text-[#19191A] truncate select-all"
+                  />
+
+                  <div className="grid grid-cols-2 gap-2 w-full">
+                    <button
+                      type="button"
+                      onClick={handleCopyInviteLink}
+                      className="py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      {copiedLink ? (
+                        <Check className="w-3.5 h-3.5 shrink-0" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5 shrink-0" />
+                      )}
+                      <span>{copiedLink ? 'Скопировано' : 'Копировать'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleShareInviteLink}
+                      className="py-2.5 px-3 rounded-xl bg-[#E5EBF1] hover:bg-[#DCE5EE] text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                    >
+                      <Share2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>Поделиться</span>
+                    </button>
+                  </div>
+
+                  {sharedFeedback && (
+                    <div className="text-[11px] text-emerald-500 font-medium">{sharedFeedback}</div>
+                  )}
+                </div>
+              )}
+
+              {inviteError && (
+                <div className="flex items-center justify-between gap-2 text-xs text-rose-500 bg-rose-500/10 border border-rose-500/25 px-3 py-2 rounded-xl">
+                  <span>{inviteError}</span>
+                  {!isDirectChat && (
+                    <button
+                      type="button"
+                      onClick={loadInviteAndRequests}
+                      className="font-semibold underline cursor-pointer shrink-0"
+                    >
+                      Повторить
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showRequestsModal && !isDirectChat && !isSystemChat && isOwnerOrAdmin && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={e => {
+            e.stopPropagation();
+            setShowRequestsModal(false);
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                  <UserCheck className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-sm font-bold text-[#19191A] truncate">
+                      Заявки на вступление
+                    </h4>
+                    <span className="px-2 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold tabular-nums shrink-0">
+                      {joinRequests.length}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#818C99] truncate">{activeChat.name}</p>
+                </div>
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  onClick={loadInviteAndRequests}
+                  disabled={loadingRequests}
+                  className="p-2 rounded-xl bg-white border border-[#E1E3E6] text-[#0077FF] hover:bg-[#EDEFEF] cursor-pointer disabled:opacity-50"
+                  title="Обновить заявки"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingRequests ? 'animate-spin' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowRequestsModal(false)}
+                  className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+                  title="Закрыть"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="p-5 space-y-3 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              {currentVisibility === 'private' && (
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#19191A]">Принимать по заявкам</div>
+                      <div className="text-[10px] text-[#818C99]">
+                        {currentJoinByRequest
+                          ? 'Включено: участники ждут вашего одобрения'
+                          : 'Выключено: вход по QR/ссылке сразу'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={currentJoinByRequest}
+                    disabled={savingAccessSettings}
+                    onClick={() => handleSaveAccessSettings('private', !currentJoinByRequest)}
+                    className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                      currentJoinByRequest ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                        currentJoinByRequest ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              {requestFeedback && (
+                <div className="text-xs font-medium px-3 py-2 rounded-xl bg-[#E5EBF1] text-[#0077FF]">
+                  {requestFeedback}
+                </div>
+              )}
+
+              {loadingRequests && joinRequests.length === 0 ? (
+                <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-[#818C99]">
+                  <Loader2 className="w-5 h-5 text-[#0077FF] animate-spin" />
+                  <span>Загрузка заявок...</span>
+                </div>
+              ) : joinRequests.length === 0 ? (
+                <div className="p-5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#818C99] text-center space-y-2 leading-relaxed">
+                  <UserCheck className="w-8 h-8 text-[#0077FF] mx-auto" />
+                  <div className="font-bold text-[#19191A]">Новых заявок пока нет</div>
+                  <p className="text-[11px]">
+                    Пользователи, перешедшие по QR-коду или ссылке, появятся здесь для одобрения.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {joinRequests.map(req => (
+                    <div
+                      key={req.requestId}
+                      className="p-3 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <img
+                          src={
+                            req.avatarUrl ||
+                            `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                              req.displayName
+                            )}&background=6366f1&color=fff&bold=true`
+                          }
+                          alt={req.displayName}
+                          className="w-9 h-9 rounded-full object-cover border border-[#E1E3E6] shrink-0"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[#19191A] truncate">
+                            {req.displayName}
+                          </div>
+                          <div className="text-[11px] text-[#818C99] truncate">
+                            {req.username ? `@${req.username} · ` : ''}
+                            {new Date(req.createdAtMs || Date.now()).toLocaleTimeString('ru-RU', {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
+                          </div>
+                        </div>
+                      </div>
+
+                      {req.message && (
+                        <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] px-3 py-2 rounded-xl italic">
+                          «{req.message}»
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={reviewingRequestId === req.requestId}
+                          onClick={() => handleReviewRequest(req, 'approve')}
+                          className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Принять
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingRequestId === req.requestId}
+                          onClick={() => handleReviewRequest(req, 'reject')}
+                          className="py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer"
+                        >
+                          Отклонить
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowRequestsModal(false);
+                  setShowQrModal(true);
+                }}
+                className="flex-1 py-2.5 px-3 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <QrCode className="w-4 h-4 shrink-0" />
+                <span>Открыть QR-код</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRequestsModal(false)}
+                className="py-2.5 px-4 rounded-xl bg-white border border-[#E1E3E6] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold cursor-pointer"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showLeaveModal && (
+        <LeaveChatModal
+          chatId={activeChat.chatId}
+          chatName={activeChat.name}
+          chatType={activeChat.type === 'channel' ? 'channel' : 'group'}
+          isOwner={Boolean(myUid && activeChat.ownerId === myUid)}
+          onClose={() => setShowLeaveModal(false)}
+          onLeft={() => {
+            setShowLeaveModal(false);
+            onClose();
+          }}
+        />
+      )}
     </div>
   );
 };

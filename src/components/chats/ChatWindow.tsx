@@ -49,12 +49,22 @@ import {
   FileText,
   AlertCircle,
   RotateCcw,
+  Crown,
+  LogOut,
+  QrCode,
+  UserCheck,
+  RefreshCw,
+  Lock,
 } from 'lucide-react';
+import { resolveApiUrl } from '../../utils/api';
+import { auth, db } from '../../firebase';
+import { collection, limit, onSnapshot, query, where } from 'firebase/firestore';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatEmojiPicker } from './ChatEmojiPicker';
 import { StickerStudioModal } from './StickerStudioModal';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
+import { LeaveChatModal } from './LeaveChatModal';
 import { Avatar } from '../common/Avatar';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
@@ -68,7 +78,14 @@ import {
   sendSystemLoginSecurityNotification,
   clearSecurityMessagesLocal,
 } from '../../utils/securityNotifications';
-import { Message, Chat } from '../../types';
+import {
+  listPendingJoinRequests,
+  resolveChatInvitePreview,
+  reviewJoinRequestAction,
+  submitInviteJoinOrRequest,
+  updateChatAccessSettings,
+} from '../../utils/chatInvites';
+import { Message, Chat, ChatJoinRequest } from '../../types';
 
 const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '🎉'];
 
@@ -161,6 +178,7 @@ export const ChatWindow: React.FC = () => {
     customStickers,
     deleteCustomSticker,
     setActiveTab,
+    refreshPageDataNow,
   } = useChat();
   const {
     firebaseUser,
@@ -191,6 +209,13 @@ export const ChatWindow: React.FC = () => {
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [newModalType, setNewModalType] = useState<'direct' | 'group' | null>(null);
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
+  const [drawerInitialModal, setDrawerInitialModal] = useState<'qr' | 'requests' | null>(null);
+  const [showLeaveModal, setShowLeaveModal] = useState(false);
+  const [leaveTransferModalChat, setLeaveTransferModalChat] = useState<{
+    chatId: string;
+    name: string;
+    type: 'group' | 'channel';
+  } | null>(null);
   const [showHeaderMenu, setShowHeaderMenu] = useState(false);
   const [headerMenuAnchor, setHeaderMenuAnchor] = useState<{
     left: number;
@@ -219,6 +244,19 @@ export const ChatWindow: React.FC = () => {
 
   // Per-chat pinned message (saved locally per chat)
   const [pinnedMessageId, setPinnedMessageId] = useState<string | null>(null);
+
+  // Join requests bar & modal (under chat header)
+  const hasCloudAuth = Boolean(isCloudSession && !isEmailVerificationPending && auth.currentUser);
+  const [pendingJoinRequests, setPendingJoinRequests] = useState<
+    Array<ChatJoinRequest & { createdAtMs?: number }>
+  >([]);
+  const [loadingJoinRequests, setLoadingJoinRequests] = useState(false);
+  const [showJoinRequestsModal, setShowJoinRequestsModal] = useState(false);
+  const [reviewingJoinReqId, setReviewingJoinReqId] = useState<string | null>(null);
+  const [joinReqFeedback, setJoinReqFeedback] = useState<string | null>(null);
+  const [togglingJoinByReq, setTogglingJoinByReq] = useState(false);
+  const [publicRequestSending, setPublicRequestSending] = useState(false);
+  const [publicRequestStatusMsg, setPublicRequestStatusMsg] = useState<string | null>(null);
 
   // Scroll-to-bottom & Drag-drop
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -300,6 +338,11 @@ export const ChatWindow: React.FC = () => {
     }
   };
 
+  const [transferRespondingId, setTransferRespondingId] = useState<string | null>(null);
+  const [transferResultsById, setTransferResultsById] = useState<
+    Record<string, { status: 'accepted' | 'declined' | 'error'; text: string }>
+  >({});
+
   useEffect(() => {
     const uid = profile?.uid;
     const chatId = activeChat?.chatId || '';
@@ -347,6 +390,10 @@ export const ChatWindow: React.FC = () => {
     setShowEmojiPicker(false);
     setShowAttachmentsMenu(false);
     setShowHeaderMenu(false);
+    setShowLeaveModal(false);
+    setShowJoinRequestsModal(false);
+    setJoinReqFeedback(null);
+    setPublicRequestStatusMsg(null);
     setHeaderMenuError('');
     setIsSearchingChat(false);
     setChatSearchQuery('');
@@ -380,6 +427,127 @@ export const ChatWindow: React.FC = () => {
       setPinnedMessageId(null);
     }
   }, [activeChat?.chatId, profile?.uid, setChatTyping]);
+
+  // Load & auto-refresh pending join requests for groups/channels where current user is owner/admin
+  const refreshPendingJoinRequests = useMemo(
+    () => async () => {
+      const myUid = profile?.uid;
+      if (!activeChat || activeChat.type === 'direct' || !myUid) {
+        setPendingJoinRequests([]);
+        return;
+      }
+      const isSys =
+        activeChat.peerUserId === 'mender_security_bot' ||
+        activeChat.chatId.startsWith('chat_system_security_') ||
+        activeChat.peerUserId === 'mender_channels_bot' ||
+        activeChat.chatId.startsWith('chat_system_channels_');
+      if (isSys) {
+        setPendingJoinRequests([]);
+        return;
+      }
+      const myMem = activeChatMembers.find(m => m.userId === myUid);
+      const isAdminNow =
+        myMem?.role === 'owner' ||
+        myMem?.role === 'admin' ||
+        activeChat.ownerId === myUid;
+      if (!isAdminNow) {
+        setPendingJoinRequests([]);
+        return;
+      }
+      setLoadingJoinRequests(true);
+      try {
+        const list = await listPendingJoinRequests({
+          chat: activeChat,
+          currentUid: myUid,
+          hasCloudAuth,
+        });
+        setPendingJoinRequests(list);
+      } catch {
+        setPendingJoinRequests([]);
+      } finally {
+        setLoadingJoinRequests(false);
+      }
+    },
+    [activeChat, activeChatMembers, profile?.uid, hasCloudAuth]
+  );
+
+  useEffect(() => {
+    void refreshPendingJoinRequests();
+    if (!activeChat || activeChat.type === 'direct') return;
+
+    const myUid = profile?.uid;
+    const isSys =
+      activeChat.peerUserId === 'mender_security_bot' ||
+      activeChat.chatId.startsWith('chat_system_security_') ||
+      activeChat.peerUserId === 'mender_channels_bot' ||
+      activeChat.chatId.startsWith('chat_system_channels_');
+    const myMem = activeChatMembers.find(m => m.userId === myUid);
+    const isAdminNow =
+      Boolean(myUid) &&
+      (myMem?.role === 'owner' ||
+        myMem?.role === 'admin' ||
+        activeChat.ownerId === myUid);
+
+    let unsubLive: (() => void) | null = null;
+    if (hasCloudAuth && auth.currentUser && myUid && !isSys && isAdminNow) {
+      try {
+        const colRef = collection(db, 'chat_join_requests');
+        const q =
+          activeChat.ownerId === myUid
+            ? query(colRef, where('chatOwnerId', '==', myUid), limit(50))
+            : query(colRef, where('adminIds', 'array-contains', myUid), limit(50));
+        unsubLive = onSnapshot(
+          q,
+          snap => {
+            const list: Array<ChatJoinRequest & { createdAtMs?: number }> = [];
+            snap.forEach(d => {
+              const data = d.data() as ChatJoinRequest;
+              if (data.chatId === activeChat.chatId && data.status === 'pending') {
+                const tsSec = (data.createdAt as any)?.seconds;
+                list.push({
+                  ...data,
+                  createdAtMs: typeof tsSec === 'number' ? tsSec * 1000 : Date.now(),
+                });
+              }
+            });
+            setPendingJoinRequests(
+              list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
+            );
+          },
+          () => {
+            // Fallback silently to periodic refresh if rules/network disallow snapshot
+          }
+        );
+      } catch {
+        // ignore snapshot init errors
+      }
+    }
+
+    const onUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail?.chatId || detail.chatId === activeChat.chatId) {
+        void refreshPendingJoinRequests();
+      }
+    };
+    window.addEventListener('mender:join-requests-updated', onUpdated);
+    const interval = window.setInterval(() => {
+      void refreshPendingJoinRequests();
+    }, 20000);
+    return () => {
+      unsubLive?.();
+      window.removeEventListener('mender:join-requests-updated', onUpdated);
+      window.clearInterval(interval);
+    };
+  }, [
+    activeChat?.chatId,
+    activeChat?.type,
+    activeChat?.ownerId,
+    activeChat?.peerUserId,
+    activeChatMembers,
+    profile?.uid,
+    hasCloudAuth,
+    refreshPendingJoinRequests,
+  ]);
 
   useEffect(() => {
     if (activeChat?.pinnedMessageId !== undefined) {
@@ -1113,9 +1281,13 @@ export const ChatWindow: React.FC = () => {
       ? effectiveWallpaper.imageUrl || builtinPreset.svgDataUrl
       : '';
 
-  const isSystemChat =
+  const isSystemSecurityChat =
     activeChat.peerUserId === 'mender_security_bot' ||
     activeChat.chatId.startsWith('chat_system_security_');
+  const isSystemChannelsChat =
+    activeChat.peerUserId === 'mender_channels_bot' ||
+    activeChat.chatId.startsWith('chat_system_channels_');
+  const isSystemChat = isSystemSecurityChat || isSystemChannelsChat;
 
   const activeChatTypingUsers = (typingUsersByChat[activeChat.chatId] || []).filter(
     t => !isUserBlocked(t.userId)
@@ -1193,19 +1365,29 @@ export const ChatWindow: React.FC = () => {
             <ArrowLeft className="w-4.5 h-4.5 text-[#0077FF]" />
           </button>
 
-          <Avatar
-            src={activeChat.avatarUrl}
-            name={activeChat.name}
-            isSystemSecurity={isSystemChat}
-            onClick={() => {
-              if (activeChat.type === 'direct' && otherUser) {
-                openUserProfile(otherUser);
-              } else {
-                setShowInfoDrawer(true);
-              }
-            }}
-            className="w-9 h-9 rounded-full cursor-pointer shrink-0"
-          />
+          {isSystemChannelsChat ? (
+            <div
+              onClick={() => setShowInfoDrawer(true)}
+              className="w-9 h-9 rounded-full bg-[#0077FF] text-white flex items-center justify-center shrink-0 cursor-pointer select-none"
+              aria-label={activeChat.name}
+            >
+              <Crown className="w-4.5 h-4.5" />
+            </div>
+          ) : (
+            <Avatar
+              src={activeChat.avatarUrl}
+              name={activeChat.name}
+              isSystemSecurity={isSystemSecurityChat}
+              onClick={() => {
+                if (activeChat.type === 'direct' && otherUser) {
+                  openUserProfile(otherUser);
+                } else {
+                  setShowInfoDrawer(true);
+                }
+              }}
+              className="w-9 h-9 rounded-full cursor-pointer shrink-0"
+            />
+          )}
 
           <div
             onClick={() => {
@@ -1230,8 +1412,10 @@ export const ChatWindow: React.FC = () => {
                   showPrefix={activeChat.type !== 'direct'}
                   className="text-[#0077FF] font-medium"
                 />
-              ) : isSystemChat ? (
+              ) : isSystemSecurityChat ? (
                 'Официальные оповещения безопасности'
+              ) : isSystemChannelsChat ? (
+                'Управление правами каналов и групп'
               ) : activeChat.type === 'group' ? (
                 <span className="tabular-nums">
                   Беседа · {Math.max(activeChat.membersCount || 1, activeChatMembers.length)} участников
@@ -1305,6 +1489,25 @@ export const ChatWindow: React.FC = () => {
                 <Video className="w-4 h-4" />
               </button>
             </>
+          )}
+
+          {!isSystemChat && (
+            <button
+              type="button"
+              onClick={() => {
+                setDrawerInitialModal(activeChat.type === 'direct' ? 'qr' : null);
+                setShowInfoDrawer(true);
+              }}
+              className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              title={
+                activeChat.type === 'direct'
+                  ? 'QR-код и ссылка для личного чата'
+                  : 'QR-код, ссылка-приглашение и приватность'
+              }
+              aria-label="QR-код и настройки доступа"
+            >
+              <QrCode className="w-4 h-4" />
+            </button>
           )}
 
           <div className="relative">
@@ -1428,6 +1631,7 @@ export const ChatWindow: React.FC = () => {
                       disabled={headerMenuBusy}
                       onClick={() => {
                         setShowHeaderMenu(false);
+                        setDrawerInitialModal(null);
                         setShowInfoDrawer(true);
                       }}
                       className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-3 text-left text-xs font-medium text-[#19191A] cursor-pointer transition-colors"
@@ -1435,6 +1639,70 @@ export const ChatWindow: React.FC = () => {
                       <Info className="w-4 h-4 text-[#0077FF] shrink-0" />
                       <span>Информация и медиа</span>
                     </button>
+
+                    {!isSystemChat && (
+                      <button
+                        type="button"
+                        disabled={headerMenuBusy}
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setDrawerInitialModal('qr');
+                          setShowInfoDrawer(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-3 text-left text-xs font-medium text-[#19191A] cursor-pointer transition-colors"
+                      >
+                        <QrCode className="w-4 h-4 text-[#0077FF] shrink-0" />
+                        <span>
+                          {activeChat.type === 'direct'
+                            ? 'QR-код личного чата'
+                            : 'Пригласить (QR и ссылка)'}
+                        </span>
+                      </button>
+                    )}
+
+                    {!isSystemChat &&
+                      activeChat.type !== 'direct' &&
+                      isOwnerOrAdmin &&
+                      (activeChat.visibility === 'private' ||
+                        activeChat.joinByRequest ||
+                        pendingJoinRequests.length > 0) && (
+                        <button
+                          type="button"
+                          disabled={headerMenuBusy}
+                          onClick={() => {
+                            setShowHeaderMenu(false);
+                            setShowJoinRequestsModal(true);
+                          }}
+                          className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center justify-between gap-2 text-left text-xs font-medium text-[#19191A] cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3">
+                            <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0" />
+                            <span>Принять по заявкам</span>
+                          </div>
+                          {pendingJoinRequests.length > 0 && (
+                            <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold tabular-nums">
+                              {pendingJoinRequests.length}
+                            </span>
+                          )}
+                        </button>
+                      )}
+
+                    {!isSystemChat && activeChat.type !== 'direct' && (
+                      <button
+                        type="button"
+                        disabled={headerMenuBusy}
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setShowLeaveModal(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-amber-50 flex items-center gap-3 text-left text-xs font-semibold text-amber-700 cursor-pointer transition-colors"
+                      >
+                        <LogOut className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>
+                          {activeChat.type === 'channel' ? 'Покинуть канал' : 'Покинуть группу'}
+                        </span>
+                      </button>
+                    )}
 
                     <div className="my-1.5 border-t border-[#E1E3E6]" />
 
@@ -1510,6 +1778,51 @@ export const ChatWindow: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Join Requests Banner directly below Top Chat Header (shown only when >= 1 pending request) */}
+      {!isSystemChat &&
+        activeChat.type !== 'direct' &&
+        isOwnerOrAdmin &&
+        pendingJoinRequests.length > 0 && (
+          <div className="relative z-20 bg-white/95 border-b border-[#ECEFF4] px-3 md:px-5 py-2 flex items-center justify-between gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setShowJoinRequestsModal(true)}
+              className="flex-1 min-w-0 flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] border border-[#0077FF]/25 text-[#18191C] transition-colors cursor-pointer"
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0" />
+                <span className="text-xs font-bold text-[#0077FF] truncate">
+                  Принять по заявкам
+                </span>
+                <span className="text-[11px] text-[#626D7A] hidden sm:inline truncate">
+                  {activeChat.joinByRequest !== false ? '· По заявкам' : '· По ссылке'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-bold tabular-nums ${
+                    pendingJoinRequests.length > 0
+                      ? 'bg-[#0077FF] text-white'
+                      : 'bg-white text-[#0077FF] border border-[#0077FF]/25'
+                  }`}
+                >
+                  {pendingJoinRequests.length}
+                </span>
+                <span className="text-[11px] font-semibold text-[#0077FF]">Список</span>
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowInfoDrawer(true)}
+              className="px-2.5 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+              title="QR-код, ссылка и приватность"
+            >
+              <QrCode className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">QR / Доступ</span>
+            </button>
+          </div>
+        )}
 
       {/* Collapsible In-Chat Search Bar */}
       {isSearchingChat && (
@@ -1820,8 +2133,185 @@ export const ChatWindow: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Text or System Security Alert Card */}
-                      {msg.type === 'text' &&
+                      {/* Text or System Security or Channels Bot Card */}
+                      {msg.type === 'text' && (msg.senderId === 'mender_channels_bot' || msg.transferId) ? (() => {
+                        const isOfferMsg = Boolean(
+                          msg.transferId && msg.messageId.startsWith('msg_tr_offer')
+                        );
+                        const isOfferForMe = Boolean(
+                          isOfferMsg &&
+                            (!msg.transferTargetAdminUid ||
+                              msg.transferTargetAdminUid === profile?.uid)
+                        );
+                        const isRetryPromptForOwner = Boolean(
+                          msg.transferChatId &&
+                            (msg.messageId.startsWith('msg_tr_dec_') ||
+                              msg.messageId.startsWith('msg_tr_exp_')) &&
+                            (!msg.transferFromOwnerId || msg.transferFromOwnerId === profile?.uid)
+                        );
+                        const transferResult = msg.transferId
+                          ? transferResultsById[msg.transferId]
+                          : undefined;
+                        const isResolved =
+                          transferResult?.status === 'accepted' ||
+                          transferResult?.status === 'declined';
+
+                        return (
+                          <div className="p-3.5 rounded-xl bg-white border border-[#0077FF]/30 space-y-3 text-[#19191A] select-none my-0.5 min-w-[260px]">
+                            <div className="flex items-center gap-2.5 border-b border-[#E1E3E6] pb-2.5">
+                              <div className="w-8 h-8 rounded-xl bg-[#0077FF] text-white flex items-center justify-center shrink-0">
+                                <Crown className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold text-[#19191A]">
+                                  Управление каналами и группами
+                                </div>
+                                <div className="text-[11px] text-[#818C99]">
+                                  Передача прав владения
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="text-xs text-[#2C3138] leading-relaxed whitespace-pre-line">
+                              {msg.content}
+                            </div>
+
+                            {isOfferForMe && msg.transferId && !isResolved && (
+                              <div className="flex gap-2 pt-1">
+                                <button
+                                  type="button"
+                                  disabled={transferRespondingId === msg.transferId}
+                                  onClick={async () => {
+                                    const tId = msg.transferId;
+                                    if (!tId) return;
+                                    setTransferRespondingId(tId);
+                                    try {
+                                      const idToken = await auth.currentUser?.getIdToken?.();
+                                      const res = await fetch(
+                                        resolveApiUrl('/api/chats/ownership-transfer/respond'),
+                                        {
+                                          method: 'POST',
+                                          headers: {
+                                            'Content-Type': 'application/json',
+                                            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                                          },
+                                          body: JSON.stringify({ transferId: tId, decision: 'accept' }),
+                                        }
+                                      );
+                                      const data = await res.json();
+                                      if (!res.ok) {
+                                        throw new Error(data.error || 'Не удалось принять права');
+                                      }
+                                      setTransferResultsById(prev => ({
+                                        ...prev,
+                                        [tId]: {
+                                          status: 'accepted',
+                                          text: 'Права успешно приняты! Теперь вы владелец.',
+                                        },
+                                      }));
+                                      void refreshPageDataNow({ force: true });
+                                    } catch (err: any) {
+                                      setTransferResultsById(prev => ({
+                                        ...prev,
+                                        [tId]: {
+                                          status: 'error',
+                                          text: err?.message || 'Ошибка принятия прав',
+                                        },
+                                      }));
+                                    } finally {
+                                      setTransferRespondingId(null);
+                                    }
+                                  }}
+                                  className="flex-1 py-2 px-3 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                >
+                                  {transferRespondingId === msg.transferId && (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  )}
+                                  <span>Принять</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={transferRespondingId === msg.transferId}
+                                  onClick={async () => {
+                                    const tId = msg.transferId;
+                                    if (!tId) return;
+                                    setTransferRespondingId(tId);
+                                    try {
+                                      const idToken = await auth.currentUser?.getIdToken?.();
+                                      const res = await fetch(
+                                        resolveApiUrl('/api/chats/ownership-transfer/respond'),
+                                        {
+                                          method: 'POST',
+                                          headers: {
+                                            'Content-Type': 'application/json',
+                                            ...(idToken ? { Authorization: `Bearer ${idToken}` } : {}),
+                                          },
+                                          body: JSON.stringify({ transferId: tId, decision: 'decline' }),
+                                        }
+                                      );
+                                      const data = await res.json();
+                                      if (!res.ok) {
+                                        throw new Error(data.error || 'Не удалось отказаться');
+                                      }
+                                      setTransferResultsById(prev => ({
+                                        ...prev,
+                                        [tId]: {
+                                          status: 'declined',
+                                          text: 'Вы отказались от прав владельца.',
+                                        },
+                                      }));
+                                    } catch (err: any) {
+                                      setTransferResultsById(prev => ({
+                                        ...prev,
+                                        [tId]: {
+                                          status: 'error',
+                                          text: err?.message || 'Ошибка отказа',
+                                        },
+                                      }));
+                                    } finally {
+                                      setTransferRespondingId(null);
+                                    }
+                                  }}
+                                  className="flex-1 py-2 px-3 rounded-lg bg-[#EDEFEF] hover:bg-[#E2E5E8] disabled:opacity-50 text-[#19191A] text-xs font-bold flex items-center justify-center gap-1 cursor-pointer"
+                                >
+                                  <span>Отказаться</span>
+                                </button>
+                              </div>
+                            )}
+
+                            {transferResult && (
+                              <div
+                                className={`text-[11px] font-semibold px-2.5 py-1.5 rounded-lg ${
+                                  transferResult.status === 'accepted'
+                                    ? 'text-emerald-700 bg-emerald-50 border border-emerald-200'
+                                    : transferResult.status === 'error'
+                                    ? 'text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC]'
+                                    : 'text-[#0077FF] bg-[#E5F1FF]'
+                                }`}
+                              >
+                                {transferResult.text}
+                              </div>
+                            )}
+
+                            {isRetryPromptForOwner && msg.transferChatId && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLeaveTransferModalChat({
+                                    chatId: msg.transferChatId!,
+                                    name: msg.transferChatName || 'Чат',
+                                    type: msg.transferChatType === 'channel' ? 'channel' : 'group',
+                                  })
+                                }
+                                className="w-full py-2 px-3 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                              >
+                                <Crown className="w-3.5 h-3.5" />
+                                <span>Предложить следующему администратору</span>
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })() : msg.type === 'text' &&
                         (msg.senderId === 'mender_security_bot' ||
                         msg.content.includes('🔐 Вход в аккаунт') ||
                         msg.content.includes('Данные авторизации') ? (
@@ -2521,15 +3011,51 @@ export const ChatWindow: React.FC = () => {
 
         {!isMember && activeChat.visibility === 'public' ? (
           <div className="flex items-center justify-between py-1 gap-3">
-            <span className="text-xs text-[#717B8C]">
-              Подпишитесь, чтобы писать сообщения в этом канале
+            <span className="text-xs text-[#717B8C] truncate">
+              {publicRequestStatusMsg ||
+                (activeChat.joinByRequest
+                  ? 'Подайте заявку, чтобы вступить'
+                  : 'Подпишитесь, чтобы участвовать в этом чате')}
             </span>
             <button
               type="button"
-              onClick={() => joinPublicChat(activeChat)}
-              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              disabled={publicRequestSending}
+              onClick={async () => {
+                if (!activeChat.joinByRequest) {
+                  await joinPublicChat(activeChat);
+                  return;
+                }
+                setPublicRequestSending(true);
+                try {
+                  const preview = await resolveChatInvitePreview({
+                    codeOrUrl: activeChat.inviteCode || activeChat.chatId,
+                    localChatHint: activeChat,
+                    currentUid: profile?.uid,
+                    hasCloudAuth,
+                  });
+                  const res = await submitInviteJoinOrRequest({
+                    invite: preview.invite,
+                    profile,
+                    hasCloudAuth,
+                  });
+                  if (res.mode === 'requested') {
+                    setPublicRequestStatusMsg('Заявка отправлена администратору');
+                  } else {
+                    await refreshPageDataNow({ force: true });
+                  }
+                } catch (err: any) {
+                  setPublicRequestStatusMsg(err?.message || 'Не удалось отправить заявку');
+                } finally {
+                  setPublicRequestSending(false);
+                }
+              }}
+              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
             >
-              Подписаться
+              {publicRequestSending
+                ? 'Отправка...'
+                : activeChat.joinByRequest
+                ? 'Подать заявку'
+                : 'Подписаться'}
             </button>
           </div>
         ) : blockedOtherUser ? (
@@ -2573,7 +3099,7 @@ export const ChatWindow: React.FC = () => {
               </button>
             </div>
           </div>
-        ) : isSystemChat ? (
+        ) : isSystemSecurityChat ? (
           <div className="space-y-2">
             <div className="flex flex-wrap items-center gap-1.5">
               <button
@@ -2673,6 +3199,20 @@ export const ChatWindow: React.FC = () => {
                 <Send className="w-4 h-4" />
               </button>
             </form>
+          </div>
+        ) : isSystemChannelsChat ? (
+          <div className="flex items-center justify-between gap-3 py-1">
+            <span className="text-xs text-[#717B8C]">
+              Официальный бот для передачи прав владельца и уведомлений каналов и групп
+            </span>
+            <button
+              type="button"
+              onClick={() => setActiveTab('channels')}
+              className="px-3.5 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>Каналы и группы</span>
+            </button>
           </div>
         ) : (
           <>
@@ -2872,7 +3412,11 @@ export const ChatWindow: React.FC = () => {
           messages={visibleMessages}
           canManageMembers={canManageMembers}
           isOwnerOrAdmin={isOwnerOrAdmin}
-          onClose={() => setShowInfoDrawer(false)}
+          initialModal={drawerInitialModal}
+          onClose={() => {
+            setShowInfoDrawer(false);
+            setDrawerInitialModal(null);
+          }}
           onOpenUserProfile={openUserProfile}
           onStartCall={startCall}
           onOpenWallpaperModal={() => setShowWallpaperModal(true)}
@@ -3235,6 +3779,291 @@ export const ChatWindow: React.FC = () => {
           onStickerCreatedAndSend={handleSendSticker}
         />
       )}
+
+      {showLeaveModal && activeChat.type !== 'direct' && (
+        <LeaveChatModal
+          chatId={activeChat.chatId}
+          chatName={activeChat.name}
+          chatType={activeChat.type === 'channel' ? 'channel' : 'group'}
+          isOwner={Boolean(profile?.uid && activeChat.ownerId === profile.uid)}
+          onClose={() => setShowLeaveModal(false)}
+          onLeft={() => {
+            setShowLeaveModal(false);
+            setShowInfoDrawer(false);
+          }}
+        />
+      )}
+
+      {leaveTransferModalChat && (
+        <LeaveChatModal
+          chatId={leaveTransferModalChat.chatId}
+          chatName={leaveTransferModalChat.name}
+          chatType={leaveTransferModalChat.type}
+          isOwner={true}
+          initialStep="transfer"
+          onClose={() => setLeaveTransferModalChat(null)}
+          onLeft={() => setLeaveTransferModalChat(null)}
+        />
+      )}
+
+      {/* Join Requests Review Modal */}
+      {showJoinRequestsModal &&
+        activeChat.type !== 'direct' &&
+        !isSystemChat &&
+        isOwnerOrAdmin && (
+          <div
+            className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 z-50"
+            onClick={() => setShowJoinRequestsModal(false)}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl p-5 text-[#19191A] shadow-2xl space-y-4 max-h-[85dvh] flex flex-col"
+            >
+              <div className="flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                    <UserCheck className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-[#19191A] truncate">
+                      Заявки на вступление
+                    </h4>
+                    <p className="text-[11px] text-[#818C99] truncate">
+                      {activeChat.name} · {pendingJoinRequests.length} ожидают
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    disabled={loadingJoinRequests}
+                    onClick={() => void refreshPendingJoinRequests()}
+                    className="p-2 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#0077FF] cursor-pointer disabled:opacity-50"
+                    title="Обновить список заявок"
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 ${loadingJoinRequests ? 'animate-spin' : ''}`}
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowJoinRequestsModal(false)}
+                    className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+                    title="Закрыть"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Privacy / join-by-request quick toggle */}
+              {activeChat.visibility === 'private' && (
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3 shrink-0">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <Lock className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#19191A]">
+                        Принимать по заявкам
+                      </div>
+                      <div className="text-[10px] text-[#818C99]">
+                        {activeChat.joinByRequest !== false
+                          ? 'Включено: участники ждут вашего одобрения'
+                          : 'Выключено: вход по QR/ссылке сразу'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={activeChat.joinByRequest !== false}
+                    disabled={togglingJoinByReq}
+                    onClick={async () => {
+                      if (togglingJoinByReq) return;
+                      setTogglingJoinByReq(true);
+                      setJoinReqFeedback(null);
+                      try {
+                        const nextVal = activeChat.joinByRequest === false;
+                        await updateChatAccessSettings({
+                          chat: activeChat,
+                          visibility: 'private',
+                          joinByRequest: nextVal,
+                          currentUid: profile?.uid,
+                          members: activeChatMembers,
+                          hasCloudAuth,
+                        });
+                        setJoinReqFeedback(
+                          nextVal
+                            ? 'Режим «Принимать по заявкам» включён'
+                            : 'Вход по QR/ссылке теперь без одобрения'
+                        );
+                      } catch (err: any) {
+                        setJoinReqFeedback(err?.message || 'Не удалось обновить настройку');
+                      } finally {
+                        setTogglingJoinByReq(false);
+                      }
+                    }}
+                    className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                      activeChat.joinByRequest !== false ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                        activeChat.joinByRequest !== false ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              {joinReqFeedback && (
+                <div className="text-xs font-medium px-3 py-2 rounded-xl bg-[#EBF3FF] text-[#0077FF] shrink-0">
+                  {joinReqFeedback}
+                </div>
+              )}
+
+              <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
+                {loadingJoinRequests && pendingJoinRequests.length === 0 ? (
+                  <div className="py-10 flex flex-col items-center justify-center gap-2 text-xs text-[#818C99]">
+                    <Loader2 className="w-5 h-5 text-[#0077FF] animate-spin" />
+                    <span>Загрузка заявок...</span>
+                  </div>
+                ) : pendingJoinRequests.length === 0 ? (
+                  <div className="py-8 px-4 text-center rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
+                    <UserCheck className="w-8 h-8 text-[#0077FF] mx-auto" />
+                    <div className="text-xs font-bold text-[#19191A]">
+                      Нет ожидающих заявок
+                    </div>
+                    <p className="text-[11px] text-[#818C99] leading-relaxed">
+                      Поделитесь QR-кодом или пригласительной ссылкой. Когда пользователь отправит запрос, здесь появятся кнопки «Принять» и «Отклонить».
+                    </p>
+                  </div>
+                ) : (
+                  pendingJoinRequests.map(req => (
+                    <div
+                      key={req.requestId}
+                      className="p-3 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5"
+                    >
+                      <div className="flex items-center justify-between gap-2.5">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <img
+                            src={
+                              req.avatarUrl ||
+                              `https://ui-avatars.com/api/?name=${encodeURIComponent(
+                                req.displayName
+                              )}&background=6366f1&color=fff&bold=true`
+                            }
+                            alt={req.displayName}
+                            className="w-10 h-10 rounded-full object-cover border border-[#E1E3E6] shrink-0"
+                          />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#19191A] truncate">
+                              {req.displayName}
+                            </div>
+                            <div className="text-[11px] text-[#818C99] truncate">
+                              {req.username ? `@${req.username} · ` : ''}
+                              {new Date(req.createdAtMs || Date.now()).toLocaleTimeString('ru-RU', {
+                                hour: '2-digit',
+                                minute: '2-digit',
+                              })}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {req.message && (
+                        <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] px-3 py-2 rounded-xl italic">
+                          «{req.message}»
+                        </div>
+                      )}
+
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          disabled={reviewingJoinReqId === req.requestId}
+                          onClick={async () => {
+                            setReviewingJoinReqId(req.requestId);
+                            setJoinReqFeedback(null);
+                            try {
+                              await reviewJoinRequestAction({
+                                requestObj: req,
+                                chat: activeChat,
+                                decision: 'approve',
+                                currentUid: profile?.uid,
+                                hasCloudAuth,
+                              });
+                              setPendingJoinRequests(prev =>
+                                prev.filter(item => item.requestId !== req.requestId)
+                              );
+                              setJoinReqFeedback(`${req.displayName} принят(а)`);
+                            } catch (err: any) {
+                              setJoinReqFeedback(err?.message || 'Ошибка одобрения');
+                            } finally {
+                              setReviewingJoinReqId(null);
+                            }
+                          }}
+                          className="py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Принять</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={reviewingJoinReqId === req.requestId}
+                          onClick={async () => {
+                            setReviewingJoinReqId(req.requestId);
+                            setJoinReqFeedback(null);
+                            try {
+                              await reviewJoinRequestAction({
+                                requestObj: req,
+                                chat: activeChat,
+                                decision: 'reject',
+                                currentUid: profile?.uid,
+                                hasCloudAuth,
+                              });
+                              setPendingJoinRequests(prev =>
+                                prev.filter(item => item.requestId !== req.requestId)
+                              );
+                              setJoinReqFeedback(`Заявка от ${req.displayName} отклонена`);
+                            } catch (err: any) {
+                              setJoinReqFeedback(err?.message || 'Ошибка отклонения');
+                            } finally {
+                              setReviewingJoinReqId(null);
+                            }
+                          }}
+                          className="py-2 px-3 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold cursor-pointer flex items-center justify-center gap-1.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>Отклонить</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-[#E1E3E6] flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowJoinRequestsModal(false);
+                    setShowInfoDrawer(true);
+                  }}
+                  className="flex-1 py-2.5 px-3 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>QR-код и настройки доступа</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowJoinRequestsModal(false)}
+                  className="py-2.5 px-4 rounded-xl bg-[#F3F5F8] hover:bg-[#E7ECF4] text-[#19191A] text-xs font-semibold cursor-pointer"
+                >
+                  Закрыть
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
     </div>
   );
 };

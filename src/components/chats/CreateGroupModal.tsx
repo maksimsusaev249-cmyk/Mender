@@ -14,6 +14,8 @@ import {
   Mail,
   UserPlus,
   AlertCircle,
+  QrCode,
+  UserCheck,
 } from 'lucide-react';
 import { VisibilityType, UserPublic } from '../../types';
 
@@ -38,6 +40,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const [visibility, setVisibility] = useState<VisibilityType>(
     defaultType === 'channel' ? 'public' : 'private'
   );
+  const [joinByRequest, setJoinByRequest] = useState<boolean>(defaultType !== 'channel');
 
   // Direct 1-on-1 chat creation fields
   const [contactEmailOrUsername, setContactEmailOrUsername] = useState('');
@@ -49,19 +52,12 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
   const [description, setDescription] = useState('');
   const [avatarFile, setAvatarFile] = useState<File | null>(null);
   const [avatarPreview, setAvatarPreview] = useState<string>('');
-  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const availableUsers = usersDirectory.filter(
     u => u.uid !== profile?.uid && !isUserBlocked(u.uid)
   );
-
-  const toggleUser = (userId: string) => {
-    setSelectedUserIds(prev =>
-      prev.includes(userId) ? prev.filter(id => id !== userId) : [...prev, userId]
-    );
-  };
 
   const handleAvatarChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -112,13 +108,13 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
     if (!name.trim()) return;
     setIsSubmitting(true);
     try {
-      const memberUsers = availableUsers.filter(u => selectedUserIds.includes(u.uid));
       await createGroupOrChannel({
         type,
         visibility,
+        joinByRequest: visibility === 'private' ? joinByRequest : false,
         name: name.trim(),
         description: description.trim(),
-        memberUsers,
+        memberUsers: [],
         avatarFile,
       });
       onClose();
@@ -131,7 +127,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
 
   return (
     <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50">
-      <div className="w-full max-w-lg bg-white border border-[#E1E3E6] rounded-2xl p-6 shadow-2xl text-[#19191A] max-h-[90vh] overflow-y-auto">
+      <div className="w-full max-w-lg bg-white border border-[#E1E3E6] rounded-2xl p-6 shadow-2xl text-[#19191A] max-h-[90dvh] overflow-y-auto overscroll-contain">
         <div className="flex items-center justify-between mb-5">
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl bg-[#E5EBF1] text-[#0077FF] flex items-center justify-center">
@@ -186,6 +182,8 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             type="button"
             onClick={() => {
               setType('group');
+              setVisibility('private');
+              setJoinByRequest(true);
               setErrorText(null);
             }}
             className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
@@ -201,6 +199,7 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
             onClick={() => {
               setType('channel');
               setVisibility('public');
+              setJoinByRequest(false);
               setErrorText(null);
             }}
             className={`flex-1 py-2 text-xs font-semibold rounded-lg transition-colors cursor-pointer ${
@@ -353,7 +352,10 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               <div className="grid grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setVisibility('public')}
+                  onClick={() => {
+                    setVisibility('public');
+                    setJoinByRequest(false);
+                  }}
                   className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
                     visibility === 'public'
                       ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
@@ -368,7 +370,10 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setVisibility('private')}
+                  onClick={() => {
+                    setVisibility('private');
+                    setJoinByRequest(true);
+                  }}
                   className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
                     visibility === 'private'
                       ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
@@ -378,11 +383,40 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
                   <Lock className="w-4 h-4 text-amber-500 shrink-0" />
                   <div>
                     <div className="text-xs font-bold">Закрытый</div>
-                    <div className="text-[10px] text-[#818C99]">Только для участников</div>
+                    <div className="text-[10px] text-[#818C99]">Только по QR или ссылке</div>
                   </div>
                 </button>
               </div>
             </div>
+
+            {visibility === 'private' && (
+              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                  <div>
+                    <div className="text-xs font-bold text-[#19191A]">Принимать по заявкам</div>
+                    <div className="text-[11px] text-[#818C99]">
+                      Пользователи по QR или ссылке отправляют заявку — вы сможете принять или отклонить её
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={joinByRequest}
+                  onClick={() => setJoinByRequest(prev => !prev)}
+                  className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 ${
+                    joinByRequest ? 'bg-[#0077FF]' : 'bg-[#C4C9CC]'
+                  }`}
+                >
+                  <div
+                    className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                      joinByRequest ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-[#656565] mb-1">
@@ -397,54 +431,13 @@ export const CreateGroupModal: React.FC<CreateGroupModalProps> = ({
               />
             </div>
 
-            {/* Registered Users Selection */}
-            <div>
-              <label className="block text-xs font-semibold text-[#656565] mb-2">
-                Добавить участников ({selectedUserIds.length} выбрано)
-              </label>
-              {availableUsers.length === 0 ? (
-                <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#818C99] text-center">
-                  Пока нет других пользователей. Вы сможете пригласить их позже.
-                </div>
-              ) : (
-                <div className="space-y-2 max-h-44 overflow-y-auto pr-1">
-                  {availableUsers.map(u => {
-                    const isSelected = selectedUserIds.includes(u.uid);
-                    return (
-                      <div
-                        key={u.uid}
-                        onClick={() => toggleUser(u.uid)}
-                        className={`flex items-center justify-between p-2.5 rounded-xl border transition-colors cursor-pointer ${
-                          isSelected
-                            ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
-                            : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:bg-[#EDEFEF]'
-                        }`}
-                      >
-                        <div className="flex items-center gap-3">
-                          <img
-                            src={u.avatarUrl}
-                            alt={u.displayName}
-                            className="w-8 h-8 rounded-full object-cover border border-[#E1E3E6]"
-                          />
-                          <div>
-                            <h4 className="text-sm font-medium text-[#19191A]">{u.displayName}</h4>
-                            <p className="text-xs text-[#818C99]">@{u.username}</p>
-                          </div>
-                        </div>
-                        <div
-                          className={`w-5 h-5 rounded-md flex items-center justify-center border ${
-                            isSelected
-                              ? 'bg-[#0077FF] border-[#0077FF] text-white'
-                              : 'border-[#DCE1E6] bg-white'
-                          }`}
-                        >
-                          {isSelected && <Plus className="w-3.5 h-3.5" />}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+            {/* Invite-only Policy Notice */}
+            <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-start gap-2.5">
+              <QrCode className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+              <div className="text-xs text-[#656565] leading-relaxed">
+                <span className="font-semibold text-[#19191A]">Вход только по QR-коду или ссылке:</span>{' '}
+                после создания сразу появятся QR-код и пригласительная ссылка для добавления участников.
+              </div>
             </div>
 
             <div className="flex justify-end gap-2.5 pt-4 border-t border-[#E1E3E6]">

@@ -22,6 +22,7 @@ import { CreateGroupModal } from './components/chats/CreateGroupModal';
 import { WallpaperStudioModal } from './components/wallpapers/WallpaperStudioModal';
 import { SearchModal } from './components/search/SearchModal';
 import { UserProfileModal } from './components/profile/UserProfileModal';
+import { InviteJoinModal } from './components/chats/InviteJoinModal';
 import { PeopleView } from './components/people/PeopleView';
 import { Avatar } from './components/common/Avatar';
 import { DesktopTitleBar } from './components/desktop/DesktopTitleBar';
@@ -46,6 +47,7 @@ import {
   AlertTriangle,
   Smartphone,
   Check,
+  Bell,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -61,11 +63,19 @@ import {
 } from './version';
 import { usePWAInstall } from './utils/usePWAInstall';
 import { isElectronApp, startImmediateWindowsInstall, WindowsInstallProgress } from './utils/electron';
+import {
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  showBrowserOrNativeNotification,
+  BrowserNotificationPermissionState,
+} from './utils/browserNotifications';
 
 const MainMessenger: React.FC = () => {
   const {
     firebaseUser,
     profile,
+    privateData,
+    updatePrivatePreferences,
     themeMode,
     customThemeBgColor,
     setThemeMode,
@@ -104,6 +114,23 @@ const MainMessenger: React.FC = () => {
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showVersionModal, setShowVersionModal] = useState(false);
+  const [inviteParam, setInviteParam] = useState<string | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get('invite') || params.get('code');
+    if (code) {
+      setInviteParam(code);
+    }
+    const onOpenInvite = (e: Event) => {
+      const detail = (e as CustomEvent<{ code?: string }>).detail;
+      if (detail?.code) {
+        setInviteParam(detail.code);
+      }
+    };
+    window.addEventListener('mender:open-invite', onOpenInvite);
+    return () => window.removeEventListener('mender:open-invite', onOpenInvite);
+  }, []);
   const [installingWindowsExe, setInstallingWindowsExe] = useState(false);
   const [windowsInstallNotice, setWindowsInstallNotice] = useState<string | null>(null);
   const [windowsExeProgress, setWindowsExeProgress] = useState<WindowsInstallProgress | null>(null);
@@ -132,6 +159,16 @@ const MainMessenger: React.FC = () => {
   const [recoveryRespondError, setRecoveryRespondError] = useState<string | null>(null);
   const [copiedRecoveryCodesDone, setCopiedRecoveryCodesDone] = useState(false);
   const [confirmedSavedRecoveryCodes, setConfirmedSavedRecoveryCodes] = useState(false);
+  const [browserNotifPermission, setBrowserNotifPermission] =
+    useState<BrowserNotificationPermissionState>(() => getBrowserNotificationPermission());
+  const [notifPromptDismissed, setNotifPromptDismissed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('mender_notif_prompt_dismissed') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [notifPromptBusy, setNotifPromptBusy] = useState(false);
 
   const handleDownloadRecoveryCodesTxt = (codes: string[]) => {
     const content = [
@@ -171,6 +208,25 @@ const MainMessenger: React.FC = () => {
     const handleOpenVersions = () => setShowVersionModal(true);
     const handleOpenSearch = () => setShowSearchModal(true);
     const handleOpenCommunityTab = () => setActiveTab('channels');
+    const handleOpenChannelsBot = () => {
+      if (!firebaseUser?.uid) return;
+      setActiveTab('chats');
+      setActiveChatId(`chat_system_channels_${firebaseUser.uid}`);
+    };
+    const handleOpenSecurityBot = () => {
+      if (!firebaseUser?.uid) return;
+      setActiveTab('chats');
+      setActiveChatId(`chat_system_security_${firebaseUser.uid}`);
+    };
+    const handleOpenChatEvent = (e: Event) => {
+      const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
+      if (!chatId) return;
+      setActiveTab('chats');
+      setActiveChatId(chatId);
+    };
+    const syncNotifPermission = () => {
+      setBrowserNotifPermission(getBrowserNotificationPermission());
+    };
     const handleKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -181,15 +237,25 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-versions', handleOpenVersions);
     window.addEventListener('mender:open-search', handleOpenSearch);
     window.addEventListener('mender:open-community', handleOpenCommunityTab);
+    window.addEventListener('mender:open-channels-bot', handleOpenChannelsBot);
+    window.addEventListener('mender:open-security-chat', handleOpenSecurityBot);
+    window.addEventListener('mender:open-chat', handleOpenChatEvent);
+    window.addEventListener('mender:notif-permission-changed', syncNotifPermission);
+    window.addEventListener('focus', syncNotifPermission);
     window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
       window.removeEventListener('mender:open-search', handleOpenSearch);
       window.removeEventListener('mender:open-community', handleOpenCommunityTab);
+      window.removeEventListener('mender:open-channels-bot', handleOpenChannelsBot);
+      window.removeEventListener('mender:open-security-chat', handleOpenSecurityBot);
+      window.removeEventListener('mender:open-chat', handleOpenChatEvent);
+      window.removeEventListener('mender:notif-permission-changed', syncNotifPermission);
+      window.removeEventListener('focus', syncNotifPermission);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [setActiveTab]);
+  }, [setActiveTab, setActiveChatId, firebaseUser?.uid]);
 
   // Native Android (Capacitor) lifecycle, status bar, hardware back button & network listener
   useEffect(() => {
@@ -509,6 +575,60 @@ const MainMessenger: React.FC = () => {
         </div>
       )}
 
+      {/* Запрос разрешения браузера на системные уведомления */}
+      {!isElectronApp() &&
+        browserNotifPermission === 'default' &&
+        privateData?.notificationsEnabled !== false &&
+        !notifPromptDismissed && (
+          <div className="bg-[#EBF3FF] border-b border-[#ECEFF4] text-[#0B1E36] px-3 py-1.5 text-[11.5px] font-medium flex flex-wrap items-center justify-center gap-2 z-30 shrink-0">
+            <Bell className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+            <span className="truncate">
+              Разрешите браузеру отправлять уведомления о сообщениях, звонках и передаче прав
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                disabled={notifPromptBusy}
+                onClick={async () => {
+                  setNotifPromptBusy(true);
+                  try {
+                    const perm = await requestBrowserNotificationPermission();
+                    setBrowserNotifPermission(perm);
+                    window.dispatchEvent(new CustomEvent('mender:notif-permission-changed'));
+                    if (perm === 'granted') {
+                      void updatePrivatePreferences({ notificationsEnabled: true });
+                      void showBrowserOrNativeNotification({
+                        title: 'Mender уведомления включены',
+                        body: 'Теперь вы будете получать оповещения о новых сообщениях и передаче прав.',
+                      });
+                    }
+                  } finally {
+                    setNotifPromptBusy(false);
+                  }
+                }}
+                className="px-2.5 py-0.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer disabled:opacity-60"
+              >
+                {notifPromptBusy ? 'Запрос…' : 'Разрешить уведомления'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNotifPromptDismissed(true);
+                  try {
+                    localStorage.setItem('mender_notif_prompt_dismissed', '1');
+                  } catch {
+                    // ignore
+                  }
+                }}
+                className="px-2 py-0.5 rounded-lg bg-white/80 hover:bg-white text-[#505965] text-[11px] font-semibold cursor-pointer"
+                title="Скрыть подсказку"
+              >
+                Позже
+              </button>
+            </div>
+          </div>
+        )}
+
       {/* Main Full-Height Workspace */}
       <div
         className={`relative z-10 flex-1 min-h-0 flex overflow-hidden h-full ${
@@ -572,6 +692,23 @@ const MainMessenger: React.FC = () => {
         <WallpaperStudioModal onClose={() => setShowWallpaperModal(false)} />
       )}
       {showSearchModal && <SearchModal onClose={() => setShowSearchModal(false)} />}
+      {inviteParam && (
+        <InviteJoinModal
+          inviteCodeOrChatId={inviteParam}
+          onClose={() => {
+            setInviteParam(null);
+            window.history.replaceState({}, '', window.location.pathname);
+          }}
+          onJoinedChat={chatId => {
+            setInviteParam(null);
+            window.history.replaceState({}, '', window.location.pathname);
+            window.dispatchEvent(new CustomEvent('mender:chat-joined', { detail: { chatId } }));
+            void refreshPageDataNow({ force: true });
+            setActiveTab('chats');
+            setActiveChatId(chatId);
+          }}
+        />
+      )}
 
       {/* Модальное окно: Новые версии и история обновлений Mender */}
       {showVersionModal && (

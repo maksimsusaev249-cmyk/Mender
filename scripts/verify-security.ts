@@ -131,6 +131,10 @@ class InMemoryFirestoreRest {
         }
         return out;
       },
+      async deleteDoc(docPath: string) {
+        store.delete(docPath);
+        versions.delete(docPath);
+      },
     };
     return mockClient as unknown as FirestoreRestClient;
   }
@@ -1879,6 +1883,548 @@ async function testCommunitiesSecurityAndCorsAndRateLimit() {
   console.log('✅ [8/8] Mender Communities API (handle reservation, impersonation block, fail-closed verify, reports), strict CORS & IP rate-limiting passed');
 }
 
+async function testLeaveAndOwnershipTransferApi() {
+  resetRateLimiterForTests();
+  const { sa } = await generateEphemeralServiceAccount();
+  const memDb = new InMemoryFirestoreRest();
+  const env = {
+    FIREBASE_PROJECT_ID: 'optical-quill-dcf5x',
+  };
+  const ownerUid = 'uid_ch_owner_1';
+  const admin1Uid = 'uid_ch_admin_1';
+  const admin2Uid = 'uid_ch_admin_2';
+  const memberUid = 'uid_ch_member_1';
+  const dbClient = memDb.asClient();
+
+  for (const [uid, name] of [
+    [ownerUid, 'Владелец Иван'],
+    [admin1Uid, 'Админ Первый'],
+    [admin2Uid, 'Админ Второй'],
+    [memberUid, 'Участник Обычный'],
+  ]) {
+    await dbClient.setDoc(`users/${uid}`, {
+      uid,
+      displayName: name,
+      username: uid,
+      avatarUrl: '',
+    });
+  }
+
+  // Seed a channel and a group with owner, 2 admins, 1 regular member, and existing messages
+  for (const [chatId, type, name] of [
+    ['ch_test_1', 'channel', 'Новости Mender'],
+    ['grp_test_1', 'group', 'Команда Mender'],
+  ] as const) {
+    await dbClient.setDoc(`chats/${chatId}`, {
+      chatId,
+      type,
+      visibility: 'public',
+      name,
+      description: 'Описание сохраняется',
+      avatarUrl: '',
+      ownerId: ownerUid,
+      peerUserId: '',
+      membersCount: 4,
+      lastMessageText: 'Привет всем',
+      lastMessageType: 'text',
+      lastMessageSenderId: ownerUid,
+      activeTransferId: '',
+    });
+    await dbClient.setDoc(`chats/${chatId}/members/${ownerUid}`, { chatId, userId: ownerUid, role: 'owner', displayName: 'Владелец Иван', avatarUrl: '' });
+    await dbClient.setDoc(`chats/${chatId}/members/${admin1Uid}`, { chatId, userId: admin1Uid, role: 'admin', displayName: 'Админ Первый', avatarUrl: '' });
+    await dbClient.setDoc(`chats/${chatId}/members/${admin2Uid}`, { chatId, userId: admin2Uid, role: 'admin', displayName: 'Админ Второй', avatarUrl: '' });
+    await dbClient.setDoc(`chats/${chatId}/members/${memberUid}`, { chatId, userId: memberUid, role: 'member', displayName: 'Участник Обычный', avatarUrl: '' });
+    await dbClient.setDoc(`chats/${chatId}/messages/msg_keep_1`, { messageId: 'msg_keep_1', chatId, senderId: ownerUid, content: 'История сообщений' });
+    await dbClient.setDoc(`users/${ownerUid}/memberships/${chatId}`, { userId: ownerUid, chatId, role: 'owner', isPinned: false, isMuted: false });
+    await dbClient.setDoc(`users/${admin1Uid}/memberships/${chatId}`, { userId: admin1Uid, chatId, role: 'admin', isPinned: false, isMuted: false });
+    await dbClient.setDoc(`users/${admin2Uid}/memberships/${chatId}`, { userId: admin2Uid, chatId, role: 'admin', isPinned: false, isMuted: false });
+    await dbClient.setDoc(`users/${memberUid}/memberships/${chatId}`, { userId: memberUid, chatId, role: 'member', isPinned: false, isMuted: false });
+  }
+
+  const deps = {
+    createFirestore: async () => ({
+      db: dbClient,
+      sa,
+      projectId: env.FIREBASE_PROJECT_ID,
+    }),
+    verifyIdToken: async (token: string) => {
+      if (token === 'owner-tok') return { uid: ownerUid };
+      if (token === 'admin1-tok') return { uid: admin1Uid };
+      if (token === 'admin2-tok') return { uid: admin2Uid };
+      if (token === 'member-tok') return { uid: memberUid };
+      return null;
+    },
+  };
+
+  // 1. Non-owner cannot initiate transfer (403); owner cannot transfer to non-admin (403)
+  const nonOwnerInit = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin1-tok' },
+      body: JSON.stringify({ chatId: 'ch_test_1', targetAdminUid: admin2Uid }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(nonOwnerInit.status, 403);
+
+  const nonAdminTarget = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ chatId: 'ch_test_1', targetAdminUid: memberUid }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(nonAdminTarget.status, 403);
+
+  // 2. Initiate ownership transfer in channel -> bot message sent to admin1
+  const initRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ chatId: 'ch_test_1', targetAdminUid: admin1Uid }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(initRes.status, 201);
+  const initJson = (await initRes.json()) as any;
+  const tr1Id = String(initJson.transfer.transferId);
+
+  const admin1BotMsgs = Array.from(memDb.docs.entries()).filter(
+    ([k]) => k.startsWith(`chats/chat_system_channels_${admin1Uid}/messages/`)
+  );
+  assert.ok(admin1BotMsgs.some(([, m]) => m.transferId === tr1Id && m.senderId === 'mender_channels_bot'));
+
+  // 3. Admin1 declines -> status declined, bot notifies owner, eligibleAdmins skips admin1 & leaves admin2
+  const declineRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin1-tok' },
+      body: JSON.stringify({ transferId: tr1Id, decision: 'decline' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(declineRes.status, 200);
+  const declineJson = (await declineRes.json()) as any;
+  assert.equal(declineJson.status, 'declined');
+  assert.equal(declineJson.remainingAdmins.length, 1);
+  assert.equal(declineJson.remainingAdmins[0].userId, admin2Uid);
+
+  const statusAfterDecline = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/chats/ownership-transfer/status?chatId=ch_test_1', {
+        headers: { Authorization: 'Bearer owner-tok' },
+      }),
+      env,
+      deps
+    )
+  ).json()) as any;
+  assert.equal(statusAfterDecline.eligibleAdmins.length, 1);
+  assert.equal(statusAfterDecline.eligibleAdmins[0].userId, admin2Uid);
+
+  // 4. Offer next admin (admin2) -> admin2 accepts (testing legacy `action: 'accept'` compatibility too) -> concurrent double accept rejected (409)
+  const init2Res = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ chatId: 'ch_test_1', targetAdminUid: admin2Uid }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(init2Res.status, 201);
+  const tr2Id = String(((await init2Res.json()) as any).transfer.transferId);
+
+  const acceptRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin2-tok' },
+      body: JSON.stringify({ transferId: tr2Id, action: 'accept' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(acceptRes.status, 200);
+  const acceptJson = (await acceptRes.json()) as any;
+  assert.equal(acceptJson.status, 'accepted');
+  assert.equal(acceptJson.chat.ownerId, admin2Uid);
+
+  // Double accept / replay must fail with 409
+  const replayAccept = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin2-tok' },
+      body: JSON.stringify({ transferId: tr2Id, decision: 'accept' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(replayAccept.status, 409);
+
+  // Messages, members, and settings stayed intact; old owner left
+  assert.ok(memDb.docs.get('chats/ch_test_1/messages/msg_keep_1'));
+  assert.equal(memDb.docs.get(`chats/ch_test_1/members/${admin2Uid}`)?.role, 'owner');
+  assert.equal(memDb.docs.get(`chats/ch_test_1/members/${ownerUid}`), undefined);
+  assert.equal(memDb.docs.get(`users/${ownerUid}/memberships/ch_test_1`), undefined);
+
+  // 5. Ordinary owner exit in group preserves ownerId & marks membership hasLeft: true, isHidden: true
+  const ownerOrdinaryLeave = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/leave', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ chatId: 'grp_test_1' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(ownerOrdinaryLeave.status, 200);
+  const leaveJson = (await ownerOrdinaryLeave.json()) as any;
+  assert.equal(leaveJson.ownershipPreserved, true);
+  assert.equal(leaveJson.ownerId, ownerUid);
+  assert.equal(memDb.docs.get('chats/grp_test_1')?.ownerId, ownerUid);
+  assert.equal(memDb.docs.get(`users/${ownerUid}/memberships/grp_test_1`)?.hasLeft, true);
+  assert.equal(memDb.docs.get(`users/${ownerUid}/memberships/grp_test_1`)?.isHidden, true);
+  assert.equal(memDb.docs.get(`chats/grp_test_1/members/${ownerUid}`), undefined);
+
+  // 6. Situation when no eligible admins remain (after all decline in grp_test_1)
+  const gInit1 = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ chatId: 'grp_test_1', targetAdminUid: admin1Uid }),
+      }),
+      env,
+      deps
+    )
+  ).json()) as any;
+  await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/ownership-transfer/respond', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin1-tok' },
+      body: JSON.stringify({ transferId: gInit1.transfer.transferId, decision: 'decline' }),
+    }),
+    env,
+    deps
+  );
+  const gInit2 = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/chats/ownership-transfer/initiate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+        body: JSON.stringify({ chatId: 'grp_test_1', targetAdminUid: admin2Uid }),
+      }),
+      env,
+      deps
+    )
+  ).json()) as any;
+  const lastDeclineJson = (await (
+    await handleApiRequest(
+      new Request('https://mender.pages.dev/api/chats/ownership-transfer/respond', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin2-tok' },
+        body: JSON.stringify({ transferId: gInit2.transfer.transferId, decision: 'decline' }),
+      }),
+      env,
+      deps
+    )
+  ).json()) as any;
+  assert.equal(lastDeclineJson.remainingAdmins.length, 0);
+  assert.equal(memDb.docs.get('chats/grp_test_1')?.ownerId, ownerUid);
+
+  console.log('✅ [9/10] Channel/Group ordinary leave & ownership transfer (bot prompt, decline->next admin, accept, replay lock, no admins left) passed');
+}
+
+async function testChatInvitesPrivacyAndJoinRequestsApi() {
+  resetRateLimiterForTests();
+  const { sa } = await generateEphemeralServiceAccount();
+  const memDb = new InMemoryFirestoreRest();
+  const env = {
+    FIREBASE_PROJECT_ID: 'optical-quill-dcf5x',
+  };
+  const ownerUid = 'uid_inv_owner';
+  const adminUid = 'uid_inv_admin';
+  const applicant1Uid = 'uid_inv_applicant_1';
+  const applicant2Uid = 'uid_inv_applicant_2';
+  const dbClient = memDb.asClient();
+
+  for (const [uid, name] of [
+    [ownerUid, 'Создатель'],
+    [adminUid, 'Модератор'],
+    [applicant1Uid, 'Кандидат Первый'],
+    [applicant2Uid, 'Кандидат Второй'],
+  ]) {
+    await dbClient.setDoc(`users/${uid}`, {
+      uid,
+      displayName: name,
+      username: uid,
+      avatarUrl: '',
+    });
+  }
+
+  // Legacy private group created without an inviteCode or chat_invites doc yet
+  await dbClient.setDoc('chats/grp_priv_legacy', {
+    chatId: 'grp_priv_legacy',
+    type: 'group',
+    visibility: 'private',
+    name: 'Закрытая беседа',
+    description: 'Только по приглашению',
+    avatarUrl: '',
+    ownerId: ownerUid,
+    peerUserId: '',
+    membersCount: 2,
+    inviteCode: '',
+  });
+  await dbClient.setDoc(`chats/grp_priv_legacy/members/${ownerUid}`, {
+    chatId: 'grp_priv_legacy',
+    userId: ownerUid,
+    role: 'owner',
+    displayName: 'Создатель',
+    avatarUrl: '',
+  });
+  await dbClient.setDoc(`chats/grp_priv_legacy/members/${adminUid}`, {
+    chatId: 'grp_priv_legacy',
+    userId: adminUid,
+    role: 'admin',
+    displayName: 'Модератор',
+    avatarUrl: '',
+  });
+
+  const deps = {
+    createFirestore: async () => ({
+      db: dbClient,
+      sa,
+      projectId: env.FIREBASE_PROJECT_ID,
+    }),
+    verifyIdToken: async (token: string) => {
+      if (token === 'owner-tok') return { uid: ownerUid };
+      if (token === 'admin-tok') return { uid: adminUid };
+      if (token === 'app1-tok') return { uid: applicant1Uid };
+      if (token === 'app2-tok') return { uid: applicant2Uid };
+      return null;
+    },
+  };
+
+  // 1. Non-member cannot resolve private chat by raw chatId (404), owner auto-heals and gets inv_ code
+  const nonMemberRawRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/invite?code=grp_priv_legacy', {
+      headers: { Authorization: 'Bearer app1-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(nonMemberRawRes.status, 404);
+
+  const ownerResolveRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/invite?code=grp_priv_legacy', {
+      headers: { Authorization: 'Bearer owner-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(ownerResolveRes.status, 200);
+  const ownerInviteData = (await ownerResolveRes.json()) as any;
+  assert.ok(String(ownerInviteData.invite?.inviteCode).startsWith('inv_'));
+  assert.equal(ownerInviteData.invite?.visibility, 'private');
+  assert.equal(ownerInviteData.invite?.joinByRequest, true);
+  const inviteCode = String(ownerInviteData.invite.inviteCode);
+
+  // Non-member CAN resolve private chat via active inviteCode
+  const appResolveRes = await handleApiRequest(
+    new Request(`https://mender.pages.dev/api/chats/invite?code=${inviteCode}`, {
+      headers: { Authorization: 'Bearer app1-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(appResolveRes.status, 200);
+  const appInviteData = (await appResolveRes.json()) as any;
+  assert.equal(appInviteData.invite?.chatId, 'grp_priv_legacy');
+  assert.equal(appInviteData.isMember, false);
+
+  // 2. Settings update: non-admin rejected (403); admin switches private -> public -> private with joinByRequest
+  const nonAdminSettingsRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/settings/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer app1-tok' },
+      body: JSON.stringify({ chatId: 'grp_priv_legacy', visibility: 'public', joinByRequest: false }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(nonAdminSettingsRes.status, 403);
+
+  const toPublicRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/settings/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-tok' },
+      body: JSON.stringify({ chatId: 'grp_priv_legacy', visibility: 'public' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(toPublicRes.status, 200);
+  const toPublicJson = (await toPublicRes.json()) as any;
+  assert.equal(toPublicJson.chat.visibility, 'public');
+  assert.equal(toPublicJson.chat.joinByRequest, false);
+
+  // Joining while public + joinByRequest=false admits directly
+  const directJoinRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer app2-tok' },
+      body: JSON.stringify({ inviteCode }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(directJoinRes.status, 201);
+  assert.equal(((await directJoinRes.json()) as any).mode, 'joined');
+
+  // Switch back to private with joinByRequest: true
+  const toPrivateRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/settings/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ chatId: 'grp_priv_legacy', visibility: 'private', joinByRequest: true }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(toPrivateRes.status, 200);
+  const toPrivateJson = (await toPrivateRes.json()) as any;
+  assert.equal(toPrivateJson.chat.visibility, 'private');
+  assert.equal(toPrivateJson.chat.joinByRequest, true);
+
+  // 3. Applicant1 cannot bypass invite code for private chat, submits join request with inviteCode
+  const noCodePrivateJoin = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer app1-tok' },
+      body: JSON.stringify({ chatId: 'grp_priv_legacy' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(noCodePrivateJoin.status, 403);
+
+  const reqSubmitRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer app1-tok' },
+      body: JSON.stringify({ inviteCode }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(reqSubmitRes.status, 201);
+  const reqSubmitJson = (await reqSubmitRes.json()) as any;
+  assert.equal(reqSubmitJson.mode, 'requested');
+  const reqId = String(reqSubmitJson.request.requestId);
+
+  // List pending join requests as admin
+  const listReqRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/list?chatId=grp_priv_legacy', {
+      headers: { Authorization: 'Bearer admin-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(listReqRes.status, 200);
+  const listReqJson = (await listReqRes.json()) as any;
+  assert.equal(listReqJson.requests.length, 1);
+  assert.equal(listReqJson.requests[0].userId, applicant1Uid);
+
+  // 4. Reject via `action: 'reject'`, allow re-apply, then approve via `decision: 'approve'` & reject replay (409)
+  const rejectRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer admin-tok' },
+      body: JSON.stringify({ requestId: reqId, action: 'reject' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(rejectRes.status, 200);
+  assert.equal(((await rejectRes.json()) as any).status, 'rejected');
+
+  const reapplyRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/submit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer app1-tok' },
+      body: JSON.stringify({ inviteCode }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(reapplyRes.status, 201);
+  assert.equal(((await reapplyRes.json()) as any).mode, 'requested');
+
+  const approveRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ requestId: reqId, decision: 'approve' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(approveRes.status, 200);
+  const approveJson = (await approveRes.json()) as any;
+  assert.equal(approveJson.status, 'approved');
+  assert.equal(memDb.docs.get(`chats/grp_priv_legacy/members/${applicant1Uid}`)?.role, 'member');
+  assert.equal(memDb.docs.get(`users/${applicant1Uid}/memberships/grp_priv_legacy`)?.hasLeft, false);
+
+  const replayReviewRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/join-requests/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer owner-tok' },
+      body: JSON.stringify({ requestId: reqId, decision: 'approve' }),
+    }),
+    env,
+    deps
+  );
+  assert.equal(replayReviewRes.status, 409);
+
+  // 5. Direct-chat personal QR invite resolution (u_<uid>)
+  memDb.docs.set(`users/${ownerUid}`, {
+    uid: ownerUid,
+    displayName: 'Владелец Лички',
+    username: 'owner_dm',
+    avatarUrl: '',
+    bio: 'Личный диалог',
+    status: 'online',
+  });
+
+  const directQrRes = await handleApiRequest(
+    new Request(`https://mender.pages.dev/api/chats/invite?code=u_${ownerUid}`, {
+      headers: { Authorization: 'Bearer app1-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(directQrRes.status, 200);
+  const directQrJson = (await directQrRes.json()) as any;
+  assert.equal(directQrJson.invite?.chatType, 'direct');
+  assert.equal(directQrJson.invite?.ownerId, ownerUid);
+  assert.equal(directQrJson.invite?.targetUsername, 'owner_dm');
+
+  const missingDirectQrRes = await handleApiRequest(
+    new Request('https://mender.pages.dev/api/chats/invite?code=u_missing_user_999', {
+      headers: { Authorization: 'Bearer app1-tok' },
+    }),
+    env,
+    deps
+  );
+  assert.equal(missingDirectQrRes.status, 404);
+
+  console.log('✅ [10/10] Chat invites, direct QR access, privacy settings toggle & join-requests approval/rejection passed');
+}
+
 async function main() {
   await testRulesStaticHardening();
   testVersionSynchronization();
@@ -1886,7 +2432,9 @@ async function main() {
   await testQrSessionRelayFallback();
   await testQr6DigitCodeVerification();
   await testCommunitiesSecurityAndCorsAndRateLimit();
-  console.log('\n🎉 All Mender 8.0 security, version, Custom Auth, QR linking, 6-digit OTP, Communities, CORS, rate-limit, and TURN verification checks passed.');
+  await testLeaveAndOwnershipTransferApi();
+  await testChatInvitesPrivacyAndJoinRequestsApi();
+  console.log('\n🎉 All Mender 8.0 security, version, Custom Auth, QR linking, 6-digit OTP, Communities, Leave/Transfer, Invites/Requests, CORS, rate-limit, and TURN verification checks passed.');
 }
 
 main().catch(err => {

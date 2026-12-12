@@ -9,21 +9,11 @@ import type {ServerEnv} from './server/firebaseAdminRest.js';
 
 export default defineConfig(({mode}) => {
   const loadedEnv = loadEnv(mode, process.cwd(), '');
-  const getServerEnv = (): ServerEnv => ({
-    FIREBASE_SERVICE_ACCOUNT_JSON:
-      process.env.FIREBASE_SERVICE_ACCOUNT_JSON || loadedEnv.FIREBASE_SERVICE_ACCOUNT_JSON,
-    FIREBASE_CLIENT_EMAIL: process.env.FIREBASE_CLIENT_EMAIL || loadedEnv.FIREBASE_CLIENT_EMAIL,
-    FIREBASE_PRIVATE_KEY: process.env.FIREBASE_PRIVATE_KEY || loadedEnv.FIREBASE_PRIVATE_KEY,
-    FIREBASE_PROJECT_ID: process.env.FIREBASE_PROJECT_ID || loadedEnv.FIREBASE_PROJECT_ID,
-    FIREBASE_DATABASE_ID: process.env.FIREBASE_DATABASE_ID || loadedEnv.FIREBASE_DATABASE_ID,
-    AUTH_CHALLENGE_SECRET: process.env.AUTH_CHALLENGE_SECRET || loadedEnv.AUTH_CHALLENGE_SECRET,
-    CF_TURN_TOKEN_ID: process.env.CF_TURN_TOKEN_ID || loadedEnv.CF_TURN_TOKEN_ID,
-    CF_TURN_API_TOKEN: process.env.CF_TURN_API_TOKEN || loadedEnv.CF_TURN_API_TOKEN,
-    TURN_URLS: process.env.TURN_URLS || loadedEnv.TURN_URLS,
-    TURN_USERNAME: process.env.TURN_USERNAME || loadedEnv.TURN_USERNAME,
-    TURN_CREDENTIAL: process.env.TURN_CREDENTIAL || loadedEnv.TURN_CREDENTIAL,
-    TURN_SECRET: process.env.TURN_SECRET || loadedEnv.TURN_SECRET,
-  });
+  const getServerEnv = (): ServerEnv =>
+    ({
+      ...loadedEnv,
+      ...(process.env as Record<string, string | undefined>),
+    }) as ServerEnv;
 
   let cachedExeMeta: { path: string; size: number; mtimeMs: number; sha256: string } | null = null;
 

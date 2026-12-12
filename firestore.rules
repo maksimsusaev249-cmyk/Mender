@@ -17,6 +17,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidCompositeId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 260 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -138,6 +142,78 @@ service cloud.firestore {
       && data.followingCount is int && data.followingCount >= 0
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidChatInvite(data) {
+      return data.keys().hasAll([
+        'inviteCode', 'chatId', 'chatType', 'name', 'description', 'avatarUrl',
+        'visibility', 'joinByRequest', 'membersCount', 'ownerId', 'adminIds',
+        'createdBy', 'isActive', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'inviteCode', 'chatId', 'chatType', 'name', 'description', 'avatarUrl',
+        'visibility', 'joinByRequest', 'membersCount', 'ownerId', 'adminIds',
+        'createdBy', 'isActive', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.inviteCode) && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 64
+      && isValidId(data.chatId)
+      && data.chatType is string && data.chatType.size() <= 20 && data.chatType in ['group', 'channel']
+      && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+      && data.description is string && data.description.size() <= 500
+      && data.avatarUrl is string && data.avatarUrl.size() <= 2000
+      && data.visibility is string && data.visibility.size() <= 20 && data.visibility in ['public', 'private']
+      && data.joinByRequest is bool
+      && data.membersCount is int && data.membersCount >= 1
+      && isValidId(data.ownerId)
+      && data.adminIds is list && data.adminIds.size() <= 50 && (data.adminIds.size() == 0 || data.adminIds[0] is string)
+      && isValidId(data.createdBy)
+      && data.isActive is bool
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidChatJoinRequest(data) {
+      return data.keys().hasAll([
+        'requestId', 'chatId', 'chatType', 'chatName', 'chatOwnerId', 'adminIds',
+        'userId', 'displayName', 'username', 'avatarUrl', 'inviteCode', 'message',
+        'status', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'requestId', 'chatId', 'chatType', 'chatName', 'chatOwnerId', 'adminIds',
+        'userId', 'displayName', 'username', 'avatarUrl', 'inviteCode', 'message',
+        'status', 'reviewedBy', 'createdAt', 'updatedAt'
+      ])
+      && isValidCompositeId(data.requestId)
+      && isValidId(data.chatId)
+      && data.chatType is string && data.chatType.size() <= 20 && data.chatType in ['group', 'channel']
+      && data.chatName is string && data.chatName.size() >= 1 && data.chatName.size() <= 100
+      && isValidId(data.chatOwnerId)
+      && data.adminIds is list && data.adminIds.size() <= 50 && (data.adminIds.size() == 0 || data.adminIds[0] is string)
+      && isValidId(data.userId)
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+      && data.avatarUrl is string && data.avatarUrl.size() <= 2000
+      && data.inviteCode is string && data.inviteCode.size() <= 64
+      && data.message is string && data.message.size() <= 300
+      && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'approved', 'rejected']
+      && (!('reviewedBy' in data) || isValidId(data.reviewedBy))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function canDirectJoinChatByRule(chatId) {
+      return exists(/databases/$(database)/documents/chats/$(chatId))
+        && (!('joinByRequest' in get(/databases/$(database)/documents/chats/$(chatId)).data) || get(/databases/$(database)/documents/chats/$(chatId)).data.joinByRequest == false)
+        && (
+          get(/databases/$(database)/documents/chats/$(chatId)).data.visibility == 'public'
+          || (
+            ('inviteCode' in get(/databases/$(database)/documents/chats/$(chatId)).data)
+            && isValidId(get(/databases/$(database)/documents/chats/$(chatId)).data.inviteCode)
+            && exists(/databases/$(database)/documents/chat_invites/$(get(/databases/$(database)/documents/chats/$(chatId)).data.inviteCode))
+            && get(/databases/$(database)/documents/chat_invites/$(get(/databases/$(database)/documents/chats/$(chatId)).data.inviteCode)).data.chatId == chatId
+            && get(/databases/$(database)/documents/chat_invites/$(get(/databases/$(database)/documents/chats/$(chatId)).data.inviteCode)).data.isActive == true
+          )
+        );
     }
 
     function isValidUserPrivate(data) {
@@ -299,7 +375,7 @@ service cloud.firestore {
       return data.keys().hasAll(['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt'])
       && data.keys().hasOnly([
         'userId', 'chatId', 'role', 'isPinned', 'isMuted',
-        'isArchived', 'isHidden', 'clearedAtMs', 'joinedAt', 'updatedAt'
+        'isArchived', 'isHidden', 'hasLeft', 'clearedAtMs', 'joinedAt', 'updatedAt'
       ])
       && isValidId(data.userId)
       && isValidId(data.chatId)
@@ -308,6 +384,7 @@ service cloud.firestore {
       && data.isMuted is bool
       && (!('isArchived' in data) || data.isArchived is bool)
       && (!('isHidden' in data) || data.isHidden is bool)
+      && (!('hasLeft' in data) || data.hasLeft is bool)
       && (!('clearedAtMs' in data) || (data.clearedAtMs is int && data.clearedAtMs >= 0))
       && data.joinedAt is timestamp
       && data.updatedAt is timestamp;
@@ -324,7 +401,7 @@ service cloud.firestore {
         'chatId', 'type', 'visibility', 'name', 'description', 'avatarUrl',
         'ownerId', 'peerUserId', 'membersCount',
         'lastMessageText', 'lastMessageType', 'lastMessageSenderId',
-        'pinnedMessageId',
+        'pinnedMessageId', 'activeTransferId', 'inviteCode', 'joinByRequest',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.chatId)
@@ -340,6 +417,9 @@ service cloud.firestore {
       && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && isValidId(data.lastMessageSenderId)
       && (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128))
+      && (!('activeTransferId' in data) || (data.activeTransferId is string && data.activeTransferId.size() <= 128))
+      && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64))
+      && (!('joinByRequest' in data) || data.joinByRequest is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -355,6 +435,68 @@ service cloud.firestore {
       && data.joinedAt is timestamp;
     }
 
+    function isValidOwnershipTransfer(data) {
+      return data.keys().hasAll([
+        'transferId', 'chatId', 'chatType', 'chatName',
+        'fromOwnerId', 'fromOwnerName', 'targetAdminUid', 'targetAdminName',
+        'status', 'declinedAdminIds', 'expiresAtMs', 'createdAt', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'transferId', 'chatId', 'chatType', 'chatName',
+        'fromOwnerId', 'fromOwnerName', 'targetAdminUid', 'targetAdminName',
+        'status', 'declinedAdminIds', 'expiresAtMs', 'resolvedAtMs', 'createdAt', 'updatedAt'
+      ])
+      && isValidId(data.transferId)
+      && isValidId(data.chatId)
+      && data.chatType is string && data.chatType.size() <= 20 && data.chatType in ['group', 'channel']
+      && data.chatName is string && data.chatName.size() >= 1 && data.chatName.size() <= 100
+      && isValidId(data.fromOwnerId)
+      && data.fromOwnerName is string && data.fromOwnerName.size() >= 1 && data.fromOwnerName.size() <= 80
+      && isValidId(data.targetAdminUid)
+      && data.fromOwnerId != data.targetAdminUid
+      && data.targetAdminName is string && data.targetAdminName.size() >= 1 && data.targetAdminName.size() <= 80
+      && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'accepted', 'declined', 'expired', 'cancelled', 'superseded']
+      && data.declinedAdminIds is list && data.declinedAdminIds.size() <= 50 && (data.declinedAdminIds.size() == 0 || data.declinedAdminIds[0] is string)
+      && data.expiresAtMs is int && data.expiresAtMs > 0
+      && (!('resolvedAtMs' in data) || (data.resolvedAtMs is int && data.resolvedAtMs >= 0))
+      && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function canSendChannelsBotNotification(targetUid, transferId) {
+      return isValidId(targetUid)
+        && isValidId(transferId)
+        && (
+          isOwner(targetUid)
+          || (
+            existsAfter(/databases/$(database)/documents/ownership_transfers/$(transferId))
+            && (
+              (
+                getAfter(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.fromOwnerId == request.auth.uid
+                && getAfter(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.targetAdminUid == targetUid
+              )
+              || (
+                getAfter(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.targetAdminUid == request.auth.uid
+                && getAfter(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.fromOwnerId == targetUid
+              )
+            )
+          )
+          || (
+            exists(/databases/$(database)/documents/ownership_transfers/$(transferId))
+            && (
+              (
+                get(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.fromOwnerId == request.auth.uid
+                && get(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.targetAdminUid == targetUid
+              )
+              || (
+                get(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.targetAdminUid == request.auth.uid
+                && get(/databases/$(database)/documents/ownership_transfers/$(transferId)).data.fromOwnerId == targetUid
+              )
+            )
+          )
+        );
+    }
+
     function isValidMessage(data) {
       return data.keys().hasAll([
         'messageId', 'chatId', 'senderId', 'senderName', 'senderAvatar',
@@ -367,7 +509,10 @@ service cloud.firestore {
         'mediaName', 'mediaSize',
         'duration', 'status', 'likesCount', 'reactionEmoji',
         'replyToId', 'replyToSender', 'replyToText', 'forwardedFromName',
-        'deletedForUserIds', 'createdAt', 'updatedAt'
+        'deletedForUserIds',
+        'transferId', 'transferChatId', 'transferChatName', 'transferChatType',
+        'transferFromOwnerId', 'transferTargetAdminUid', 'transferExpiresAtMs',
+        'createdAt', 'updatedAt'
       ])
       && isValidId(data.messageId)
       && isValidId(data.chatId)
@@ -391,6 +536,13 @@ service cloud.firestore {
       && (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 500))
       && (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 80))
       && (!('deletedForUserIds' in data) || (data.deletedForUserIds is list && data.deletedForUserIds.size() <= 100 && (data.deletedForUserIds.size() == 0 || data.deletedForUserIds[0] is string)))
+      && (!('transferId' in data) || isValidId(data.transferId))
+      && (!('transferChatId' in data) || isValidId(data.transferChatId))
+      && (!('transferChatName' in data) || (data.transferChatName is string && data.transferChatName.size() >= 1 && data.transferChatName.size() <= 100))
+      && (!('transferChatType' in data) || (data.transferChatType is string && data.transferChatType.size() <= 20 && data.transferChatType in ['group', 'channel']))
+      && (!('transferFromOwnerId' in data) || isValidId(data.transferFromOwnerId))
+      && (!('transferTargetAdminUid' in data) || isValidId(data.transferTargetAdminUid))
+      && (!('transferExpiresAtMs' in data) || (data.transferExpiresAtMs is int && data.transferExpiresAtMs > 0))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -1135,8 +1287,7 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
                 && incoming().role == 'owner')
               ||
-              (exists(/databases/$(database)/documents/chats/$(chatId))
-                && get(/databases/$(database)/documents/chats/$(chatId)).data.visibility == 'public'
+              (canDirectJoinChatByRule(chatId)
                 && incoming().role == 'member')
               ||
               (exists(/databases/$(database)/documents/chats/$(chatId)/members/$(userId))
@@ -1153,7 +1304,7 @@ service cloud.firestore {
               && incoming().role in ['admin', 'moderator', 'member'])
             ||
             (exists(/databases/$(database)/documents/chats/$(chatId))
-              && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+              && isChatAdmin(chatId)
               && incoming().role in ['admin', 'moderator', 'member'])
           );
 
@@ -1167,7 +1318,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             (isOwner(userId) && incoming().role == existing().role && incoming().diff(existing()).affectedKeys().hasOnly([
-              'isPinned', 'isMuted', 'isArchived', 'isHidden', 'clearedAtMs', 'updatedAt'
+              'isPinned', 'isMuted', 'isArchived', 'isHidden', 'hasLeft', 'clearedAtMs', 'updatedAt'
             ]))
             ||
             (
@@ -1176,13 +1327,31 @@ service cloud.firestore {
               && incoming().role in ['admin', 'moderator', 'member']
               && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
             )
+            ||
+            (
+              isOwner(userId)
+              && existing().role == 'admin'
+              && incoming().role == 'owner'
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isHidden', 'hasLeft', 'updatedAt'])
+              && exists(/databases/$(database)/documents/chats/$(chatId))
+              && existsAfter(/databases/$(database)/documents/chats/$(chatId))
+              && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId != request.auth.uid
+              && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+            )
           );
 
         allow delete: if isVerified()
           && isValidId(userId)
           && isValidId(chatId)
-          && isOwner(userId)
-          && isOwner(existing().userId);
+          && (
+            (isOwner(userId) && isOwner(existing().userId))
+            || (
+              exists(/databases/$(database)/documents/chats/$(chatId))
+              && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == userId
+              && existsAfter(/databases/$(database)/documents/chats/$(chatId))
+              && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+            )
+          );
       }
 
       match /wallpaper_configs/{scopeId} {
@@ -1519,8 +1688,23 @@ service cloud.firestore {
         && isValidId(chatId)
         && isValidChat(incoming())
         && incoming().chatId == chatId
-        && isOwner(incoming().ownerId)
-        && (isOwner(incoming().lastMessageSenderId) || incoming().lastMessageSenderId == 'mender_security_bot')
+        && (
+          (
+            isOwner(incoming().ownerId)
+            && (
+              isOwner(incoming().lastMessageSenderId)
+              || incoming().lastMessageSenderId in ['mender_security_bot', 'mender_channels_bot']
+            )
+          )
+          ||
+          (
+            chatId == ('chat_system_channels_' + incoming().ownerId)
+            && incoming().peerUserId == 'mender_channels_bot'
+            && incoming().lastMessageSenderId == 'mender_channels_bot'
+            && ('activeTransferId' in incoming())
+            && canSendChannelsBotNotification(incoming().ownerId, incoming().activeTransferId)
+          )
+        )
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -1529,17 +1713,21 @@ service cloud.firestore {
         && isValidChat(incoming())
         && incoming().chatId == existing().chatId
         && incoming().type == existing().type
-        && incoming().ownerId == existing().ownerId
         && incoming().peerUserId == existing().peerUserId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          (isChatAdmin(chatId) && incoming().diff(existing()).affectedKeys().hasOnly([
-            'name', 'description', 'avatarUrl', 'visibility', 'membersCount', 'updatedAt'
-          ]))
+          (
+            incoming().ownerId == existing().ownerId
+            && isChatAdmin(chatId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'membersCount', 'updatedAt'
+            ])
+          )
           ||
           (
-            (
+            incoming().ownerId == existing().ownerId
+            && (
               isChatAdmin(chatId)
               || (existing().type == 'direct' && (isOwner(existing().ownerId) || isOwner(existing().peerUserId)))
             )
@@ -1547,7 +1735,8 @@ service cloud.firestore {
           )
           ||
           (
-            incoming().diff(existing()).affectedKeys().hasOnly([
+            incoming().ownerId == existing().ownerId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
               'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'membersCount', 'updatedAt'
             ])
             && (
@@ -1561,16 +1750,97 @@ service cloud.firestore {
               )
               ||
               (
-                existing().visibility == 'public'
-                && (
+                (
                   incoming().membersCount == existing().membersCount + 1
                   || incoming().membersCount == existing().membersCount - 1
                 )
                 && incoming().lastMessageText == existing().lastMessageText
                 && incoming().lastMessageType == existing().lastMessageType
                 && isOwner(incoming().lastMessageSenderId)
+                && (
+                  isChatMember(chatId)
+                  || (
+                    incoming().membersCount == existing().membersCount + 1
+                    && canDirectJoinChatByRule(chatId)
+                  )
+                )
               )
             )
+          )
+          ||
+          (
+            chatId == ('chat_system_channels_' + existing().ownerId)
+            && existing().peerUserId == 'mender_channels_bot'
+            && incoming().ownerId == existing().ownerId
+            && incoming().lastMessageSenderId == 'mender_channels_bot'
+            && ('activeTransferId' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'activeTransferId', 'updatedAt'
+            ])
+            && canSendChannelsBotNotification(existing().ownerId, incoming().activeTransferId)
+          )
+          ||
+          (
+            existing().type in ['group', 'channel']
+            && isOwner(existing().ownerId)
+            && incoming().ownerId == existing().ownerId
+            && ('activeTransferId' in incoming())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['activeTransferId', 'updatedAt'])
+            && (
+              incoming().activeTransferId == ''
+              || (
+                isValidId(incoming().activeTransferId)
+                && existsAfter(/databases/$(database)/documents/ownership_transfers/$(incoming().activeTransferId))
+                && getAfter(/databases/$(database)/documents/ownership_transfers/$(incoming().activeTransferId)).data.chatId == chatId
+                && getAfter(/databases/$(database)/documents/ownership_transfers/$(incoming().activeTransferId)).data.fromOwnerId == request.auth.uid
+              )
+            )
+          )
+          ||
+          (
+            existing().type in ['group', 'channel']
+            && incoming().ownerId == existing().ownerId
+            && ('activeTransferId' in existing())
+            && isValidId(existing().activeTransferId)
+            && ('activeTransferId' in incoming())
+            && incoming().activeTransferId == ''
+            && incoming().diff(existing()).affectedKeys().hasOnly(['activeTransferId', 'updatedAt'])
+            && exists(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId))
+            && existsAfter(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId))
+            && getAfter(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.status in ['declined', 'expired', 'cancelled', 'superseded']
+            && (
+              isOwner(existing().ownerId)
+              || get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.targetAdminUid == request.auth.uid
+            )
+          )
+          ||
+          (
+            existing().type in ['group', 'channel']
+            && !isOwner(existing().ownerId)
+            && incoming().ownerId == request.auth.uid
+            && ('activeTransferId' in existing())
+            && isValidId(existing().activeTransferId)
+            && ('activeTransferId' in incoming())
+            && incoming().activeTransferId == ''
+            && (
+              incoming().membersCount == existing().membersCount - 1
+              || (existing().membersCount == 1 && incoming().membersCount == 1)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerId', 'activeTransferId', 'membersCount', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId))
+            && get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.chatId == chatId
+            && get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.status == 'pending'
+            && get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.fromOwnerId == existing().ownerId
+            && get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.targetAdminUid == request.auth.uid
+            && get(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.expiresAtMs >= request.time.toMillis()
+            && existsAfter(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId))
+            && getAfter(/databases/$(database)/documents/ownership_transfers/$(existing().activeTransferId)).data.status == 'accepted'
+            && exists(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid))
+            && get(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid)).data.role == 'admin'
+            && existsAfter(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid))
+            && getAfter(/databases/$(database)/documents/chats/$(chatId)/members/$(request.auth.uid)).data.role == 'owner'
           )
         );
 
@@ -1622,8 +1892,7 @@ service cloud.firestore {
             )
             ||
             (
-              exists(/databases/$(database)/documents/chats/$(chatId))
-              && get(/databases/$(database)/documents/chats/$(chatId)).data.visibility == 'public'
+              canDirectJoinChatByRule(chatId)
               && isOwner(memberId)
               && incoming().role == 'member'
             )
@@ -1634,13 +1903,25 @@ service cloud.firestore {
           && isValidId(memberId)
           && isValidChatMember(incoming())
           && exists(/databases/$(database)/documents/chats/$(chatId))
-          && isChatAdmin(chatId)
-          && existing().role != 'owner'
           && incoming().chatId == existing().chatId
           && incoming().userId == existing().userId
           && incoming().joinedAt == existing().joinedAt
-          && incoming().role in ['admin', 'moderator', 'member']
-          && incoming().diff(existing()).affectedKeys().hasOnly(['role']);
+          && incoming().diff(existing()).affectedKeys().hasOnly(['role'])
+          && (
+            (
+              isChatAdmin(chatId)
+              && existing().role != 'owner'
+              && incoming().role in ['admin', 'moderator', 'member']
+            )
+            ||
+            (
+              isOwner(memberId)
+              && existing().role == 'admin'
+              && incoming().role == 'owner'
+              && existsAfter(/databases/$(database)/documents/chats/$(chatId))
+              && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+            )
+          );
 
         allow delete: if isVerified()
           && isValidId(chatId)
@@ -1648,6 +1929,12 @@ service cloud.firestore {
           && (
             isOwner(memberId)
             || (exists(/databases/$(database)/documents/chats/$(chatId)) && isChatAdmin(chatId) && existing().role != 'owner')
+            || (
+              exists(/databases/$(database)/documents/chats/$(chatId))
+              && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == memberId
+              && existsAfter(/databases/$(database)/documents/chats/$(chatId))
+              && getAfter(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
+            )
           );
       }
 
@@ -1660,7 +1947,7 @@ service cloud.firestore {
             || isOwner(existing().senderId)
             || isOwner(existing().recipientId)
             || isChatMember(chatId)
-            || (existing().senderId == 'mender_security_bot' && isOwner(existing().recipientId))
+            || (existing().senderId in ['mender_security_bot', 'mender_channels_bot'] && isOwner(existing().recipientId))
           );
 
         allow list: if isSignedIn()
@@ -1670,7 +1957,7 @@ service cloud.firestore {
             || isOwner(existing().senderId)
             || isOwner(existing().recipientId)
             || isChatMember(chatId)
-            || (existing().senderId == 'mender_security_bot' && isOwner(existing().recipientId))
+            || (existing().senderId in ['mender_security_bot', 'mender_channels_bot'] && isOwner(existing().recipientId))
           );
 
         allow create: if isVerified()
@@ -1707,6 +1994,13 @@ service cloud.firestore {
               && isOwner(incoming().recipientId)
               && get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
             )
+            ||
+            (
+              incoming().senderId == 'mender_channels_bot'
+              && chatId == ('chat_system_channels_' + incoming().recipientId)
+              && ('transferId' in incoming())
+              && canSendChannelsBotNotification(incoming().recipientId, incoming().transferId)
+            )
           )
           && incoming().likesCount == 0
           && incoming().createdAt == request.time
@@ -1730,7 +2024,7 @@ service cloud.firestore {
             )
             ||
             (
-              existing().senderId == 'mender_security_bot'
+              existing().senderId in ['mender_security_bot', 'mender_channels_bot']
               && isOwner(existing().recipientId)
               && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'updatedAt'])
               && (
@@ -2727,6 +3021,219 @@ service cloud.firestore {
           && isValidId(folderId)
           && isCommunityStaff(communityId);
       }
+    }
+
+    match /ownership_transfers/{transferId} {
+      allow get: if isSignedIn()
+        && isValidId(transferId)
+        && (
+          resource == null
+          || isOwner(existing().fromOwnerId)
+          || isOwner(existing().targetAdminUid)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          isOwner(existing().fromOwnerId)
+          || isOwner(existing().targetAdminUid)
+        );
+
+      allow create: if isVerified()
+        && isValidId(transferId)
+        && isValidOwnershipTransfer(incoming())
+        && incoming().transferId == transferId
+        && isOwner(incoming().fromOwnerId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().expiresAtMs > request.time.toMillis()
+        && exists(/databases/$(database)/documents/chats/$(incoming().chatId))
+        && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.type in ['group', 'channel']
+        && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.type == incoming().chatType
+        && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.ownerId == request.auth.uid
+        && (
+          !('activeTransferId' in get(/databases/$(database)/documents/chats/$(incoming().chatId)).data)
+          || get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.activeTransferId == ''
+        )
+        && exists(/databases/$(database)/documents/chats/$(incoming().chatId)/members/$(incoming().targetAdminUid))
+        && get(/databases/$(database)/documents/chats/$(incoming().chatId)/members/$(incoming().targetAdminUid)).data.role == 'admin'
+        && existsAfter(/databases/$(database)/documents/chats/$(incoming().chatId))
+        && getAfter(/databases/$(database)/documents/chats/$(incoming().chatId)).data.activeTransferId == transferId;
+
+      allow update: if isVerified()
+        && isValidId(transferId)
+        && isValidOwnershipTransfer(incoming())
+        && existing().status == 'pending'
+        && incoming().transferId == existing().transferId
+        && incoming().chatId == existing().chatId
+        && incoming().chatType == existing().chatType
+        && incoming().fromOwnerId == existing().fromOwnerId
+        && incoming().targetAdminUid == existing().targetAdminUid
+        && incoming().expiresAtMs == existing().expiresAtMs
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'declinedAdminIds', 'resolvedAtMs', 'updatedAt'
+        ])
+        && (
+          (
+            isOwner(existing().targetAdminUid)
+            && incoming().status == 'accepted'
+            && existing().expiresAtMs >= request.time.toMillis()
+            && existsAfter(/databases/$(database)/documents/chats/$(existing().chatId))
+            && getAfter(/databases/$(database)/documents/chats/$(existing().chatId)).data.ownerId == request.auth.uid
+          )
+          ||
+          (
+            isOwner(existing().targetAdminUid)
+            && incoming().status == 'declined'
+            && existing().targetAdminUid in incoming().declinedAdminIds
+          )
+          ||
+          (
+            (isOwner(existing().fromOwnerId) || isOwner(existing().targetAdminUid))
+            && incoming().status == 'expired'
+            && existing().expiresAtMs < request.time.toMillis()
+            && existing().targetAdminUid in incoming().declinedAdminIds
+          )
+          ||
+          (
+            isOwner(existing().fromOwnerId)
+            && incoming().status in ['cancelled', 'superseded']
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    match /chat_invites/{inviteCode} {
+      allow get: if isSignedIn() && isValidId(inviteCode);
+      allow list: if false;
+
+      allow create: if isVerified()
+        && isValidId(inviteCode)
+        && isValidChatInvite(incoming())
+        && incoming().inviteCode == inviteCode
+        && isOwner(incoming().createdBy)
+        && exists(/databases/$(database)/documents/chats/$(incoming().chatId))
+        && isChatAdmin(incoming().chatId)
+        && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.ownerId == incoming().ownerId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerified()
+        && isValidId(inviteCode)
+        && isValidChatInvite(incoming())
+        && incoming().inviteCode == existing().inviteCode
+        && incoming().chatId == existing().chatId
+        && incoming().chatType == existing().chatType
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            exists(/databases/$(database)/documents/chats/$(existing().chatId))
+            && isChatAdmin(existing().chatId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'avatarUrl', 'visibility', 'joinByRequest', 'membersCount', 'adminIds', 'isActive', 'updatedAt'
+            ])
+          )
+          ||
+          (
+            existing().isActive == true
+            && existing().joinByRequest == false
+            && incoming().diff(existing()).affectedKeys().hasOnly(['membersCount', 'updatedAt'])
+            && (
+              incoming().membersCount == existing().membersCount + 1
+              || incoming().membersCount == existing().membersCount - 1
+            )
+          )
+        );
+
+      allow delete: if isVerified()
+        && isValidId(inviteCode)
+        && exists(/databases/$(database)/documents/chats/$(existing().chatId))
+        && isChatAdmin(existing().chatId);
+    }
+
+    match /chat_join_requests/{requestId} {
+      allow get: if isSignedIn()
+        && isValidCompositeId(requestId)
+        && (
+          resource == null
+          || isOwner(existing().userId)
+          || isOwner(existing().chatOwnerId)
+          || request.auth.uid in existing().adminIds
+          || isChatAdmin(existing().chatId)
+        );
+
+      allow list: if isSignedIn()
+        && (
+          isOwner(existing().userId)
+          || isOwner(existing().chatOwnerId)
+          || request.auth.uid in existing().adminIds
+        );
+
+      allow create: if isVerified()
+        && isValidCompositeId(requestId)
+        && isValidChatJoinRequest(incoming())
+        && incoming().requestId == requestId
+        && requestId == (incoming().chatId + '_' + incoming().userId)
+        && isOwner(incoming().userId)
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isValidId(incoming().inviteCode)
+            && exists(/databases/$(database)/documents/chat_invites/$(incoming().inviteCode))
+            && get(/databases/$(database)/documents/chat_invites/$(incoming().inviteCode)).data.chatId == incoming().chatId
+            && get(/databases/$(database)/documents/chat_invites/$(incoming().inviteCode)).data.isActive == true
+            && get(/databases/$(database)/documents/chat_invites/$(incoming().inviteCode)).data.ownerId == incoming().chatOwnerId
+          )
+          ||
+          (
+            exists(/databases/$(database)/documents/chats/$(incoming().chatId))
+            && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.visibility == 'public'
+            && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.ownerId == incoming().chatOwnerId
+          )
+        );
+
+      allow update: if isVerified()
+        && isValidCompositeId(requestId)
+        && isValidChatJoinRequest(incoming())
+        && incoming().requestId == existing().requestId
+        && incoming().chatId == existing().chatId
+        && incoming().userId == existing().userId
+        && incoming().chatOwnerId == existing().chatOwnerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isOwner(existing().userId)
+            && existing().status == 'rejected'
+            && incoming().status == 'pending'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'message', 'inviteCode', 'updatedAt'])
+          )
+          ||
+          (
+            exists(/databases/$(database)/documents/chats/$(existing().chatId))
+            && isChatAdmin(existing().chatId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'adminIds', 'updatedAt'])
+            && incoming().status in ['pending', 'approved', 'rejected']
+          )
+        );
+
+      allow delete: if isVerified()
+        && isValidCompositeId(requestId)
+        && (
+          isOwner(existing().userId)
+          || (
+            exists(/databases/$(database)/documents/chats/$(existing().chatId))
+            && isChatAdmin(existing().chatId)
+          )
+        );
     }
   }
 }

@@ -65,6 +65,12 @@ import {
 } from '../../utils/electron';
 import { getActiveApiOrigin, normalizeApiOrigin, setActiveApiOrigin } from '../../utils/api';
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
+import {
+  getBrowserNotificationPermission,
+  requestBrowserNotificationPermission,
+  showBrowserOrNativeNotification,
+  BrowserNotificationPermissionState,
+} from '../../utils/browserNotifications';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { ChatFolderModal } from '../chats/ChatFolderModal';
@@ -206,6 +212,20 @@ export const SettingsView: React.FC = () => {
   const [serverOriginInput, setServerOriginInput] = useState<string>(() => getActiveApiOrigin());
   const [serverOriginBusy, setServerOriginBusy] = useState(false);
   const [serverOriginNotice, setServerOriginNotice] = useState<string | null>(null);
+  const [browserNotifPerm, setBrowserNotifPerm] =
+    useState<BrowserNotificationPermissionState>(() => getBrowserNotificationPermission());
+  const [browserNotifNotice, setBrowserNotifNotice] = useState<string | null>(null);
+  const [browserNotifBusy, setBrowserNotifBusy] = useState(false);
+
+  useEffect(() => {
+    const syncPerm = () => setBrowserNotifPerm(getBrowserNotificationPermission());
+    window.addEventListener('focus', syncPerm);
+    window.addEventListener('mender:notif-permission-changed', syncPerm);
+    return () => {
+      window.removeEventListener('focus', syncPerm);
+      window.removeEventListener('mender:notif-permission-changed', syncPerm);
+    };
+  }, []);
 
   // Навигация внутри раздела Профиль:
   // 'profile' — Моя страница (шапка профиля, стена «Что у вас нового?», папки, мои записи и понравившиеся)
@@ -1818,7 +1838,7 @@ export const SettingsView: React.FC = () => {
                             </div>
                             <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
                               {isRelayLocalSession
-                                ? 'На сервере не настроен FIREBASE_SERVICE_ACCOUNT_JSON, поэтому QR-вход открыл локальную копию профиля. Для мгновенной синхронизации чатов с Web и телефоном войдите в облако (Google / Email+пароль) или укажите сервер с настроенным Firebase Admin.'
+                                ? 'QR-вход открыл локальную копию профиля. Для мгновенной облачной синхронизации чатов с телефоном и веб-версией подключите Google или войдите по Email и паролю.'
                                 : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
                             </p>
                           </div>
@@ -3594,13 +3614,133 @@ export const SettingsView: React.FC = () => {
                           description="Всплывающие оповещения о новых сообщениях и входящих звонках"
                           icon={<Bell className="w-4 h-4 text-[#0077FF]" />}
                           checked={privateData?.notificationsEnabled ?? true}
-                          onChange={enabled =>
-                            updatePrivatePreferences({
+                          onChange={enabled => {
+                            void updatePrivatePreferences({
                               notificationsEnabled: enabled,
-                            })
-                          }
+                            });
+                            if (enabled && !isElectronApp() && getBrowserNotificationPermission() === 'default') {
+                              void requestBrowserNotificationPermission().then(perm => {
+                                setBrowserNotifPerm(perm);
+                                window.dispatchEvent(new CustomEvent('mender:notif-permission-changed'));
+                              });
+                            }
+                          }}
                           className="py-3"
                         />
+
+                        {!isElectronApp() && (
+                          <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="font-semibold text-xs sm:text-sm text-[#19191A] flex items-center gap-2 flex-wrap">
+                                <span>Доступ браузера к уведомлениям</span>
+                                <span
+                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                    browserNotifPerm === 'granted'
+                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                      : browserNotifPerm === 'denied'
+                                      ? 'bg-[#FFEAEA] text-[#E64646] border border-[#FFCCCC]'
+                                      : 'bg-[#EBF3FF] text-[#0077FF] border border-[#CFE2FF]'
+                                  }`}
+                                >
+                                  {browserNotifPerm === 'granted'
+                                    ? 'Разрешено'
+                                    : browserNotifPerm === 'denied'
+                                    ? 'Заблокировано в браузере'
+                                    : browserNotifPerm === 'unsupported'
+                                    ? 'Не поддерживается'
+                                    : 'Требуется разрешение'}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-[#818C99] mt-0.5">
+                                {browserNotifPerm === 'denied'
+                                  ? 'Нажмите на значок замка/настроек сайта слева от адресной строки браузера и разрешите уведомления.'
+                                  : browserNotifPerm === 'granted'
+                                  ? 'Браузер может показывать уведомления о сообщениях и запросах прав.'
+                                  : 'Нажмите кнопку справа, чтобы браузер запросил разрешение на уведомления.'}
+                              </div>
+                              {browserNotifNotice && (
+                                <div className="text-[11px] font-medium text-[#0077FF] mt-1">
+                                  {browserNotifNotice}
+                                </div>
+                              )}
+                            </div>
+                            {browserNotifPerm !== 'unsupported' && (
+                              <div className="flex items-center gap-2 shrink-0">
+                                {browserNotifPerm === 'granted' ? (
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      const sent = await showBrowserOrNativeNotification({
+                                        title: 'Mender · Проверка уведомлений',
+                                        body: 'Уведомления в браузере работают корректно!',
+                                        silent: privateData?.soundEnabled === false,
+                                      });
+                                      setBrowserNotifNotice(
+                                        sent
+                                          ? 'Тестовое уведомление отправлено'
+                                          : 'Не удалось показать уведомление'
+                                      );
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer"
+                                  >
+                                    Проверить уведомление
+                                  </button>
+                                ) : browserNotifPerm === 'denied' ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const current = getBrowserNotificationPermission();
+                                      setBrowserNotifPerm(current);
+                                      window.dispatchEvent(new CustomEvent('mender:notif-permission-changed'));
+                                      setBrowserNotifNotice(
+                                        current === 'granted'
+                                          ? 'Доступ к уведомлениям разрешён!'
+                                          : 'Уведомления всё ещё заблокированы в настройках сайта в браузере'
+                                      );
+                                    }}
+                                    className="px-3 py-1.5 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E8EC] text-[#19191A] text-xs font-semibold cursor-pointer"
+                                  >
+                                    Обновить статус
+                                  </button>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    disabled={browserNotifBusy}
+                                    onClick={async () => {
+                                      setBrowserNotifBusy(true);
+                                      setBrowserNotifNotice(null);
+                                      try {
+                                        const perm = await requestBrowserNotificationPermission();
+                                        setBrowserNotifPerm(perm);
+                                        window.dispatchEvent(
+                                          new CustomEvent('mender:notif-permission-changed')
+                                        );
+                                        if (perm === 'granted') {
+                                          void updatePrivatePreferences({ notificationsEnabled: true });
+                                          await showBrowserOrNativeNotification({
+                                            title: 'Mender уведомления включены',
+                                            body: 'Теперь вы будете получать оповещения о новых сообщениях и передаче прав.',
+                                            silent: privateData?.soundEnabled === false,
+                                          });
+                                          setBrowserNotifNotice('Доступ к уведомлениям разрешён!');
+                                        } else if (perm === 'denied') {
+                                          setBrowserNotifNotice(
+                                            'Доступ отклонён. Разрешите уведомления в настройках сайта в браузере.'
+                                          );
+                                        }
+                                      } finally {
+                                        setBrowserNotifBusy(false);
+                                      }
+                                    }}
+                                    className="px-3.5 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                  >
+                                    {browserNotifBusy ? 'Запрос…' : 'Разрешить браузеру'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        )}
 
                         <ToggleRow
                           label="Звуковые эффекты и сигналы"

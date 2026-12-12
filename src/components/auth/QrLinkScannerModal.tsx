@@ -18,10 +18,13 @@ import {
   KeyRound,
 } from 'lucide-react';
 import { useAuth, QrLinkInspectResult, QrLinkConfirmResult } from '../../context/AuthContext';
+import { extractInviteCodeFromInput } from '../../utils/chatInvites';
 
 interface QrLinkScannerModalProps {
   onClose: () => void;
   onLinked?: (result: QrLinkConfirmResult) => void;
+  onInviteCodeDetected?: (inviteCode: string) => void;
+  mode?: 'auto' | 'invite' | 'login';
 }
 
 type ScannerStep = 'scanning' | 'inspecting' | 'confirm' | 'confirming' | 'success' | 'error';
@@ -36,7 +39,7 @@ function normalizeScannedQrPayload(raw: string): string {
   return trimmed;
 }
 
-function isLikelyMenderQrPayload(raw: string): boolean {
+function isLikelyMenderLoginQrPayload(raw: string): boolean {
   const value = normalizeScannedQrPayload(raw);
   if (value.startsWith('mender://link?token=')) return true;
   // Also allow raw signed token (header.hmac or payload.sig) pasted manually
@@ -54,6 +57,8 @@ function formatRemainingTime(expiresAt: number, nowMs: number): string {
 export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
   onClose,
   onLinked,
+  onInviteCodeDetected,
+  mode = 'auto',
 }) => {
   const {
     profile,
@@ -115,11 +120,27 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
       const normalized = normalizeScannedQrPayload(rawText);
       if (!normalized) return;
 
-      if (!isLikelyMenderQrPayload(normalized)) {
+      const isLoginQr = isLikelyMenderLoginQrPayload(normalized);
+      const inviteCode = !isLoginQr ? extractInviteCodeFromInput(normalized) : '';
+
+      if (inviteCode) {
+        isHandlingDetectionRef.current = true;
+        stopCamera();
+        if (onInviteCodeDetected) {
+          onInviteCodeDetected(inviteCode);
+        } else {
+          window.dispatchEvent(new CustomEvent('mender:open-invite', { detail: inviteCode }));
+        }
+        isHandlingDetectionRef.current = false;
+        onClose();
+        return;
+      }
+
+      if (!isLoginQr) {
         isHandlingDetectionRef.current = true;
         stopCamera();
         setErrorText(
-          'Этот QR-код не относится к входу в Mender. Отсканируйте QR-код со страницы входа на компьютере.'
+          'Этот QR-код или ссылка не относятся к входу в Mender или приглашению в чат.'
         );
         setStep('error');
         isHandlingDetectionRef.current = false;
@@ -146,7 +167,7 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
         isHandlingDetectionRef.current = false;
       }
     },
-    [inspectQrLinkPayload, stopCamera]
+    [inspectQrLinkPayload, onClose, onInviteCodeDetected, stopCamera]
   );
 
   // Manage camera lifecycle only while on 'scanning' step
@@ -399,35 +420,45 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 select-none">
-      <div className="w-full max-w-md bg-white rounded-3xl border border-[#E1E3E6] shadow-2xl overflow-hidden text-[#19191A]">
+    <div
+      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 select-none overflow-y-auto"
+      onClick={handleCloseModal}
+    >
+      <div
+        onClick={e => e.stopPropagation()}
+        className="w-full max-w-md bg-white rounded-3xl border border-[#E1E3E6] shadow-2xl overflow-hidden text-[#19191A] max-h-[90dvh] flex flex-col my-auto"
+      >
         {/* Header */}
-        <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-3 bg-[#F7F8FA]">
+        <div className="px-4 sm:px-5 py-3.5 sm:py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-3 bg-[#F7F8FA] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
             <div className="w-9 h-9 rounded-xl bg-[#0077FF]/12 text-[#0077FF] flex items-center justify-center shrink-0">
               <QrCode className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <h3 className="text-sm font-bold text-[#19191A] truncate">
-                Привязка настольного Mender
+                {mode === 'invite'
+                  ? 'Вход по QR-коду или ссылке'
+                  : 'Сканер QR и приглашений'}
               </h3>
               <p className="text-[11px] text-[#626D7A] truncate">
-                Сканер QR-кода для безопасного входа на ПК
+                {mode === 'invite'
+                  ? 'Отсканируйте QR-код чата, группы или канала, либо вставьте ссылку'
+                  : 'QR-код личного чата, группы, канала или входа на ПК'}
               </p>
             </div>
           </div>
           <button
             type="button"
             onClick={handleCloseModal}
-            className="p-1.5 rounded-xl hover:bg-[#EAECEF] text-[#626D7A] hover:text-[#19191A] cursor-pointer"
+            className="p-1.5 rounded-xl hover:bg-[#EAECEF] text-[#626D7A] hover:text-[#19191A] cursor-pointer shrink-0"
             title="Закрыть"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="p-5 space-y-4">
-          {!isCloudSession && step === 'scanning' && (
+        <div className="p-4 sm:p-5 space-y-4 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+          {!isCloudSession && mode !== 'invite' && step === 'scanning' && (
             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>
@@ -439,7 +470,7 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
           {/* STEP 1: SCANNING */}
           {step === 'scanning' && (
             <div className="space-y-3.5">
-              <div className="relative rounded-2xl overflow-hidden bg-[#111827] aspect-[4/3] border border-[#E1E3E6] flex items-center justify-center">
+              <div className="relative rounded-2xl overflow-hidden bg-[#111827] aspect-[16/10] sm:aspect-[4/3] max-h-56 w-full border border-[#E1E3E6] flex items-center justify-center">
                 <video
                   ref={videoRef}
                   playsInline
@@ -480,7 +511,9 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
               </div>
 
               <p className="text-xs text-[#626D7A] text-center leading-relaxed">
-                Наведите камеру телефона на QR-код, который отображается в окне входа на компьютере.
+                {mode === 'invite'
+                  ? 'Наведите камеру на QR-код личного чата, группы или канала, либо вставьте ссылку/код вручную ниже.'
+                  : 'Наведите камеру на QR-код личного чата, группы/канала или окна входа на компьютере.'}
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -498,7 +531,7 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
                   className="v7-btn-secondary justify-center text-xs py-2"
                 >
                   <Keyboard className="w-4 h-4 text-[#0077FF] shrink-0" />
-                  <span>Вставить код</span>
+                  <span>Вставить ссылку / код</span>
                 </button>
               </div>
 
@@ -510,13 +543,13 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
                 className="hidden"
               />
 
-              {showManualInput && (
+              {(showManualInput || mode === 'invite') && (
                 <form onSubmit={handleManualSubmit} className="space-y-2 pt-1">
                   <input
                     type="text"
                     value={manualInput}
                     onChange={e => setManualInput(e.target.value)}
-                    placeholder="Вставьте mender://link?token=..."
+                    placeholder="Вставьте ссылку ?invite=..., код inv_... или mender://link"
                     className="v7-input text-xs font-mono"
                   />
                   <button
@@ -678,8 +711,7 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
               )}
               {confirmResult?.authMode === 'session_relay' && (
                 <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-[11.5px] text-left leading-relaxed">
-                  <strong>Локальный режим без облачного токена:</strong> на подключённом сервере не задан{' '}
-                  <code>FIREBASE_SERVICE_ACCOUNT_JSON</code>, поэтому ПК получил данные профиля локально. Для полной синхронизации чатов войдите на ПК через Google / Email+пароль или настройте ключ сервера.
+                  <strong>Локальный режим:</strong> ПК получил данные профиля напрямую без облачного токена. Для полной синхронизации чатов с телефоном войдите на ПК через Google или Email + пароль.
                 </div>
               )}
               <button

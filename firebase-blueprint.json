@@ -181,6 +181,9 @@
         "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "lastMessageSenderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "activeTransferId": { "type": "string", "maxLength": 128 },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "joinByRequest": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -227,11 +230,127 @@
         "isMuted": { "type": "boolean" },
         "isArchived": { "type": "boolean" },
         "isHidden": { "type": "boolean" },
+        "hasLeft": { "type": "boolean" },
         "clearedAtMs": { "type": "integer" },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "chatId", "role", "isPinned", "isMuted", "joinedAt", "updatedAt"]
+    },
+    "OwnershipTransfer": {
+      "title": "OwnershipTransfer",
+      "description": "Ownership transfer offer when an owner leaves a group or channel and transfers rights to an administrator.",
+      "type": "object",
+      "properties": {
+        "transferId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatType": { "type": "string", "enum": ["group", "channel"] },
+        "chatName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "fromOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fromOwnerName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetAdminUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetAdminName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined", "expired", "cancelled", "superseded"] },
+        "declinedAdminIds": { "type": "array" },
+        "expiresAtMs": { "type": "integer" },
+        "resolvedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "transferId",
+        "chatId",
+        "chatType",
+        "chatName",
+        "fromOwnerId",
+        "fromOwnerName",
+        "targetAdminUid",
+        "targetAdminName",
+        "status",
+        "declinedAdminIds",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatInvite": {
+      "title": "ChatInvite",
+      "description": "Shareable invite link and QR code metadata for a group or channel.",
+      "type": "object",
+      "properties": {
+        "inviteCode": { "type": "string", "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatType": { "type": "string", "enum": ["group", "channel"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 500 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "joinByRequest": { "type": "boolean" },
+        "membersCount": { "type": "integer" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminIds": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "inviteCode",
+        "chatId",
+        "chatType",
+        "name",
+        "description",
+        "avatarUrl",
+        "visibility",
+        "joinByRequest",
+        "membersCount",
+        "ownerId",
+        "adminIds",
+        "createdBy",
+        "isActive",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatJoinRequest": {
+      "title": "ChatJoinRequest",
+      "description": "Join request submitted by a user to enter a private or approval-gated group or channel.",
+      "type": "object",
+      "properties": {
+        "requestId": { "type": "string", "maxLength": 256, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatType": { "type": "string", "enum": ["group", "channel"] },
+        "chatName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "chatOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "adminIds": { "type": "array" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "inviteCode": { "type": "string", "maxLength": 64 },
+        "message": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "requestId",
+        "chatId",
+        "chatType",
+        "chatName",
+        "chatOwnerId",
+        "adminIds",
+        "userId",
+        "displayName",
+        "username",
+        "avatarUrl",
+        "inviteCode",
+        "message",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
     },
     "Message": {
       "title": "Message",
@@ -254,6 +373,13 @@
         "duration": { "type": "integer" },
         "status": { "type": "string", "enum": ["sent", "delivered", "read"] },
         "likesCount": { "type": "integer" },
+        "transferId": { "type": "string", "maxLength": 128 },
+        "transferChatId": { "type": "string", "maxLength": 128 },
+        "transferChatName": { "type": "string", "maxLength": 100 },
+        "transferChatType": { "type": "string", "enum": ["group", "channel"] },
+        "transferFromOwnerId": { "type": "string", "maxLength": 128 },
+        "transferTargetAdminUid": { "type": "string", "maxLength": 128 },
+        "transferExpiresAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1249,6 +1375,18 @@
     "/communities/{communityId}/folders/{folderId}": {
       "schema": "CommunityFolder",
       "description": "Thematic folders inside a Mender Community for grouping discussions and posts."
+    },
+    "/ownership_transfers/{transferId}": {
+      "schema": "OwnershipTransfer",
+      "description": "Ownership transfer offers from current group/channel owners to eligible administrators."
+    },
+    "/chat_invites/{inviteCode}": {
+      "schema": "ChatInvite",
+      "description": "Shareable invite link and QR code lookup documents for groups and channels."
+    },
+    "/chat_join_requests/{requestId}": {
+      "schema": "ChatJoinRequest",
+      "description": "Pending and reviewed join requests for private or approval-gated groups and channels."
     },
     "/qr_link_sessions/{sessionId}": {
       "schema": "QrLinkSession",

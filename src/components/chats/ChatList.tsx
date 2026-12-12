@@ -14,6 +14,7 @@ import {
   MessageSquarePlus,
   ShieldCheck,
   CheckCircle2,
+  Crown,
   X,
   Image as ImageIcon,
   Mic,
@@ -30,11 +31,15 @@ import {
   Folder,
   Pencil,
   Check,
+  LogOut,
+  QrCode,
 } from 'lucide-react';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatFolderModal } from './ChatFolderModal';
+import { LeaveChatModal } from './LeaveChatModal';
 import { SearchModal } from '../search/SearchModal';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
+import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { Avatar } from '../common/Avatar';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { listChatDrafts } from '../../utils/offlineSync';
@@ -88,6 +93,7 @@ export const ChatList: React.FC = () => {
   const [localQuery, setLocalQuery] = useState('');
   const [showArchiveView, setShowArchiveView] = useState(false);
   const [menuState, setMenuState] = useState<ChatMenuState | null>(null);
+  const [leaveModalChat, setLeaveModalChat] = useState<Chat | null>(null);
   const [busyAction, setBusyAction] = useState(false);
   const [menuError, setMenuError] = useState('');
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>(() => ({
@@ -240,6 +246,7 @@ export const ChatList: React.FC = () => {
   );
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
+  const [showQrScannerModal, setShowQrScannerModal] = useState(false);
   const [chatDrafts, setChatDrafts] = useState<Record<string, string>>(() =>
     listChatDrafts(profile?.uid)
   );
@@ -391,6 +398,10 @@ export const ChatList: React.FC = () => {
     const isSystemSecurityChat =
       chat.peerUserId === 'mender_security_bot' ||
       chat.chatId.startsWith('chat_system_security_');
+    const isSystemChannelsChat =
+      chat.peerUserId === 'mender_channels_bot' ||
+      chat.chatId.startsWith('chat_system_channels_');
+    const isAnySystemChat = isSystemSecurityChat || isSystemChannelsChat;
 
     const otherUid =
       chat.type === 'direct'
@@ -399,7 +410,7 @@ export const ChatList: React.FC = () => {
           : chat.ownerId
         : null;
     const peerProfile = otherUid ? usersById.get(otherUid) : undefined;
-    const isOnline = Boolean(peerProfile?.status === 'online' && !isSystemSecurityChat);
+    const isOnline = Boolean(peerProfile?.status === 'online' && !isAnySystemChat);
     const isSentByMe = Boolean(profile?.uid && chat.lastMessageSenderId === profile.uid);
     const chatTypingUsers = typingUsersByChat[chat.chatId] || [];
     const chatDraftText = chatDrafts[chat.chatId] || '';
@@ -450,6 +461,8 @@ export const ChatList: React.FC = () => {
             ? 'bg-[#EBF3FF]/85 dark:bg-[#0077FF]/16 text-[#18191C] dark:text-[#F2F4F8]'
             : isSystemSecurityChat
             ? 'bg-[#F7F9FC] dark:bg-[#1E222A] hover:bg-[#F3F5F8] dark:hover:bg-[#262B34]'
+            : isSystemChannelsChat
+            ? 'bg-[#FFFBF0] dark:bg-[#2A2315] hover:bg-[#FFF6E0] dark:hover:bg-[#342D1C]'
             : 'hover:bg-[#F3F5F8] dark:hover:bg-[#22252A]'
         }`}
       >
@@ -464,6 +477,10 @@ export const ChatList: React.FC = () => {
           {isSystemSecurityChat ? (
             <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-[#0077FF] text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F]">
               <ShieldCheck className="w-3 h-3" />
+            </span>
+          ) : isSystemChannelsChat ? (
+            <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-amber-500 text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F]">
+              <Crown className="w-2.5 h-2.5" />
             </span>
           ) : isOnline ? (
             <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#4BB34B] ring-2 ring-white dark:ring-[#191B1F]" />
@@ -489,10 +506,10 @@ export const ChatList: React.FC = () => {
               >
                 {chat.name}
               </h4>
-              {isSystemSecurityChat && (
+              {isAnySystemChat && (
                 <CheckCircle2
                   className="w-3.5 h-3.5 text-[#0077FF] shrink-0"
-                  aria-label="Официальный системный чат"
+                  aria-label="Официальный бот Mender"
                 />
               )}
               {chat.isMuted && (
@@ -605,6 +622,14 @@ export const ChatList: React.FC = () => {
                 <ShieldCheck className="w-4 h-4" />
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => setShowQrScannerModal(true)}
+              className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              title="Сканировать QR-код или вставить ссылку (личный чат, группа, канал)"
+            >
+              <QrCode className="w-4 h-4" />
+            </button>
             <button
               type="button"
               onClick={() => setShowWallpaperModal(true)}
@@ -970,7 +995,9 @@ export const ChatList: React.FC = () => {
             const { chat, x, y } = menuState;
             const isSystemChat =
               chat.peerUserId === 'mender_security_bot' ||
-              chat.chatId.startsWith('chat_system_security_');
+              chat.chatId.startsWith('chat_system_security_') ||
+              chat.peerUserId === 'mender_channels_bot' ||
+              chat.chatId.startsWith('chat_system_channels_');
             const canDeleteForBoth =
               !isSystemChat &&
               (chat.type === 'direct' ||
@@ -1141,6 +1168,24 @@ export const ChatList: React.FC = () => {
 
                 <div className="my-1.5 border-t border-[#E1E3E6]" />
 
+                {!isSystemChat && chat.type !== 'direct' && (
+                  <>
+                    <button
+                      type="button"
+                      disabled={busyAction}
+                      onClick={() => {
+                        setMenuState(null);
+                        setLeaveModalChat(chat);
+                      }}
+                      className="w-full min-h-[44px] sm:min-h-[38px] px-3 py-2 rounded-xl hover:bg-amber-50 flex items-center gap-3 text-left text-[14px] sm:text-xs font-semibold text-amber-700 cursor-pointer transition-colors"
+                    >
+                      <LogOut className="w-4 h-4 text-amber-600 shrink-0" />
+                      <span>Покинуть {chat.type === 'channel' ? 'канал' : 'группу'}</span>
+                    </button>
+                    <div className="my-1.5 border-t border-[#E1E3E6]" />
+                  </>
+                )}
+
                 {/* 4. Удалить чат: сразу видны «Удалить у себя» и «Удалить у двоих» */}
                 <div className="px-2 pt-0.5 pb-1 flex items-center gap-1.5 text-[11px] font-semibold text-rose-500">
                   <Trash2 className="w-3.5 h-3.5 shrink-0" />
@@ -1225,6 +1270,21 @@ export const ChatList: React.FC = () => {
       )}
       {showSearchModal && <SearchModal onClose={() => setShowSearchModal(false)} />}
       {showWallpaperModal && <WallpaperStudioModal onClose={() => setShowWallpaperModal(false)} />}
+      {showQrScannerModal && (
+        <QrLinkScannerModal
+          mode="invite"
+          onClose={() => setShowQrScannerModal(false)}
+        />
+      )}
+      {leaveModalChat && leaveModalChat.type !== 'direct' && (
+        <LeaveChatModal
+          chatId={leaveModalChat.chatId}
+          chatName={leaveModalChat.name}
+          chatType={leaveModalChat.type === 'channel' ? 'channel' : 'group'}
+          isOwner={Boolean(profile?.uid && leaveModalChat.ownerId === profile.uid)}
+          onClose={() => setLeaveModalChat(null)}
+        />
+      )}
       <ChatFolderModal
         isOpen={folderModalOpen}
         onClose={() => {

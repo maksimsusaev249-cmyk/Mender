@@ -21,14 +21,19 @@ import {
   Trash2,
   Eye,
   Compass,
+  Crown,
+  LogOut,
 } from 'lucide-react';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
+import { LeaveChatModal } from '../chats/LeaveChatModal';
 import { CommunitiesCatalog } from '../communities/CommunitiesCatalog';
 import { CommunityPage } from '../communities/CommunityPage';
 import { CreateCommunityWizard } from '../communities/CreateCommunityWizard';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { Chat } from '../../types';
+import { auth } from '../../firebase';
+import { resolveChatInvitePreview, submitInviteJoinOrRequest } from '../../utils/chatInvites';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
   OFFICIAL_MENDER_NEWS_POSTS,
@@ -58,7 +63,8 @@ const getNotifyStorageKey = (uid?: string) =>
 
 export const ChannelsView: React.FC = () => {
   const { publicChannelsAndGroups, chats, setActiveChatId, setActiveTab, joinPublicChat, leaveChat, refreshPageDataNow } = useChat();
-  const { profile, toggleSubscription, isSubscribed } = useAuth();
+  const { profile, isCloudSession, isEmailVerificationPending, toggleSubscription, isSubscribed } = useAuth();
+  const hasCloudAuth = Boolean(isCloudSession && !isEmailVerificationPending && auth.currentUser);
   const {
     officialCommunity,
     selectedCommunityId,
@@ -81,6 +87,7 @@ export const ChannelsView: React.FC = () => {
   const [hubSection, setHubSection] = useState<'communities' | 'chats'>('communities');
   const [showCreateCommunityWizard, setShowCreateCommunityWizard] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState<'group' | 'channel' | null>(null);
+  const [leaveModalChannel, setLeaveModalChannel] = useState<Chat | null>(null);
   const [listFilter, setListFilter] = useState<'all' | 'groups' | 'channels'>(() => {
     try {
       const saved = sessionStorage.getItem('mender_channels_filter');
@@ -136,6 +143,7 @@ export const ChannelsView: React.FC = () => {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [copiedPostId, setCopiedPostId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [noticeMessage, setNoticeMessage] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -280,6 +288,7 @@ export const ChannelsView: React.FC = () => {
 
   const handleToggleMembership = async (channel: Chat, isMember: boolean) => {
     setActionError(null);
+    setNoticeMessage(null);
     try {
       const alreadyInChat = chats.some(c => c.chatId === channel.chatId);
       const alreadySubscribed = isSubscribed(channel.chatId);
@@ -291,6 +300,24 @@ export const ChannelsView: React.FC = () => {
           await toggleSubscription(channel.chatId, 'channel');
         }
       } else {
+        if (!alreadyInChat && channel.joinByRequest) {
+          const preview = await resolveChatInvitePreview({
+            codeOrUrl: channel.inviteCode || channel.chatId,
+            localChatHint: channel,
+            currentUid: profile?.uid,
+            isMemberHint: false,
+            hasCloudAuth,
+          });
+          const res = await submitInviteJoinOrRequest({
+            invite: preview.invite,
+            profile,
+            hasCloudAuth,
+          });
+          if (res.mode === 'requested') {
+            setNoticeMessage('Заявка на вступление отправлена администратору');
+            return;
+          }
+        }
         if (!alreadyInChat) {
           await joinPublicChat(channel);
         }
@@ -726,35 +753,42 @@ export const ChannelsView: React.FC = () => {
             {actionError}
           </div>
         )}
+        {noticeMessage && (
+          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs font-medium text-emerald-700">
+            {noticeMessage}
+          </div>
+        )}
         {/* Top Switcher between Mender Communities (8.0) and Public Chats/Channels */}
-        <div className="grid grid-cols-2 gap-1.5 p-1 bg-white border border-[#ECEFF4] rounded-2xl">
-          <button
-            type="button"
-            onClick={() => setHubSection('communities')}
-            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              hubSection === 'communities'
-                ? 'bg-[#0077FF] text-white'
-                : 'text-[#717B8C] hover:text-[#18191C]'
-            }`}
-          >
-            <Compass className="w-3.5 h-3.5 shrink-0" />
-            <span>Сообщества Mender</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedCommunityId(null);
-              setHubSection('chats');
-            }}
-            className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
-              hubSection === 'chats'
-                ? 'bg-[#0077FF] text-white'
-                : 'text-[#717B8C] hover:text-[#18191C]'
-            }`}
-          >
-            <Radio className="w-3.5 h-3.5 shrink-0" />
-            <span>Группы и каналы</span>
-          </button>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+          <div className="flex-1 grid grid-cols-2 gap-1.5 p-1 bg-white border border-[#ECEFF4] rounded-2xl">
+            <button
+              type="button"
+              onClick={() => setHubSection('communities')}
+              className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                hubSection === 'communities'
+                  ? 'bg-[#0077FF] text-white'
+                  : 'text-[#717B8C] hover:text-[#18191C]'
+              }`}
+            >
+              <Compass className="w-3.5 h-3.5 shrink-0" />
+              <span>Сообщества Mender</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedCommunityId(null);
+                setHubSection('chats');
+              }}
+              className={`py-2 px-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+                hubSection === 'chats'
+                  ? 'bg-[#0077FF] text-white'
+                  : 'text-[#717B8C] hover:text-[#18191C]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Группы и каналы</span>
+            </button>
+          </div>
         </div>
 
         {hubSection === 'communities' ? (
@@ -783,6 +817,22 @@ export const ChannelsView: React.FC = () => {
                   <p className="text-xs text-[#818C99]">
                     Официальные новости Mender, открытые группы и публичные каналы
                   </p>
+                </div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  {profile?.uid && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveChatId(`chat_system_channels_${profile.uid}`);
+                        setActiveTab('chats');
+                      }}
+                      className="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                      title="Открыть бота передачи прав владельца"
+                    >
+                      <Crown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                      <span>Бот управления</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -959,7 +1009,7 @@ export const ChannelsView: React.FC = () => {
                       <span>Перейти в {channel.type === 'channel' ? 'канал' : 'сообщество'}</span>
                     </button>
 
-                    {channel.ownerId !== profile?.uid && (
+                    {channel.ownerId !== profile?.uid ? (
                       <button
                         type="button"
                         onClick={() => handleToggleMembership(channel, isJoined)}
@@ -971,6 +1021,15 @@ export const ChannelsView: React.FC = () => {
                           <Plus className="w-4 h-4 text-[#0077FF] shrink-0" />
                         )}
                         <span>{isJoined ? 'Вы подписаны' : 'Подписаться'}</span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setLeaveModalChannel(channel)}
+                        className="v7-btn-secondary text-amber-700"
+                      >
+                        <LogOut className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Покинуть {channel.type === 'channel' ? 'канал' : 'группу'}</span>
                       </button>
                     )}
                   </div>
@@ -997,6 +1056,16 @@ export const ChannelsView: React.FC = () => {
         <CreateGroupModal
           onClose={() => setShowCreateModal(null)}
           defaultType={showCreateModal}
+        />
+      )}
+
+      {leaveModalChannel && leaveModalChannel.type !== 'direct' && (
+        <LeaveChatModal
+          chatId={leaveModalChannel.chatId}
+          chatName={leaveModalChannel.name}
+          chatType={leaveModalChannel.type === 'channel' ? 'channel' : 'group'}
+          isOwner={Boolean(profile?.uid && leaveModalChannel.ownerId === profile.uid)}
+          onClose={() => setLeaveModalChannel(null)}
         />
       )}
     </div>

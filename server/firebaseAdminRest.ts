@@ -809,6 +809,34 @@ export class FirestoreRestClient {
     }
   }
 
+  async deleteDoc(
+    docPath: string,
+    precondition?: { updateTime?: string; exists?: boolean }
+  ): Promise<void> {
+    const url = new URL(`${this.baseUrl}/${docPath}`);
+    if (precondition?.updateTime) {
+      url.searchParams.set('currentDocument.updateTime', precondition.updateTime);
+    } else if (typeof precondition?.exists === 'boolean') {
+      url.searchParams.set('currentDocument.exists', String(precondition.exists));
+    }
+    const res = await fetch(url.toString(), {
+      method: 'DELETE',
+      headers: {
+        Authorization: `Bearer ${this.token}`,
+      },
+    });
+    if (res.status === 404 && !precondition?.exists) {
+      return;
+    }
+    if (!res.ok) {
+      const errBody = await res.text();
+      if (res.status === 409 || res.status === 412 || (res.status === 400 && errBody.includes('FAILED_PRECONDITION'))) {
+        throw new Error(`FIRESTORE_PRECONDITION_FAILED: ${errBody}`);
+      }
+      throw new Error(`Firestore DELETE ${docPath} failed (${res.status}): ${errBody}`);
+    }
+  }
+
   async runStructuredQuery(
     collectionId: string,
     fieldPath?: string,

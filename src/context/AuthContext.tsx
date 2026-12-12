@@ -1848,7 +1848,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!pubDoc) {
       const msg =
         !looksLikeRealEmail && useDirectFallback
-          ? 'Вход по @username с другого устройства требует настройки FIREBASE_SERVICE_ACCOUNT_JSON на сервере. Войдите по реальной почте (Email + пароль), через Google или SMS.'
+          ? 'Для входа с нового устройства укажите вашу почту (Email) и пароль, либо войдите через Google или SMS.'
           : 'Аккаунт с таким @юзернеймом, именем или почтой не найден! Нажмите «Регистрация», чтобы создать аккаунт.';
       setAuthError(msg);
       throw new Error(msg);

@@ -178,6 +178,7 @@ export interface UserMembership {
   isMuted: boolean;
   isArchived?: boolean;
   isHidden?: boolean;
+  hasLeft?: boolean;
   clearedAtMs?: number;
   joinedAt?: any;
   updatedAt?: any;
@@ -190,6 +191,71 @@ export interface ChatMember {
   displayName: string;
   avatarUrl: string;
   joinedAt?: any;
+}
+
+export type OwnershipTransferStatus =
+  | 'pending'
+  | 'accepted'
+  | 'declined'
+  | 'expired'
+  | 'cancelled'
+  | 'superseded';
+
+export interface OwnershipTransfer {
+  transferId: string;
+  chatId: string;
+  chatType: 'group' | 'channel';
+  chatName: string;
+  fromOwnerId: string;
+  fromOwnerName: string;
+  targetAdminUid: string;
+  targetAdminName: string;
+  status: OwnershipTransferStatus;
+  declinedAdminIds: string[];
+  expiresAtMs: number;
+  resolvedAtMs?: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface ChatInvite {
+  inviteCode: string;
+  chatId: string;
+  chatType: 'direct' | 'group' | 'channel';
+  name: string;
+  description: string;
+  avatarUrl: string;
+  targetUsername?: string;
+  visibility: VisibilityType;
+  joinByRequest: boolean;
+  membersCount: number;
+  ownerId: string;
+  adminIds: string[];
+  createdBy: string;
+  isActive: boolean;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export type ChatJoinRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ChatJoinRequest {
+  requestId: string;
+  chatId: string;
+  chatType: 'direct' | 'group' | 'channel';
+  chatName: string;
+  chatOwnerId: string;
+  adminIds: string[];
+  userId: string;
+  displayName: string;
+  username: string;
+  avatarUrl: string;
+  inviteCode: string;
+  message: string;
+  status: ChatJoinRequestStatus;
+  reviewedBy?: string;
+  createdAt?: any;
+  updatedAt?: any;
 }
 
 export interface Chat {
@@ -206,6 +272,9 @@ export interface Chat {
   lastMessageType: MessageType;
   lastMessageSenderId: string;
   pinnedMessageId?: string;
+  activeTransferId?: string;
+  inviteCode?: string;
+  joinByRequest?: boolean;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;
@@ -245,6 +314,13 @@ export interface Message {
   replyToText?: string;
   forwardedFromName?: string;
   deletedForUserIds?: string[];
+  transferId?: string;
+  transferChatId?: string;
+  transferChatName?: string;
+  transferChatType?: 'group' | 'channel';
+  transferFromOwnerId?: string;
+  transferTargetAdminUid?: string;
+  transferExpiresAtMs?: number;
   createdAt?: any;
   updatedAt?: any;
 }

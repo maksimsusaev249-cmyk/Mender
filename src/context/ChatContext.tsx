@@ -68,6 +68,7 @@ import {
   sanitizeForSnapshot,
 } from '../utils/offlineSync';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
+import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
 import { getActiveApiOrigin, resolveApiUrl } from '../utils/api';
 import {
   getSecurityPreview,
@@ -76,6 +77,11 @@ import {
   sendSecurityEventNotification,
   generateSecurity6Code,
 } from '../utils/securityNotifications';
+import {
+  generateInviteCode,
+  saveLocalInviteRecord,
+  updateChatAccessSettings,
+} from '../utils/chatInvites';
 
 function readUidScopedStorageJson<T>(baseKey: string, uid: string | undefined, fallback: T): T {
   try {
@@ -320,13 +326,18 @@ interface ChatContextType {
   createGroupOrChannel: (params: {
     type: 'group' | 'channel';
     visibility: VisibilityType;
+    joinByRequest?: boolean;
     name: string;
     description: string;
     memberUsers: UserPublic[];
     avatarFile?: File | null;
   }) => Promise<string>;
+  updateGroupOrChannelSettings: (
+    chatId: string,
+    params: { visibility: VisibilityType; joinByRequest: boolean }
+  ) => Promise<{ visibility: VisibilityType; joinByRequest: boolean; inviteCode: string }>;
   joinPublicChat: (chat: Chat) => Promise<void>;
-  leaveChat: (chatId: string) => Promise<void>;
+  leaveChat: (chatId: string, opts?: { serverAlreadyHandled?: boolean }) => Promise<void>;
   addMemberToChat: (
     chatId: string,
     contactOrUser: UserPublic | string,
@@ -447,6 +458,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isMuted?: boolean;
         isArchived?: boolean;
         isHidden?: boolean;
+        hasLeft?: boolean;
         clearedAtMs?: number;
       }
     >
@@ -1286,6 +1298,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const addChat = (c: Chat) => {
       const mem = memberships[c.chatId];
       const localPref = chatPrefs[c.chatId];
+      const hasLeft = Boolean(localPref?.hasLeft ?? mem?.hasLeft);
+      if (hasLeft) {
+        return;
+      }
       const isHidden = Boolean(localPref?.isHidden ?? mem?.isHidden);
       const clearedAtMs = Number(localPref?.clearedAtMs ?? mem?.clearedAtMs ?? 0);
       if (isHidden) {
@@ -1377,6 +1393,31 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             updatedAt: { seconds: localSecPreview.updatedAtSec },
           });
         }
+      }
+
+      const channelsChatId = `chat_system_channels_${firebaseUser.uid}`;
+      const chPref = chatPrefs[channelsChatId];
+      const chHidden = Boolean(chPref?.isHidden);
+
+      if (!merged.has(channelsChatId) && !chHidden) {
+        merged.set(channelsChatId, {
+          chatId: channelsChatId,
+          type: 'direct',
+          visibility: 'private',
+          name: 'Управление каналами и группами',
+          description: 'Официальный бот для передачи прав владельца, уведомлений и сообществ',
+          avatarUrl: '/icon.svg',
+          ownerId: firebaseUser.uid,
+          peerUserId: 'mender_channels_bot',
+          membersCount: 2,
+          lastMessageText: 'Системный бот для передачи прав владельца каналов и групп',
+          lastMessageType: 'text',
+          lastMessageSenderId: 'mender_channels_bot',
+          myRole: 'owner',
+          isPinned: chPref?.isPinned ?? true,
+          isMuted: chPref?.isMuted ?? false,
+          isArchived: chPref?.isArchived ?? false,
+        });
       }
     }
 
@@ -1944,6 +1985,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const chatId = activeChat.chatId;
     const uid = firebaseUser.uid;
     const isSystemSecChat = chatId.startsWith('chat_system_security_');
+    const isSystemChannelsChat = chatId.startsWith('chat_system_channels_');
     let isCurrentEffect = true;
     let localCachedSecMsgs: Message[] = [];
 
@@ -1993,7 +2035,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     let unsubMembers: (() => void) | null = null;
-    if (isSystemSecChat) {
+    if (isSystemSecChat || isSystemChannelsChat) {
       setActiveChatMembers([
         {
           chatId,
@@ -2055,9 +2097,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           localCachedSecMsgs.forEach(m => map.set(m.messageId, m));
         }
         [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
-        const sorted = Array.from(map.values()).sort(
+        let sorted = Array.from(map.values()).sort(
           (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
         );
+        if (isSystemChannelsChat && sorted.length === 0) {
+          sorted = [
+            {
+              messageId: `msg_chbot_welcome_${uid}`,
+              chatId,
+              senderId: 'mender_channels_bot',
+              senderName: 'Управление каналами и группами',
+              senderAvatar: '/icon.svg',
+              recipientId: uid,
+              chatVisibility: 'private',
+              type: 'text',
+              content: `👋 Привет! Я официальный бот «Управление каналами и группами» в Mender.
+
+Я помогаю:
+👑 Передавать права владельца каналов и групп другим администраторам при вашем выходе.
+📨 Принимать предложения стать владельцем с кнопками «Принять» и «Отказаться».
+👥 Контролировать заявки на вступление и приватные ссылки.
+
+Чтобы передать права владельца:
+1. Откройте нужный канал или группу.
+2. Нажмите «Информация» ➔ «Покинуть».
+3. Выберите «Покинуть и передать права» и укажите администратора.`,
+              mediaUrl: '',
+              duration: 0,
+              status: 'delivered',
+              likesCount: 0,
+              createdAt: { seconds: Math.floor(Date.now() / 1000) },
+              updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+            },
+          ];
+        }
         persistAndCacheMessages(sorted);
       };
 
@@ -2119,13 +2192,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!uid || !hasCloudAuth || !isOnline || !activeChat?.chatId) return;
     if (typeof document !== 'undefined' && document.hidden) return;
     const chatId = activeChat.chatId;
-    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) return;
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_security_') || chatId.startsWith('chat_system_channels_')) return;
 
     const unreadIncoming = rawMessages.filter(
       m =>
         m.chatId === chatId &&
         m.senderId !== uid &&
         m.senderId !== 'mender_security_bot' &&
+        m.senderId !== 'mender_channels_bot' &&
         m.status !== 'read' &&
         m.status !== 'pending' &&
         m.status !== 'error'
@@ -2147,12 +2221,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const watchTypingIdsKey = React.useMemo(() => {
     if (!firebaseUser || !profile || !hasCloudAuth) return '';
     const ids = new Set<string>();
-    if (activeChatId && !activeChatId.startsWith('chat_system_security_')) {
+    if (activeChatId && !activeChatId.startsWith('chat_system_security_') && !activeChatId.startsWith('chat_system_channels_')) {
       ids.add(activeChatId);
     }
     for (const c of chats) {
       if (ids.size >= 12) break;
-      if (!c.isArchived && !c.chatId.startsWith('chat_system_security_')) {
+      if (!c.isArchived && !c.chatId.startsWith('chat_system_security_') && !c.chatId.startsWith('chat_system_channels_')) {
         ids.add(c.chatId);
       }
     }
@@ -2570,6 +2644,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const createGroupOrChannel = async (params: {
     type: 'group' | 'channel';
     visibility: VisibilityType;
+    joinByRequest?: boolean;
     name: string;
     description: string;
     memberUsers: UserPublic[];
@@ -2578,6 +2653,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !profile) throw new Error('Необходима авторизация');
     const myUid = firebaseUser.uid;
     const chatId = sanitizeId(`${params.type}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const effectiveJoinByRequest =
+      params.visibility === 'public'
+        ? false
+        : typeof params.joinByRequest === 'boolean'
+        ? params.joinByRequest
+        : true;
+    const inviteCode = generateInviteCode();
 
     let avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
       params.name.trim()
@@ -2587,8 +2669,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       avatarUrl = await uploadMediaFile(params.avatarFile, myUid, 'avatars', params.avatarFile.name);
     }
 
-    const uniqueMembers = params.memberUsers.filter(u => u.uid !== myUid);
-    const totalMembers = 1 + uniqueMembers.length;
+    const cleanName = params.name.trim().slice(0, 100);
+    const cleanDescription = (params.description || '').trim().slice(0, 500);
+    const cleanAvatar = avatarUrl.slice(0, 2000);
 
     if (!hasCloudAuth) {
       const nowTs = { seconds: Math.floor(Date.now() / 1000) };
@@ -2596,19 +2679,39 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         chatId,
         type: params.type,
         visibility: params.visibility,
-        name: params.name.trim().slice(0, 100),
-        description: (params.description || '').trim().slice(0, 500),
-        avatarUrl: avatarUrl.slice(0, 2000),
+        joinByRequest: effectiveJoinByRequest,
+        inviteCode,
+        name: cleanName,
+        description: cleanDescription,
+        avatarUrl: cleanAvatar,
         ownerId: myUid,
-        peerUserId: uniqueMembers[0]?.uid || myUid,
-        membersCount: totalMembers,
+        peerUserId: myUid,
+        membersCount: 1,
         lastMessageText: params.type === 'channel' ? 'Канал создан' : 'Группа создана',
         lastMessageType: 'text',
         lastMessageSenderId: myUid,
         createdAt: nowTs,
         updatedAt: nowTs,
       };
+      saveLocalInviteRecord({
+        inviteCode,
+        chatId,
+        chatType: params.type,
+        name: cleanName,
+        description: cleanDescription,
+        avatarUrl: cleanAvatar,
+        visibility: params.visibility,
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: 1,
+        ownerId: myUid,
+        adminIds: [myUid],
+        createdBy: myUid,
+        isActive: true,
+      });
       setOwnedChatsMap(prev => ({ ...prev, [chatId]: localChatDoc }));
+      if (params.visibility === 'public') {
+        setPublicChatsMap(prev => ({ ...prev, [chatId]: localChatDoc }));
+      }
       setActiveChatId(chatId);
       setActiveTab('chats');
       return chatId;
@@ -2620,12 +2723,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         chatId,
         type: params.type,
         visibility: params.visibility,
-        name: params.name.trim().slice(0, 100),
-        description: (params.description || '').trim().slice(0, 500),
-        avatarUrl: avatarUrl.slice(0, 2000),
+        joinByRequest: effectiveJoinByRequest,
+        inviteCode,
+        name: cleanName,
+        description: cleanDescription,
+        avatarUrl: cleanAvatar,
         ownerId: myUid,
-        peerUserId: uniqueMembers[0]?.uid || myUid,
-        membersCount: totalMembers,
+        peerUserId: myUid,
+        membersCount: 1,
         lastMessageText: params.type === 'channel' ? 'Канал создан' : 'Группа создана',
         lastMessageType: 'text',
         lastMessageSenderId: myUid,
@@ -2643,44 +2748,54 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         joinedAt: serverTimestamp(),
       });
 
-      uniqueMembers.forEach(member => {
-        batch.set(doc(db, 'chats', chatId, 'members', member.uid), {
-          chatId,
-          userId: member.uid,
-          role: 'member',
-          displayName: member.displayName.slice(0, 80),
-          avatarUrl: member.avatarUrl.slice(0, 2000),
-          joinedAt: serverTimestamp(),
-        });
-      });
-
       batch.set(doc(db, 'users', myUid, 'memberships', chatId), {
         userId: myUid,
         chatId,
         role: 'owner',
         isPinned: false,
         isMuted: false,
+        isHidden: false,
+        hasLeft: false,
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
 
+      // Commit chat first so firestore.rules exists(/chats/$(chatId)) passes for chat_invites create
       await batch.commit();
 
-      for (const member of uniqueMembers) {
-        try {
-          await setDoc(doc(db, 'users', member.uid, 'memberships', chatId), {
-            userId: member.uid,
-            chatId,
-            role: 'member',
-            isPinned: false,
-            isMuted: false,
-            joinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore
-        }
-      }
+      await setDoc(doc(db, 'chat_invites', inviteCode), {
+        inviteCode,
+        chatId,
+        chatType: params.type,
+        name: cleanName,
+        description: cleanDescription,
+        avatarUrl: cleanAvatar,
+        visibility: params.visibility,
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: 1,
+        ownerId: myUid,
+        adminIds: [myUid],
+        createdBy: myUid,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+
+      saveLocalInviteRecord({
+        inviteCode,
+        chatId,
+        chatType: params.type,
+        name: cleanName,
+        description: cleanDescription,
+        avatarUrl: cleanAvatar,
+        visibility: params.visibility,
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: 1,
+        ownerId: myUid,
+        adminIds: [myUid],
+        createdBy: myUid,
+        isActive: true,
+      });
 
       setActiveChatId(chatId);
       setActiveTab('chats');
@@ -2690,10 +2805,44 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const updateGroupOrChannelSettings = async (
+    chatId: string,
+    params: { visibility: VisibilityType; joinByRequest: boolean }
+  ) => {
+    const targetChat =
+      chats.find(c => c.chatId === chatId) ||
+      ownedChatsMap[chatId] ||
+      memberFetchedChatsMap[chatId] ||
+      publicChatsMap[chatId];
+    if (!targetChat) {
+      throw new Error('Чат не найден');
+    }
+    const membersList = activeChatId === chatId ? activeChatMembers : [];
+    const res = await updateChatAccessSettings({
+      chat: targetChat,
+      visibility: params.visibility,
+      joinByRequest: params.joinByRequest,
+      currentUid: firebaseUser?.uid,
+      members: membersList,
+      hasCloudAuth,
+    });
+    return {
+      visibility: res.visibility,
+      joinByRequest: res.joinByRequest,
+      inviteCode: res.inviteCode,
+    };
+  };
+
   const joinPublicChat = async (chat: Chat) => {
     if (!firebaseUser || !profile) return;
     const myUid = firebaseUser.uid;
     const chatId = chat.chatId;
+
+    await upsertChatPreference(chatId, {
+      isHidden: false,
+      hasLeft: false,
+      isArchived: false,
+    });
 
     if (!hasCloudAuth) {
       setMemberFetchedChatsMap(prev => ({ ...prev, [chatId]: chat }));
@@ -2705,6 +2854,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           role: 'member',
           isPinned: false,
           isMuted: false,
+          isHidden: false,
+          hasLeft: false,
         },
       }));
       setActiveChatId(chatId);
@@ -2727,6 +2878,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         role: 'member',
         isPinned: false,
         isMuted: false,
+        isHidden: false,
+        hasLeft: false,
         joinedAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
@@ -2744,34 +2897,96 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const leaveChat = async (chatId: string) => {
+  const leaveChat = async (chatId: string, opts?: { serverAlreadyHandled?: boolean }) => {
     if (!firebaseUser) return;
     const myUid = firebaseUser.uid;
+    const nowMs = Date.now();
 
-    if (!hasCloudAuth) {
-      setMemberships(prev => {
-        const next = { ...prev };
-        delete next[chatId];
-        return next;
-      });
-      setMemberFetchedChatsMap(prev => {
-        const next = { ...prev };
-        delete next[chatId];
-        return next;
-      });
-      if (activeChatId === chatId) {
-        setActiveChatId(null);
+    const targetChat =
+      chats.find(c => c.chatId === chatId) ||
+      ownedChatsMap[chatId] ||
+      peerChatsMap[chatId] ||
+      memberFetchedChatsMap[chatId] ||
+      publicChatsMap[chatId];
+    const isOwner = Boolean(targetChat && targetChat.ownerId === myUid);
+
+    await upsertChatPreference(chatId, {
+      isHidden: true,
+      hasLeft: true,
+      isPinned: false,
+      isArchived: false,
+      clearedAtMs: nowMs,
+    });
+
+    if (activeChatId === chatId) {
+      setActiveChatId(null);
+    }
+
+    if (!hasCloudAuth || chatId.startsWith('local_') || opts?.serverAlreadyHandled) {
+      if (!isOwner) {
+        setMemberships(prev => {
+          if (!(chatId in prev)) return prev;
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
       }
+      setMemberFetchedChatsMap(prev => {
+        if (!(chatId in prev)) return prev;
+        const next = { ...prev };
+        delete next[chatId];
+        return next;
+      });
       return;
     }
 
     try {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'chats', chatId, 'members', myUid));
-      batch.delete(doc(db, 'users', myUid, 'memberships', chatId));
-      await batch.commit();
-      if (activeChatId === chatId) {
-        setActiveChatId(null);
+      if (isOwner) {
+        // Owner leaves without transferring ownership: preserve ownerId on chat doc, remove member record & mark hidden/left
+        await deleteDoc(doc(db, 'chats', chatId, 'members', myUid)).catch(() => {});
+        const memRef = doc(db, 'users', myUid, 'memberships', chatId);
+        const existingMem = memberships[chatId];
+        if (existingMem) {
+          await updateDoc(memRef, {
+            isPinned: false,
+            isArchived: false,
+            isHidden: true,
+            hasLeft: true,
+            clearedAtMs: Math.round(nowMs),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        } else {
+          await setDoc(memRef, {
+            userId: myUid,
+            chatId,
+            role: 'owner',
+            isPinned: false,
+            isMuted: false,
+            isArchived: false,
+            isHidden: true,
+            hasLeft: true,
+            clearedAtMs: Math.round(nowMs),
+            joinedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } else {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, 'chats', chatId, 'members', myUid));
+        batch.delete(doc(db, 'users', myUid, 'memberships', chatId));
+        await batch.commit();
+        setMemberships(prev => {
+          if (!(chatId in prev)) return prev;
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
+        setMemberFetchedChatsMap(prev => {
+          if (!(chatId in prev)) return prev;
+          const next = { ...prev };
+          delete next[chatId];
+          return next;
+        });
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `chats/${chatId}/members/${myUid}`);
@@ -2779,99 +2994,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const addMemberToChat = async (
-    chatId: string,
-    contactOrUser: UserPublic | string,
-    role: 'admin' | 'moderator' | 'member' = 'member'
+    _chatId: string,
+    _contactOrUser: UserPublic | string,
+    _role: 'admin' | 'moderator' | 'member' = 'member'
   ) => {
-    if (!firebaseUser || !profile) return;
-
-    let targetUser: UserPublic;
-    if (typeof contactOrUser === 'string') {
-      const cleanInput = contactOrUser.trim().toLowerCase().replace(/^@/, '');
-      if (!cleanInput) throw new Error('Введите почту или @username участника');
-
-      const existingByUsername = usersDirectory.find(
-        u =>
-          u.username.toLowerCase() === cleanInput ||
-          u.displayName.toLowerCase() === cleanInput
-      );
-      if (existingByUsername) {
-        targetUser = existingByUsername;
-      } else {
-        const normalizedEmail = cleanInput.includes('@') ? cleanInput : `${cleanInput}@mender.app`;
-        const peerUid = await deriveUidFromEmail(normalizedEmail);
-        const peerRef = doc(db, 'users', peerUid);
-        const peerSnap = await getDoc(peerRef);
-        if (peerSnap.exists()) {
-          targetUser = peerSnap.data() as UserPublic;
-        } else {
-          const prefix = normalizedEmail.split('@')[0] || 'member';
-          const cleanUname = prefix.replace(/[^a-z0-9_]/g, '_');
-          const validUsername = (cleanUname.length >= 3 ? cleanUname : `user_${cleanUname}`).slice(0, 40);
-          const avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-            prefix
-          )}&background=6366f1&color=fff&bold=true`;
-          targetUser = {
-            uid: peerUid,
-            displayName: prefix.slice(0, 80),
-            username: validUsername,
-            avatarUrl,
-            bio: `Участник Mender (${normalizedEmail})`,
-            status: 'online',
-            privacyLastSeen: 'everyone',
-            privacyPhoto: 'everyone',
-            privacyCalls: 'everyone',
-            followersCount: 0,
-            followingCount: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-        }
-      }
-    } else {
-      targetUser = contactOrUser;
-    }
-
-    const alreadyInChat = activeChatMembers.some(m => m.userId === targetUser.uid);
-    const chatDoc = chats.find(c => c.chatId === chatId) || activeChat;
-
-    try {
-      const batch = writeBatch(db);
-      batch.set(doc(db, 'chats', chatId, 'members', targetUser.uid), {
-        chatId,
-        userId: targetUser.uid,
-        role,
-        displayName: targetUser.displayName.slice(0, 80),
-        avatarUrl: targetUser.avatarUrl.slice(0, 2000),
-        joinedAt: serverTimestamp(),
-      });
-      if (!alreadyInChat && chatDoc) {
-        batch.update(doc(db, 'chats', chatId), {
-          lastMessageText: `Добавлен участник ${targetUser.displayName}`.slice(0, 500),
-          lastMessageType: 'text',
-          lastMessageSenderId: firebaseUser.uid,
-          membersCount: (chatDoc.membersCount || activeChatMembers.length || 1) + 1,
-          updatedAt: serverTimestamp(),
-        });
-      }
-      await batch.commit();
-
-      try {
-        await setDoc(doc(db, 'users', targetUser.uid, 'memberships', chatId), {
-          userId: targetUser.uid,
-          chatId,
-          role,
-          isPinned: false,
-          isMuted: false,
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // ignore if cross-user membership write is restricted
-      }
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}/members/${targetUser.uid}`);
-    }
+    throw new Error(
+      'Добавление участников в группу возможно только по QR-коду или пригласительной ссылке'
+    );
   };
 
   const updateMemberRole = async (
@@ -2913,6 +3042,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isMuted: boolean;
       isArchived: boolean;
       isHidden: boolean;
+      hasLeft: boolean;
       clearedAtMs: number;
     }>
   ) => {
@@ -2942,7 +3072,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     const isVirtualSystemChat =
-      chatId.startsWith('chat_system_security_') &&
+      (chatId.startsWith('chat_system_security_') || chatId.startsWith('chat_system_channels_')) &&
       !ownedChatsMap[chatId] &&
       !mem;
     if (isVirtualSystemChat || !hasCloudAuth) {
@@ -2953,6 +3083,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextIsMuted = patch.isMuted ?? nextPref.isMuted ?? mem?.isMuted ?? false;
     const nextIsArchived = patch.isArchived ?? nextPref.isArchived ?? mem?.isArchived ?? false;
     const nextIsHidden = patch.isHidden ?? nextPref.isHidden ?? mem?.isHidden ?? false;
+    const nextHasLeft = patch.hasLeft ?? nextPref.hasLeft ?? mem?.hasLeft ?? false;
     const nextClearedAtMs = Number(
       patch.clearedAtMs ?? nextPref.clearedAtMs ?? mem?.clearedAtMs ?? 0
     );
@@ -2965,6 +3096,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isMuted: nextIsMuted,
           isArchived: nextIsArchived,
           isHidden: nextIsHidden,
+          hasLeft: nextHasLeft,
           updatedAt: serverTimestamp(),
         };
         if (nextClearedAtMs > 0) {
@@ -2984,6 +3116,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           isMuted: nextIsMuted,
           isArchived: nextIsArchived,
           isHidden: nextIsHidden,
+          hasLeft: nextHasLeft,
           joinedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
@@ -3502,6 +3635,113 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser?.uid, profile, refreshPageDataNow]);
 
+  // Keep local state synchronized when privacy/invite settings or invite-join events happen
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+
+    const handleChatUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail?.chatId) return;
+      const cid = String(detail.chatId);
+
+      const applyPatch = (c: Chat): Chat => ({
+        ...c,
+        ...(detail.visibility !== undefined ? { visibility: detail.visibility } : {}),
+        ...(detail.joinByRequest !== undefined ? { joinByRequest: detail.joinByRequest } : {}),
+        ...(detail.inviteCode !== undefined ? { inviteCode: detail.inviteCode } : {}),
+        ...(typeof detail.membersCount === 'number' ? { membersCount: detail.membersCount } : {}),
+        ...(detail.name !== undefined ? { name: detail.name } : {}),
+        ...(detail.description !== undefined ? { description: detail.description } : {}),
+      });
+
+      setOwnedChatsMap(prev => (prev[cid] ? { ...prev, [cid]: applyPatch(prev[cid]) } : prev));
+      setMemberFetchedChatsMap(prev =>
+        prev[cid] ? { ...prev, [cid]: applyPatch(prev[cid]) } : prev
+      );
+      setPublicChatsMap(prev => {
+        if (detail.visibility === 'private') {
+          if (!(cid in prev)) return prev;
+          const next = { ...prev };
+          delete next[cid];
+          return next;
+        }
+        if (prev[cid]) {
+          return { ...prev, [cid]: applyPatch(prev[cid]) };
+        }
+        return prev;
+      });
+    };
+
+    const handleChatJoined = async (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const cid = String(detail?.chatId || '').trim();
+      if (!cid) return;
+
+      await upsertChatPreference(cid, {
+        hasLeft: false,
+        isHidden: false,
+        isArchived: false,
+      }).catch(() => {});
+
+      if (detail?.chat) {
+        const joinedChat = detail.chat as Chat;
+        setMemberFetchedChatsMap(prev => ({ ...prev, [cid]: joinedChat }));
+        setMemberships(prev =>
+          prev[cid]
+            ? { ...prev, [cid]: { ...prev[cid], hasLeft: false, isHidden: false } }
+            : {
+                ...prev,
+                [cid]: {
+                  userId: uid,
+                  chatId: cid,
+                  role: joinedChat.ownerId === uid ? 'owner' : 'member',
+                  isPinned: false,
+                  isMuted: false,
+                  isHidden: false,
+                  hasLeft: false,
+                },
+              }
+        );
+      } else if (hasCloudAuth && auth.currentUser) {
+        try {
+          const [cSnap, mSnap] = await Promise.all([
+            getDoc(doc(db, 'chats', cid)).catch(() => null),
+            getDoc(doc(db, 'users', uid, 'memberships', cid)).catch(() => null),
+          ]);
+          if (cSnap?.exists()) {
+            setMemberFetchedChatsMap(prev => ({ ...prev, [cid]: cSnap.data() as Chat }));
+          }
+          if (mSnap?.exists()) {
+            setMemberships(prev => ({ ...prev, [cid]: mSnap.data() as UserMembership }));
+          } else {
+            setMemberships(prev => ({
+              ...prev,
+              [cid]: prev[cid] || {
+                userId: uid,
+                chatId: cid,
+                role: 'member',
+                isPinned: false,
+                isMuted: false,
+                isHidden: false,
+                hasLeft: false,
+              },
+            }));
+          }
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    window.addEventListener('mender:chat-updated', handleChatUpdated);
+    window.addEventListener('mender:chat-joined', handleChatJoined);
+    return () => {
+      window.removeEventListener('mender:chat-updated', handleChatUpdated);
+      window.removeEventListener('mender:chat-joined', handleChatJoined);
+    };
+  }, [firebaseUser?.uid, hasCloudAuth]);
+
   // Automatically flush offline outbox whenever network returns or pending items exist
   useEffect(() => {
     if (!isOnline || !firebaseUser?.uid || !profile || !hasCloudAuth) return;
@@ -3513,12 +3753,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearInterval(timer);
   }, [isOnline, firebaseUser?.uid, profile, hasCloudAuth, pendingOutbox.length, syncOfflineOutboxNow]);
 
-  // Trigger native Windows desktop notifications for new incoming messages when window is in background
+  // Trigger browser or native Windows desktop notifications for new incoming messages when window is in background or another chat
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid || !isOnline) return;
+    if (privateData?.notificationsEnabled === false) return;
     const desktop = getMenderDesktop();
-    if (!desktop?.showNativeNotification) return;
+    const hasBrowserPermission =
+      typeof window !== 'undefined' &&
+      'Notification' in window &&
+      window.Notification.permission === 'granted';
+    if (!desktop?.showNativeNotification && !hasBrowserPermission) return;
     for (const c of chats) {
       if (!c.lastMessageSenderId || c.lastMessageSenderId === uid || c.isMuted) continue;
       if (c.chatId.startsWith('chat_system_security_')) continue;
@@ -3528,14 +3773,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (notifiedMsgKeysRef.current.has(notifyKey)) continue;
       notifiedMsgKeysRef.current.add(notifyKey);
       if (document.hidden || c.chatId !== activeChatId) {
-        void desktop.showNativeNotification({
+        void showBrowserOrNativeNotification({
           title: c.name,
           body: c.lastMessageText || 'Новое сообщение',
           chatId: c.chatId,
+          silent: privateData?.soundEnabled === false,
         });
       }
     }
-  }, [chats, firebaseUser?.uid, isOnline, activeChatId]);
+  }, [chats, firebaseUser?.uid, isOnline, activeChatId, privateData?.notificationsEnabled, privateData?.soundEnabled]);
 
   const sendMessage = async (params: {
     content: string;
@@ -3582,6 +3828,50 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     )
       .trim()
       .slice(0, 4000);
+
+    // Interactive command handling inside Mender Управление каналами и группами
+    if (chatId.startsWith('chat_system_channels_')) {
+      const userCommandMsg: Message = {
+        messageId,
+        chatId,
+        senderId: myUid,
+        senderName: safeMyName,
+        senderAvatar: safeMyAvatar,
+        recipientId: 'mender_channels_bot',
+        chatVisibility: 'private',
+        type: 'text',
+        content: cleanContent,
+        mediaUrl: '',
+        duration: 0,
+        status: 'sent',
+        likesCount: 0,
+        createdAt: { seconds: Math.floor(createdAtMs / 1000) },
+        updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+      };
+
+      const replyId = sanitizeId(`msg_chbot_reply_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const replyMsg: Message = {
+        messageId: replyId,
+        chatId,
+        senderId: 'mender_channels_bot',
+        senderName: 'Управление каналами и группами',
+        senderAvatar: '/icon.svg',
+        recipientId: myUid,
+        chatVisibility: 'private',
+        type: 'text',
+        content: `🤖 Бот «Управление каналами и группами»\n\nВы написали: «${cleanContent}»\n\n📌 Чтобы передать права владельца:\n1. Откройте нужный канал или группу из списка чатов.\n2. Нажмите «Информация» ➔ «Покинуть».\n3. Выберите «Покинуть и передать права» и укажите нужного администратора.\n\nКогда вам предложат стать владельцем, предложение с кнопками «Принять» и «Отказаться» появится прямо в этом диалоге.`,
+        mediaUrl: '',
+        duration: 0,
+        status: 'delivered',
+        likesCount: 0,
+        createdAt: { seconds: Math.floor(Date.now() / 1000) + 1 },
+        updatedAt: { seconds: Math.floor(Date.now() / 1000) + 1 },
+      };
+
+      setRawMessages(prev => [...prev, userCommandMsg, replyMsg]);
+      void saveOfflineSnapshot(`chat_messages_${myUid}_${chatId}`, [...rawMessages, userCommandMsg, replyMsg].slice(-150));
+      return;
+    }
 
     // Interactive command handling inside Mender Безопасность
     if (chatId.startsWith('chat_system_security_')) {
@@ -6407,6 +6697,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         startDirectChatWithUser,
         startDirectChatByContact,
         createGroupOrChannel,
+        updateGroupOrChannelSettings,
         joinPublicChat,
         leaveChat,
         addMemberToChat,

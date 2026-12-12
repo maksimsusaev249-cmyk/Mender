@@ -760,6 +760,232 @@ async function ensureAndSendSecurityBotMessage(
   }
 }
 
+async function ensureAndSendChannelsBotMessage(params: {
+  db: FirestoreRestClient;
+  recipientUid: string;
+  content: string;
+  lastPreviewText?: string;
+  msgPrefix?: string;
+  transferId?: string;
+  transferChatId?: string;
+  transferChatName?: string;
+  transferChatType?: 'group' | 'channel';
+  transferFromOwnerId?: string;
+  transferTargetAdminUid?: string;
+  transferExpiresAtMs?: number;
+}): Promise<void> {
+  const {
+    db,
+    recipientUid,
+    content,
+    lastPreviewText,
+    msgPrefix = 'msg_chbot',
+    transferId,
+    transferChatId,
+    transferChatName,
+    transferChatType,
+    transferFromOwnerId,
+    transferTargetAdminUid,
+    transferExpiresAtMs,
+  } = params;
+  if (!recipientUid) return;
+  const botChatId = `chat_system_channels_${recipientUid}`;
+  const preview = (lastPreviewText || content.split('\n')[0] || 'Управление каналами и группами').slice(0, 500);
+  try {
+    const existingChat = await db.getDoc(`chats/${botChatId}`);
+    if (!existingChat) {
+      await db.setDoc(`chats/${botChatId}`, {
+        chatId: botChatId,
+        type: 'direct',
+        visibility: 'private',
+        name: 'Управление каналами и группами',
+        description: 'Системные уведомления и передача прав владельца каналов и групп',
+        avatarUrl: '/icon.svg',
+        ownerId: recipientUid,
+        peerUserId: 'mender_channels_bot',
+        membersCount: 2,
+        lastMessageText: preview,
+        lastMessageType: 'text',
+        lastMessageSenderId: 'mender_channels_bot',
+        activeTransferId: transferId || '',
+        createdAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      });
+      await db.setDoc(`chats/${botChatId}/members/${recipientUid}`, {
+        chatId: botChatId,
+        userId: recipientUid,
+        role: 'owner',
+        displayName: 'Вы',
+        avatarUrl: '',
+        joinedAt: SERVER_TIMESTAMP_SENTINEL,
+      });
+    } else {
+      await db.setDoc(
+        `chats/${botChatId}`,
+        {
+          lastMessageText: preview,
+          lastMessageType: 'text',
+          lastMessageSenderId: 'mender_channels_bot',
+          activeTransferId: transferId || '',
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'activeTransferId', 'updatedAt']
+      );
+    }
+
+    await db.setDoc(
+      `users/${recipientUid}/memberships/${botChatId}`,
+      {
+        userId: recipientUid,
+        chatId: botChatId,
+        role: 'owner',
+        isPinned: true,
+        isMuted: false,
+        joinedAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      },
+      ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
+    );
+
+    const msgId = `${msgPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const msgPayload: Record<string, unknown> = {
+      messageId: msgId,
+      chatId: botChatId,
+      senderId: 'mender_channels_bot',
+      senderName: 'Управление каналами и группами',
+      senderAvatar: '/icon.svg',
+      recipientId: recipientUid,
+      chatVisibility: 'private',
+      type: 'text',
+      content,
+      mediaUrl: '',
+      duration: 0,
+      status: 'delivered',
+      likesCount: 0,
+      createdAt: SERVER_TIMESTAMP_SENTINEL,
+      updatedAt: SERVER_TIMESTAMP_SENTINEL,
+    };
+    if (transferId) msgPayload.transferId = transferId;
+    if (transferChatId) msgPayload.transferChatId = transferChatId;
+    if (transferChatName) msgPayload.transferChatName = transferChatName;
+    if (transferChatType) msgPayload.transferChatType = transferChatType;
+    if (transferFromOwnerId) msgPayload.transferFromOwnerId = transferFromOwnerId;
+    if (transferTargetAdminUid) msgPayload.transferTargetAdminUid = transferTargetAdminUid;
+    if (typeof transferExpiresAtMs === 'number' && transferExpiresAtMs > 0) {
+      msgPayload.transferExpiresAtMs = Math.round(transferExpiresAtMs);
+    }
+    await db.setDoc(`chats/${botChatId}/messages/${msgId}`, msgPayload);
+  } catch {
+    // non-fatal
+  }
+}
+
+async function listEligibleAdminMembers(
+  db: FirestoreRestClient,
+  chatId: string,
+  ownerId: string,
+  excludedIds: Set<string> = new Set()
+): Promise<Array<{ userId: string; displayName: string; avatarUrl: string; role: string }>> {
+  const members = await listSubcollectionDocsSafe(db, `chats/${chatId}`, 'members', 200).catch(() => []);
+  return members
+    .map(m => ({
+      userId: String(m.data.userId || m.id || ''),
+      displayName: String(m.data.displayName || 'Администратор'),
+      avatarUrl: String(m.data.avatarUrl || ''),
+      role: String(m.data.role || 'member'),
+    }))
+    .filter(m => m.userId && m.userId !== ownerId && m.role === 'admin' && !excludedIds.has(m.userId));
+}
+
+async function expireTransferIfOverdue(params: {
+  db: FirestoreRestClient;
+  transferId: string;
+  transferMeta: { data: Record<string, any>; updateTime?: string };
+  chatMeta?: { data: Record<string, any>; updateTime?: string } | null;
+  nowMs: number;
+}): Promise<{
+  expired: boolean;
+  transfer: Record<string, any>;
+  remainingAdmins: Array<{ userId: string; displayName: string; avatarUrl: string; role: string }>;
+}> {
+  const { db, transferId, transferMeta, chatMeta, nowMs } = params;
+  const tr = transferMeta.data;
+  const expiresAtMs = Number(tr.expiresAtMs || 0);
+  if (tr.status !== 'pending' || expiresAtMs > nowMs) {
+    return { expired: false, transfer: tr, remainingAdmins: [] };
+  }
+
+  const prevDeclined = Array.isArray(tr.declinedAdminIds) ? tr.declinedAdminIds.map(String) : [];
+  const nextDeclined = prevDeclined.includes(String(tr.targetAdminUid))
+    ? prevDeclined
+    : [...prevDeclined, String(tr.targetAdminUid)].slice(0, 50);
+
+  await db.setDoc(
+    `ownership_transfers/${transferId}`,
+    {
+      status: 'expired',
+      declinedAdminIds: nextDeclined,
+      resolvedAtMs: nowMs,
+      updatedAt: SERVER_TIMESTAMP_SENTINEL,
+    },
+    ['status', 'declinedAdminIds', 'resolvedAtMs', 'updatedAt'],
+    transferMeta.updateTime ? { updateTime: transferMeta.updateTime } : undefined
+  );
+
+  if (chatMeta && String(chatMeta.data.activeTransferId || '') === transferId) {
+    await db
+      .setDoc(
+        `chats/${String(tr.chatId)}`,
+        {
+          activeTransferId: '',
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['activeTransferId', 'updatedAt'],
+        chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+      )
+      .catch(() => {});
+  }
+
+  const excluded = new Set<string>(nextDeclined);
+  const remainingAdmins = await listEligibleAdminMembers(
+    db,
+    String(tr.chatId),
+    String(tr.fromOwnerId),
+    excluded
+  );
+  const typeLabel = tr.chatType === 'channel' ? 'канала' : 'группы';
+  const nextHint =
+    remainingAdmins.length > 0
+      ? `Предложите передачу следующему администратору (доступно: ${remainingAdmins.length}).`
+      : 'Подходящих администраторов больше нет — вы остаётесь владельцем и можете повторить передачу позже.';
+
+  await ensureAndSendChannelsBotMessage({
+    db,
+    recipientUid: String(tr.fromOwnerId),
+    content: `Срок подтверждения передачи прав владельца ${typeLabel} „${String(tr.chatName || '')}“ пользователю ${String(tr.targetAdminName || 'Администратор')} истёк.\n${nextHint}`,
+    lastPreviewText: `Срок передачи прав для „${String(tr.chatName || '')}“ истёк`,
+    msgPrefix: 'msg_tr_exp',
+    transferId,
+    transferChatId: String(tr.chatId),
+    transferChatName: String(tr.chatName || ''),
+    transferChatType: tr.chatType === 'channel' ? 'channel' : 'group',
+    transferFromOwnerId: String(tr.fromOwnerId),
+    transferTargetAdminUid: String(tr.targetAdminUid),
+    transferExpiresAtMs: expiresAtMs,
+  });
+
+  return {
+    expired: true,
+    transfer: {
+      ...tr,
+      status: 'expired',
+      declinedAdminIds: nextDeclined,
+      resolvedAtMs: nowMs,
+    },
+    remainingAdmins,
+  };
+}
+
 async function issueApprovedQrSessionResponse(params: {
   ctx: QrBackendContext;
   sessionId: string;
@@ -1178,6 +1404,291 @@ async function handleApiRequestInner(
 
     pendingList.sort((a, b) => b.createdAtMs - a.createdAtMs);
     return jsonResponse({ requests: pendingList });
+  }
+
+  // -------------------------------------------------------------------------
+  // GET /api/chats/ownership-transfer/status (Owner/member checks transfer status & admins)
+  // -------------------------------------------------------------------------
+  if (pathname === '/api/chats/ownership-transfer/status' && request.method === 'GET') {
+    const { db, projectId } = await getAdminContext(env, deps);
+    const authHeader = request.headers.get('Authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      return jsonResponse({ error: 'Требуется авторизация' }, 401);
+    }
+    const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+    const verified = await verifier(bearerToken, projectId);
+    if (!verified?.uid) {
+      return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+    }
+
+    const chatId = String(url.searchParams.get('chatId') || '').trim();
+    if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+      return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+    }
+
+    const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+    if (!chatMeta) {
+      return jsonResponse({ error: 'Чат не найден' }, 404);
+    }
+    const chat = chatMeta.data;
+    const memberDoc = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+    if (chat.ownerId !== verified.uid && !memberDoc) {
+      return jsonResponse({ error: 'Нет доступа к информации об этом чате' }, 403);
+    }
+
+    const nowMs = Date.now();
+    const rawTransfers = await db.runStructuredQuery('ownership_transfers', 'chatId', 'EQUAL', chatId, 50);
+    const transfers: Record<string, any>[] = [];
+    for (const tr of rawTransfers) {
+      if (tr.status === 'pending' && Number(tr.expiresAtMs || 0) <= nowMs) {
+        const meta = await readDocWithMeta(db, `ownership_transfers/${String(tr.transferId)}`);
+        if (meta && meta.data.status === 'pending') {
+          const res = await expireTransferIfOverdue({
+            db,
+            transferId: String(tr.transferId),
+            transferMeta: meta,
+            chatMeta,
+            nowMs,
+          }).catch(() => null);
+          if (res?.expired) {
+            transfers.push(res.transfer);
+            continue;
+          }
+        }
+      }
+      transfers.push(tr);
+    }
+
+    const activeId = String(chat.activeTransferId || '');
+    const activeTransfer = activeId
+      ? transfers.find(t => t.transferId === activeId) || (await db.getDoc(`ownership_transfers/${activeId}`))
+      : null;
+
+    const declinedSet = new Set<string>();
+    for (const t of transfers) {
+      if (Array.isArray(t.declinedAdminIds)) {
+        t.declinedAdminIds.forEach((id: unknown) => {
+          if (typeof id === 'string' && id) declinedSet.add(id);
+        });
+      }
+      if ((t.status === 'declined' || t.status === 'expired') && t.targetAdminUid) {
+        declinedSet.add(String(t.targetAdminUid));
+      }
+    }
+
+    const allAdmins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
+    const eligibleAdmins = allAdmins.filter(a => !declinedSet.has(a.userId));
+
+    return jsonResponse({
+      ok: true,
+      chatId,
+      ownerId: chat.ownerId,
+      activeTransfer: activeTransfer && activeTransfer.status === 'pending' ? activeTransfer : null,
+      allAdmins,
+      eligibleAdmins,
+      declinedAdminIds: Array.from(declinedSet),
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // GET /api/chats/invite?code=... (Resolve invite code or chat preview)
+  // -------------------------------------------------------------------------
+  if (pathname === '/api/chats/invite' && request.method === 'GET') {
+    const { db, projectId } = await getAdminContext(env, deps);
+    const authHeader = request.headers.get('Authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      return jsonResponse({ error: 'Требуется авторизация' }, 401);
+    }
+    const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+    const verified = await verifier(bearerToken, projectId);
+    if (!verified?.uid) {
+      return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+    }
+
+    const rawCode = String(url.searchParams.get('code') || '').trim();
+    if (!rawCode || !/^[a-zA-Z0-9_-]{4,128}$/.test(rawCode)) {
+      return jsonResponse({ error: 'Некорректная ссылка-приглашение' }, 400);
+    }
+
+    if (rawCode.startsWith('u_') && rawCode.length > 4) {
+      const targetUid = rawCode.slice(2).trim();
+      if (!/^[a-zA-Z0-9_-]{3,128}$/.test(targetUid)) {
+        return jsonResponse({ error: 'Некорректный QR-код пользователя' }, 400);
+      }
+      const targetUser = await db.getDoc(`users/${targetUid}`);
+      if (!targetUser) {
+        return jsonResponse({ error: 'Пользователь по этому QR-коду не найден' }, 404);
+      }
+      const sortedPair = [verified.uid, targetUid].sort();
+      const dmChatId = `dm_${sortedPair[0].slice(0, 20)}_${sortedPair[1].slice(0, 20)}`;
+      const existingDm = await db.getDoc(`chats/${dmChatId}`).catch(() => null);
+      const displayName = String(targetUser.displayName || targetUser.username || 'Пользователь');
+      const username = String(targetUser.username || 'user');
+      return jsonResponse({
+        ok: true,
+        invite: {
+          inviteCode: rawCode,
+          chatId: dmChatId,
+          chatType: 'direct',
+          name: displayName,
+          targetUsername: username,
+          description: String(targetUser.bio || `@${username}`),
+          avatarUrl: String(targetUser.avatarUrl || ''),
+          visibility: 'private',
+          joinByRequest: false,
+          membersCount: 2,
+          ownerId: targetUid,
+          isActive: true,
+        },
+        isMember: Boolean(existingDm),
+        myRole: existingDm ? 'member' : null,
+        existingRequest: null,
+      });
+    }
+
+    let invite = await db.getDoc(`chat_invites/${rawCode}`);
+    let chat: Record<string, any> | null = null;
+    if (invite && invite.chatId) {
+      chat = await db.getDoc(`chats/${String(invite.chatId)}`);
+    } else {
+      const possibleChat = await db.getDoc(`chats/${rawCode}`);
+      if (possibleChat && (possibleChat.type === 'group' || possibleChat.type === 'channel')) {
+        if (possibleChat.visibility === 'public') {
+          chat = possibleChat;
+        } else {
+          const callerMember = await db.getDoc(`chats/${rawCode}/members/${verified.uid}`);
+          if (possibleChat.ownerId === verified.uid || Boolean(callerMember)) {
+            chat = possibleChat;
+            if (possibleChat.inviteCode) {
+              invite = await db.getDoc(`chat_invites/${String(possibleChat.inviteCode)}`);
+            }
+          }
+        }
+      }
+    }
+
+    if (!chat) {
+      return jsonResponse({ error: 'Ссылка-приглашение недействительна или устарела' }, 404);
+    }
+    if (invite && invite.isActive === false) {
+      return jsonResponse({ error: 'Эта ссылка-приглашение была отозвана администратором' }, 410);
+    }
+    if (invite && chat.inviteCode && String(chat.inviteCode) !== String(invite.inviteCode)) {
+      return jsonResponse({ error: 'Эта ссылка-приглашение устарела' }, 410);
+    }
+
+    const chatId = String(chat.chatId);
+    const memberDoc = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+    const reqDoc = await db.getDoc(`chat_join_requests/${chatId}_${verified.uid}`);
+    const effectiveJoinByRequest =
+      typeof chat.joinByRequest === 'boolean'
+        ? chat.joinByRequest
+        : chat.visibility === 'private';
+
+    let resolvedInviteCode = String(invite?.inviteCode || chat.inviteCode || '');
+    const isAdmin =
+      chat.ownerId === verified.uid ||
+      memberDoc?.role === 'owner' ||
+      memberDoc?.role === 'admin';
+
+    if ((!invite || !resolvedInviteCode) && isAdmin) {
+      resolvedInviteCode =
+        resolvedInviteCode ||
+        `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+      const admins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
+      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+      const autoInviteDoc: Record<string, unknown> = {
+        inviteCode: resolvedInviteCode,
+        chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        name: String(chat.name || 'Чат').slice(0, 100),
+        description: String(chat.description || '').slice(0, 500),
+        avatarUrl: String(chat.avatarUrl || '').slice(0, 2000),
+        visibility: chat.visibility === 'private' ? 'private' : 'public',
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: Number(chat.membersCount || 1),
+        ownerId: String(chat.ownerId),
+        adminIds,
+        createdBy: verified.uid,
+        isActive: true,
+        createdAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+      await db.setDoc(`chat_invites/${resolvedInviteCode}`, autoInviteDoc).catch(() => {});
+      await db
+        .setDoc(
+          `chats/${chatId}`,
+          {
+            inviteCode: resolvedInviteCode,
+            joinByRequest: effectiveJoinByRequest,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['inviteCode', 'joinByRequest', 'updatedAt']
+        )
+        .catch(() => {});
+    }
+
+    return jsonResponse({
+      ok: true,
+      invite: {
+        inviteCode: resolvedInviteCode || chatId,
+        chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        name: String(chat.name || 'Чат'),
+        description: String(chat.description || ''),
+        avatarUrl: String(chat.avatarUrl || ''),
+        visibility: chat.visibility === 'private' ? 'private' : 'public',
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: Number(chat.membersCount || 1),
+        ownerId: String(chat.ownerId || ''),
+        isActive: true,
+      },
+      isMember: Boolean(memberDoc) || chat.ownerId === verified.uid,
+      myRole: memberDoc?.role || (chat.ownerId === verified.uid ? 'owner' : null),
+      existingRequest: reqDoc || null,
+    });
+  }
+
+  // -------------------------------------------------------------------------
+  // GET /api/chats/join-requests/list?chatId=...
+  // -------------------------------------------------------------------------
+  if (pathname === '/api/chats/join-requests/list' && request.method === 'GET') {
+    const { db, projectId } = await getAdminContext(env, deps);
+    const authHeader = request.headers.get('Authorization') || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    if (!bearerToken) {
+      return jsonResponse({ error: 'Требуется авторизация' }, 401);
+    }
+    const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+    const verified = await verifier(bearerToken, projectId);
+    if (!verified?.uid) {
+      return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+    }
+
+    const chatId = String(url.searchParams.get('chatId') || '').trim();
+    if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+      return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+    }
+    const chat = await db.getDoc(`chats/${chatId}`);
+    if (!chat) {
+      return jsonResponse({ error: 'Чат не найден' }, 404);
+    }
+    const memberDoc = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+    const isAdmin =
+      chat.ownerId === verified.uid ||
+      memberDoc?.role === 'owner' ||
+      memberDoc?.role === 'admin';
+    if (!isAdmin) {
+      return jsonResponse({ error: 'Только владелец или администратор могут просматривать заявки' }, 403);
+    }
+
+    const requests = await db.runStructuredQuery('chat_join_requests', 'chatId', 'EQUAL', chatId, 100);
+    return jsonResponse({
+      ok: true,
+      requests: requests.filter(r => r.status === 'pending'),
+    });
   }
 
   if (request.method !== 'POST') {
@@ -3877,6 +4388,1198 @@ async function handleApiRequestInner(
       }
 
       return jsonResponse({ ok: true, status: 'cancelled' });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/leave (Ordinary exit without transferring ownership)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/leave') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const chatId = String(body.chatId || '').trim();
+      if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+      }
+
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Чат не найден' }, 404);
+      }
+      const chat = chatMeta.data;
+      if (chat.type !== 'group' && chat.type !== 'channel') {
+        return jsonResponse({ error: 'Обычный выход доступен только для групп и каналов' }, 400);
+      }
+
+      const uid = verified.uid;
+      const nowMs = Date.now();
+      const memberDoc = await db.getDoc(`chats/${chatId}/members/${uid}`);
+      const isCurrentOwner = String(chat.ownerId || '') === uid;
+
+      if (memberDoc) {
+        await db.deleteDoc(`chats/${chatId}/members/${uid}`);
+        const nextCount = Math.max(1, Number(chat.membersCount || 1) - 1);
+        const updateFields = ['membersCount', 'updatedAt'];
+        const patch: Record<string, unknown> = {
+          membersCount: nextCount,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        };
+        if (isCurrentOwner && chat.activeTransferId) {
+          patch.activeTransferId = '';
+          updateFields.push('activeTransferId');
+        }
+        await db.setDoc(`chats/${chatId}`, patch, updateFields).catch(() => {});
+      }
+
+      if (isCurrentOwner) {
+        if (chat.activeTransferId) {
+          const activeMeta = await readDocWithMeta(db, `ownership_transfers/${String(chat.activeTransferId)}`);
+          if (activeMeta && activeMeta.data.status === 'pending') {
+            await db
+              .setDoc(
+                `ownership_transfers/${String(chat.activeTransferId)}`,
+                {
+                  status: 'cancelled',
+                  resolvedAtMs: nowMs,
+                  updatedAt: SERVER_TIMESTAMP_SENTINEL,
+                },
+                ['status', 'resolvedAtMs', 'updatedAt'],
+                activeMeta.updateTime ? { updateTime: activeMeta.updateTime } : undefined
+              )
+              .catch(() => {});
+          }
+        }
+
+        // Preserve ownerId untouched; mark membership as hidden/left so owner doesn't auto-rejoin in chat list
+        const existingMem = await db.getDoc(`users/${uid}/memberships/${chatId}`);
+        await db.setDoc(
+          `users/${uid}/memberships/${chatId}`,
+          {
+            userId: uid,
+            chatId,
+            role: 'owner',
+            isPinned: false,
+            isMuted: Boolean(existingMem?.isMuted),
+            isArchived: false,
+            isHidden: true,
+            hasLeft: true,
+            clearedAtMs: nowMs,
+            joinedAt: existingMem?.joinedAt || SERVER_TIMESTAMP_SENTINEL,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          existingMem
+            ? ['isPinned', 'isArchived', 'isHidden', 'hasLeft', 'clearedAtMs', 'updatedAt']
+            : undefined
+        );
+      } else {
+        await db.deleteDoc(`users/${uid}/memberships/${chatId}`);
+      }
+
+      return jsonResponse({
+        ok: true,
+        chatId,
+        ownershipPreserved: isCurrentOwner,
+        ownerId: chat.ownerId,
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/ownership-transfer/initiate
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/ownership-transfer/initiate') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const rl = checkRateLimit(`tr_init:${verified.uid}:${clientIp}`, 20, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Слишком много попыток передачи прав. Подождите немного.', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const chatId = String(body.chatId || '').trim();
+      const targetAdminUid = String(body.targetAdminUid || '').trim();
+      if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+      }
+      if (!targetAdminUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetAdminUid)) {
+        return jsonResponse({ error: 'Выберите администратора для передачи прав' }, 400);
+      }
+      if (targetAdminUid === verified.uid) {
+        return jsonResponse({ error: 'Нельзя передать права владельца самому себе' }, 400);
+      }
+
+      let chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Канал или группа не найдены' }, 404);
+      }
+      let chat = chatMeta.data;
+      if (chat.type !== 'group' && chat.type !== 'channel') {
+        return jsonResponse({ error: 'Передача прав доступна только для каналов и групп' }, 400);
+      }
+      if (String(chat.ownerId || '') !== verified.uid) {
+        return jsonResponse({ error: 'Только текущий владелец может передать права' }, 403);
+      }
+
+      const targetMember = await db.getDoc(`chats/${chatId}/members/${targetAdminUid}`);
+      if (!targetMember || String(targetMember.role || '') !== 'admin') {
+        return jsonResponse(
+          { error: 'Выбранный пользователь должен быть действующим администратором этого чата' },
+          403
+        );
+      }
+
+      const nowMs = Date.now();
+      const currentActiveId = String(chat.activeTransferId || '').trim();
+      if (currentActiveId) {
+        const curMeta = await readDocWithMeta(db, `ownership_transfers/${currentActiveId}`);
+        if (curMeta && curMeta.data.status === 'pending') {
+          if (Number(curMeta.data.expiresAtMs || 0) > nowMs) {
+            return jsonResponse(
+              {
+                error: 'Уже отправлено активное предложение передачи прав. Дождитесь ответа или отмените его.',
+                code: 'TRANSFER_ALREADY_PENDING',
+                activeTransferId: currentActiveId,
+              },
+              409
+            );
+          }
+          await expireTransferIfOverdue({
+            db,
+            transferId: currentActiveId,
+            transferMeta: curMeta,
+            chatMeta,
+            nowMs,
+          });
+          chatMeta = (await readDocWithMeta(db, `chats/${chatId}`))!;
+          chat = chatMeta.data;
+        }
+      }
+
+      const rawTransfers = await db.runStructuredQuery('ownership_transfers', 'chatId', 'EQUAL', chatId, 50);
+      const declinedSet = new Set<string>();
+      for (const t of rawTransfers) {
+        if ((t.status === 'declined' || t.status === 'expired') && t.targetAdminUid) {
+          declinedSet.add(String(t.targetAdminUid));
+        }
+      }
+      const allowRetry = Boolean(body.allowRetry);
+      if (allowRetry) {
+        declinedSet.delete(targetAdminUid);
+      }
+      const declinedAdminIds = Array.from(declinedSet).slice(0, 50);
+
+      const ownerDoc = await db.getDoc(`users/${verified.uid}`);
+      const targetUserDoc = await db.getDoc(`users/${targetAdminUid}`);
+      const fromOwnerName = String(ownerDoc?.displayName || 'Владелец').slice(0, 80);
+      const targetAdminName = String(targetMember.displayName || targetUserDoc?.displayName || 'Администратор').slice(0, 80);
+
+      const requestedTtl = Number(body.expiresInMs);
+      const ttlMs =
+        Number.isFinite(requestedTtl) && requestedTtl >= 1000
+          ? Math.min(7 * 24 * 60 * 60 * 1000, Math.round(requestedTtl))
+          : 15 * 60 * 1000;
+      const expiresAtMs = nowMs + ttlMs;
+      const transferId = `tr_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+      const transferDoc: Record<string, unknown> = {
+        transferId,
+        chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        chatName: String(chat.name || 'Чат').slice(0, 100),
+        fromOwnerId: verified.uid,
+        fromOwnerName,
+        targetAdminUid,
+        targetAdminName,
+        status: 'pending',
+        declinedAdminIds,
+        expiresAtMs,
+        createdAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+
+      await db.setDoc(`ownership_transfers/${transferId}`, transferDoc, undefined, { exists: false });
+
+      try {
+        await db.setDoc(
+          `chats/${chatId}`,
+          {
+            activeTransferId: transferId,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['activeTransferId', 'updatedAt'],
+          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+        );
+      } catch (err) {
+        await db
+          .setDoc(
+            `ownership_transfers/${transferId}`,
+            {
+              status: 'superseded',
+              resolvedAtMs: Date.now(),
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'resolvedAtMs', 'updatedAt']
+          )
+          .catch(() => {});
+        throw err;
+      }
+
+      const typeGenLabel = chat.type === 'channel' ? 'канала' : 'группы';
+      const botPromptText = `Вам предлагают стать владельцем ${typeGenLabel} „${String(chat.name || '')}“. Принять права?`;
+
+      await ensureAndSendChannelsBotMessage({
+        db,
+        recipientUid: targetAdminUid,
+        content: botPromptText,
+        lastPreviewText: botPromptText,
+        msgPrefix: 'msg_tr_offer',
+        transferId,
+        transferChatId: chatId,
+        transferChatName: String(chat.name || ''),
+        transferChatType: chat.type === 'channel' ? 'channel' : 'group',
+        transferFromOwnerId: verified.uid,
+        transferTargetAdminUid: targetAdminUid,
+        transferExpiresAtMs: expiresAtMs,
+      });
+
+      return jsonResponse(
+        {
+          ok: true,
+          transfer: {
+            ...transferDoc,
+            createdAt: new Date(nowMs).toISOString(),
+            updatedAt: new Date(nowMs).toISOString(),
+          },
+        },
+        201
+      );
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/ownership-transfer/respond (Target admin accepts or declines)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/ownership-transfer/respond') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const rl = checkRateLimit(`tr_resp:${verified.uid}:${clientIp}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse(
+          { error: 'Слишком много запросов. Подождите немного.', code: 'RATE_LIMIT_EXCEEDED' },
+          429,
+          { 'Retry-After': String(rl.retryAfterSec) }
+        );
+      }
+
+      const transferId = String(body.transferId || '').trim();
+      const decision = String(body.decision || body.action || '').trim();
+      if (!transferId || !/^[a-zA-Z0-9_-]{1,128}$/.test(transferId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор предложения' }, 400);
+      }
+      if (decision !== 'accept' && decision !== 'decline') {
+        return jsonResponse({ error: 'Укажите решение: accept или decline' }, 400);
+      }
+
+      const trMeta = await readDocWithMeta(db, `ownership_transfers/${transferId}`);
+      if (!trMeta) {
+        return jsonResponse({ error: 'Предложение о передаче прав не найдено' }, 404);
+      }
+      const tr = trMeta.data;
+      if (String(tr.targetAdminUid || '') !== verified.uid) {
+        return jsonResponse({ error: 'Это предложение адресовано другому администратору' }, 403);
+      }
+      if (tr.status !== 'pending') {
+        return jsonResponse(
+          { error: 'Это предложение уже было обработано или отменено', code: 'TRANSFER_ALREADY_RESOLVED' },
+          409
+        );
+      }
+
+      const chatId = String(tr.chatId || '');
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Канал или группа больше не существуют' }, 404);
+      }
+      const chat = chatMeta.data;
+      const nowMs = Date.now();
+
+      if (
+        String(chat.activeTransferId || '') !== transferId ||
+        String(chat.ownerId || '') !== String(tr.fromOwnerId || '')
+      ) {
+        await db
+          .setDoc(
+            `ownership_transfers/${transferId}`,
+            {
+              status: 'superseded',
+              resolvedAtMs: nowMs,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'resolvedAtMs', 'updatedAt'],
+            trMeta.updateTime ? { updateTime: trMeta.updateTime } : undefined
+          )
+          .catch(() => {});
+        return jsonResponse(
+          { error: 'Предложение устарело: права уже переданы или заменено новым предложением', code: 'TRANSFER_STALE' },
+          409
+        );
+      }
+
+      if (Number(tr.expiresAtMs || 0) <= nowMs) {
+        const expRes = await expireTransferIfOverdue({
+          db,
+          transferId,
+          transferMeta: trMeta,
+          chatMeta,
+          nowMs,
+        });
+        return jsonResponse(
+          {
+            error: 'Срок подтверждения передачи прав истёк. Владельцу предложено выбрать следующего администратора.',
+            code: 'TRANSFER_EXPIRED',
+            transfer: expRes.transfer,
+            remainingAdmins: expRes.remainingAdmins,
+          },
+          410
+        );
+      }
+
+      const targetMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+      if (!targetMember || String(targetMember.role || '') !== 'admin') {
+        return jsonResponse(
+          { error: 'Ваши права администратора в этом чате были изменены — принятие невозможно' },
+          403
+        );
+      }
+
+      const typeGenLabel = tr.chatType === 'channel' ? 'канала' : 'группы';
+      const typeAccLabel = tr.chatType === 'channel' ? 'канал' : 'группу';
+
+      if (decision === 'decline') {
+        const prevDeclined = Array.isArray(tr.declinedAdminIds) ? tr.declinedAdminIds.map(String) : [];
+        const nextDeclined = prevDeclined.includes(verified.uid)
+          ? prevDeclined
+          : [...prevDeclined, verified.uid].slice(0, 50);
+
+        await db.setDoc(
+          `ownership_transfers/${transferId}`,
+          {
+            status: 'declined',
+            declinedAdminIds: nextDeclined,
+            resolvedAtMs: nowMs,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['status', 'declinedAdminIds', 'resolvedAtMs', 'updatedAt'],
+          trMeta.updateTime ? { updateTime: trMeta.updateTime } : undefined
+        );
+
+        await db.setDoc(
+          `chats/${chatId}`,
+          {
+            activeTransferId: '',
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['activeTransferId', 'updatedAt'],
+          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+        );
+
+        const remainingAdmins = await listEligibleAdminMembers(
+          db,
+          chatId,
+          String(tr.fromOwnerId),
+          new Set(nextDeclined)
+        );
+
+        const nextPrompt =
+          remainingAdmins.length > 0
+            ? `Вы можете предложить права следующему администратору (доступно: ${remainingAdmins.length}).`
+            : 'Подходящих администраторов больше нет — вы остаётесь владельцем и можете повторить передачу позже.';
+
+        await ensureAndSendChannelsBotMessage({
+          db,
+          recipientUid: String(tr.fromOwnerId),
+          content: `${String(tr.targetAdminName || 'Администратор')} отказался(ась) от прав владельца ${typeGenLabel} „${String(chat.name || '')}“.\n${nextPrompt}`,
+          lastPreviewText: `${String(tr.targetAdminName || 'Администратор')} отказался(ась) от прав`,
+          msgPrefix: 'msg_tr_dec',
+          transferId,
+          transferChatId: chatId,
+          transferChatName: String(chat.name || ''),
+          transferChatType: tr.chatType === 'channel' ? 'channel' : 'group',
+          transferFromOwnerId: String(tr.fromOwnerId),
+          transferTargetAdminUid: verified.uid,
+          transferExpiresAtMs: Number(tr.expiresAtMs || 0),
+        });
+
+        return jsonResponse({
+          ok: true,
+          status: 'declined',
+          transfer: {
+            ...tr,
+            status: 'declined',
+            declinedAdminIds: nextDeclined,
+            resolvedAtMs: nowMs,
+          },
+          declinedAdminIds: nextDeclined,
+          remainingAdmins,
+        });
+      }
+
+      // Decision === 'accept' -> Atomic concurrency lock on transfer doc AND chat doc
+      await db.setDoc(
+        `ownership_transfers/${transferId}`,
+        {
+          status: 'accepted',
+          resolvedAtMs: nowMs,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['status', 'resolvedAtMs', 'updatedAt'],
+        trMeta.updateTime ? { updateTime: trMeta.updateTime } : undefined
+      );
+
+      const oldOwnerUid = String(tr.fromOwnerId);
+      const oldOwnerMemberDoc = await db.getDoc(`chats/${chatId}/members/${oldOwnerUid}`);
+      const nextMembersCount = Math.max(
+        1,
+        Number(chat.membersCount || 1) - (oldOwnerMemberDoc ? 1 : 0)
+      );
+
+      try {
+        await db.setDoc(
+          `chats/${chatId}`,
+          {
+            ownerId: verified.uid,
+            activeTransferId: '',
+            membersCount: nextMembersCount,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['ownerId', 'activeTransferId', 'membersCount', 'updatedAt'],
+          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+        );
+      } catch (err) {
+        await db
+          .setDoc(
+            `ownership_transfers/${transferId}`,
+            {
+              status: 'superseded',
+              resolvedAtMs: Date.now(),
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'resolvedAtMs', 'updatedAt']
+          )
+          .catch(() => {});
+        throw err;
+      }
+
+      // Promote new owner & remove previous owner membership (all messages, members, files & settings stay intact)
+      await db.setDoc(
+        `chats/${chatId}/members/${verified.uid}`,
+        { role: 'owner' },
+        ['role']
+      );
+
+      const newOwnerMem = await db.getDoc(`users/${verified.uid}/memberships/${chatId}`);
+      await db.setDoc(
+        `users/${verified.uid}/memberships/${chatId}`,
+        {
+          userId: verified.uid,
+          chatId,
+          role: 'owner',
+          isPinned: Boolean(newOwnerMem?.isPinned),
+          isMuted: Boolean(newOwnerMem?.isMuted),
+          isArchived: Boolean(newOwnerMem?.isArchived),
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: newOwnerMem?.joinedAt || SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        newOwnerMem ? ['role', 'isHidden', 'hasLeft', 'updatedAt'] : undefined
+      );
+
+      await db.deleteDoc(`chats/${chatId}/members/${oldOwnerUid}`);
+      await db.deleteDoc(`users/${oldOwnerUid}/memberships/${chatId}`);
+
+      await Promise.all([
+        ensureAndSendChannelsBotMessage({
+          db,
+          recipientUid: oldOwnerUid,
+          content: `${String(tr.targetAdminName || 'Новый владелец')} принял(а) права владельца ${typeGenLabel} „${String(chat.name || '')}“. Вы покинули ${typeAccLabel}.`,
+          lastPreviewText: `Права владельца „${String(chat.name || '')}“ переданы`,
+          msgPrefix: 'msg_tr_acc_old',
+          transferId,
+          transferChatId: chatId,
+          transferChatName: String(chat.name || ''),
+          transferChatType: tr.chatType === 'channel' ? 'channel' : 'group',
+          transferFromOwnerId: oldOwnerUid,
+          transferTargetAdminUid: verified.uid,
+        }),
+        ensureAndSendChannelsBotMessage({
+          db,
+          recipientUid: verified.uid,
+          content: `Вы стали владельцем ${typeGenLabel} „${String(chat.name || '')}“. Все сообщения, участники и настройки сохранены.`,
+          lastPreviewText: `Вы стали владельцем „${String(chat.name || '')}“`,
+          msgPrefix: 'msg_tr_acc_new',
+          transferId,
+          transferChatId: chatId,
+          transferChatName: String(chat.name || ''),
+          transferChatType: tr.chatType === 'channel' ? 'channel' : 'group',
+          transferFromOwnerId: oldOwnerUid,
+          transferTargetAdminUid: verified.uid,
+        }),
+      ]);
+
+      return jsonResponse({
+        ok: true,
+        status: 'accepted',
+        transfer: {
+          ...tr,
+          status: 'accepted',
+          resolvedAtMs: nowMs,
+        },
+        chat: {
+          ...chat,
+          ownerId: verified.uid,
+          activeTransferId: '',
+          membersCount: nextMembersCount,
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/ownership-transfer/cancel
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/ownership-transfer/cancel') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const chatId = String(body.chatId || '').trim();
+      const bodyTransferId = String(body.transferId || '').trim();
+      if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+      }
+
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Чат не найден' }, 404);
+      }
+      if (String(chatMeta.data.ownerId || '') !== verified.uid) {
+        return jsonResponse({ error: 'Только текущий владелец может отменить предложение' }, 403);
+      }
+
+      const targetTransferId = bodyTransferId || String(chatMeta.data.activeTransferId || '');
+      if (targetTransferId) {
+        const trMeta = await readDocWithMeta(db, `ownership_transfers/${targetTransferId}`);
+        if (trMeta && trMeta.data.status === 'pending') {
+          await db.setDoc(
+            `ownership_transfers/${targetTransferId}`,
+            {
+              status: 'cancelled',
+              resolvedAtMs: Date.now(),
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['status', 'resolvedAtMs', 'updatedAt'],
+            trMeta.updateTime ? { updateTime: trMeta.updateTime } : undefined
+          );
+        }
+      }
+
+      if (chatMeta.data.activeTransferId) {
+        await db.setDoc(
+          `chats/${chatId}`,
+          {
+            activeTransferId: '',
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['activeTransferId', 'updatedAt'],
+          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+        );
+      }
+
+      return jsonResponse({ ok: true, status: 'cancelled' });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/ownership-transfer/expire
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/ownership-transfer/expire') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const transferId = String(body.transferId || '').trim();
+      if (!transferId || !/^[a-zA-Z0-9_-]{1,128}$/.test(transferId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор предложения' }, 400);
+      }
+
+      const trMeta = await readDocWithMeta(db, `ownership_transfers/${transferId}`);
+      if (!trMeta) {
+        return jsonResponse({ error: 'Предложение не найдено' }, 404);
+      }
+      const tr = trMeta.data;
+      if (tr.fromOwnerId !== verified.uid && tr.targetAdminUid !== verified.uid) {
+        return jsonResponse({ error: 'Нет доступа к этому предложению' }, 403);
+      }
+      const chatMeta = await readDocWithMeta(db, `chats/${String(tr.chatId)}`);
+      const res = await expireTransferIfOverdue({
+        db,
+        transferId,
+        transferMeta: trMeta,
+        chatMeta,
+        nowMs: Date.now(),
+      });
+      return jsonResponse({
+        ok: true,
+        expired: res.expired,
+        transfer: res.transfer,
+        remainingAdmins: res.remainingAdmins,
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/invite/rotate (Create or regenerate invite link & QR)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/invite/rotate') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const chatId = String(body.chatId || '').trim();
+      if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+      }
+
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Канал или группа не найдены' }, 404);
+      }
+      const chat = chatMeta.data;
+      if (chat.type !== 'group' && chat.type !== 'channel') {
+        return jsonResponse({ error: 'Ссылки-приглашения доступны только для групп и каналов' }, 400);
+      }
+      const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+      const isAdmin =
+        chat.ownerId === verified.uid ||
+        callerMember?.role === 'owner' ||
+        callerMember?.role === 'admin';
+      if (!isAdmin) {
+        return jsonResponse({ error: 'Только владелец или администратор могут управлять ссылкой' }, 403);
+      }
+
+      const admins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
+      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+
+      const oldInviteCode = String(chat.inviteCode || '').trim();
+      const shouldRotate = !oldInviteCode || body.forceNew !== false;
+      if (oldInviteCode && shouldRotate) {
+        await db
+          .setDoc(
+            `chat_invites/${oldInviteCode}`,
+            { isActive: false, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+            ['isActive', 'updatedAt']
+          )
+          .catch(() => {});
+      }
+
+      const inviteCode = shouldRotate
+        ? `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`
+        : oldInviteCode;
+      const nextJoinByRequest =
+        typeof body.joinByRequest === 'boolean'
+          ? body.joinByRequest
+          : typeof chat.joinByRequest === 'boolean'
+          ? chat.joinByRequest
+          : chat.visibility === 'private';
+
+      const inviteDoc: Record<string, unknown> = {
+        inviteCode,
+        chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        name: String(chat.name || 'Чат').slice(0, 100),
+        description: String(chat.description || '').slice(0, 500),
+        avatarUrl: String(chat.avatarUrl || '').slice(0, 2000),
+        visibility: chat.visibility === 'private' ? 'private' : 'public',
+        joinByRequest: nextJoinByRequest,
+        membersCount: Number(chat.membersCount || 1),
+        ownerId: String(chat.ownerId),
+        adminIds,
+        createdBy: verified.uid,
+        isActive: true,
+        createdAt: SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+
+      await db.setDoc(`chat_invites/${inviteCode}`, inviteDoc);
+      await db.setDoc(
+        `chats/${chatId}`,
+        {
+          inviteCode,
+          joinByRequest: nextJoinByRequest,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['inviteCode', 'joinByRequest', 'updatedAt'],
+        chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+      );
+
+      return jsonResponse({
+        ok: true,
+        inviteCode,
+        joinByRequest: nextJoinByRequest,
+        invite: {
+          ...inviteDoc,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/settings/update (Update group/channel visibility & joinByRequest)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/settings/update') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const chatId = String(body.chatId || '').trim();
+      if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
+      }
+
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Канал или группа не найдены' }, 404);
+      }
+      const chat = chatMeta.data;
+      if (chat.type !== 'group' && chat.type !== 'channel') {
+        return jsonResponse({ error: 'Настройки доступа доступны только для групп и каналов' }, 400);
+      }
+
+      const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+      const isAdmin =
+        chat.ownerId === verified.uid ||
+        callerMember?.role === 'owner' ||
+        callerMember?.role === 'admin';
+      if (!isAdmin) {
+        return jsonResponse({ error: 'Только владелец или администратор могут менять настройки чата' }, 403);
+      }
+
+      const nextVisibility: 'public' | 'private' =
+        body.visibility === 'public' || body.visibility === 'private'
+          ? body.visibility
+          : chat.visibility === 'private'
+          ? 'private'
+          : 'public';
+
+      let nextJoinByRequest: boolean;
+      if (typeof body.joinByRequest === 'boolean') {
+        nextJoinByRequest = nextVisibility === 'public' ? false : body.joinByRequest;
+      } else if (nextVisibility === 'public') {
+        nextJoinByRequest = false;
+      } else if (chat.visibility === 'public' && nextVisibility === 'private') {
+        nextJoinByRequest = true;
+      } else {
+        nextJoinByRequest =
+          typeof chat.joinByRequest === 'boolean' ? chat.joinByRequest : true;
+      }
+
+      const nextName =
+        typeof body.name === 'string' && body.name.trim()
+          ? body.name.trim().slice(0, 100)
+          : String(chat.name || 'Чат').slice(0, 100);
+      const nextDescription =
+        typeof body.description === 'string'
+          ? body.description.trim().slice(0, 500)
+          : String(chat.description || '').slice(0, 500);
+
+      const inviteCode =
+        String(chat.inviteCode || '').trim() ||
+        `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
+
+      await db.setDoc(
+        `chats/${chatId}`,
+        {
+          name: nextName,
+          description: nextDescription,
+          visibility: nextVisibility,
+          joinByRequest: nextJoinByRequest,
+          inviteCode,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['name', 'description', 'visibility', 'joinByRequest', 'inviteCode', 'updatedAt'],
+        chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+      );
+
+      const admins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
+      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+
+      const existingInvite = await db.getDoc(`chat_invites/${inviteCode}`);
+      const inviteDoc: Record<string, unknown> = {
+        inviteCode,
+        chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        name: nextName,
+        description: nextDescription,
+        avatarUrl: String(chat.avatarUrl || '').slice(0, 2000),
+        visibility: nextVisibility,
+        joinByRequest: nextJoinByRequest,
+        membersCount: Number(chat.membersCount || 1),
+        ownerId: String(chat.ownerId),
+        adminIds,
+        createdBy: String(existingInvite?.createdBy || verified.uid),
+        isActive: true,
+        createdAt: existingInvite?.createdAt || SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+      await db.setDoc(`chat_invites/${inviteCode}`, inviteDoc);
+
+      return jsonResponse({
+        ok: true,
+        chat: {
+          chatId,
+          name: nextName,
+          description: nextDescription,
+          visibility: nextVisibility,
+          joinByRequest: nextJoinByRequest,
+          inviteCode,
+        },
+        invite: {
+          ...inviteDoc,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/join-requests/submit (Join directly OR submit request)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/join-requests/submit') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const chatIdParam = String(body.chatId || '').trim();
+      const inviteCodeParam = String(body.inviteCode || '').trim();
+      const messageText = String(body.message || '').trim().slice(0, 300);
+
+      let inviteDoc: Record<string, any> | null = null;
+      if (inviteCodeParam) {
+        inviteDoc = await db.getDoc(`chat_invites/${inviteCodeParam}`);
+      }
+      const targetChatId = String(inviteDoc?.chatId || chatIdParam || '').trim();
+      if (!targetChatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetChatId)) {
+        return jsonResponse({ error: 'Некорректная ссылка или идентификатор чата' }, 400);
+      }
+
+      const chatMeta = await readDocWithMeta(db, `chats/${targetChatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Канал или группа не найдены' }, 404);
+      }
+      const chat = chatMeta.data;
+      if (chat.type !== 'group' && chat.type !== 'channel') {
+        return jsonResponse({ error: 'Недоступно для личных диалогов' }, 400);
+      }
+      if (chat.visibility === 'private') {
+        if (!inviteDoc || inviteDoc.chatId !== targetChatId || inviteDoc.isActive !== true) {
+          return jsonResponse({ error: 'Для закрытого чата нужна действующая ссылка-приглашение' }, 403);
+        }
+        if (chat.inviteCode && String(chat.inviteCode) !== String(inviteDoc.inviteCode)) {
+          return jsonResponse({ error: 'Ссылка-приглашение устарела' }, 410);
+        }
+      } else if (inviteDoc && (inviteDoc.chatId !== targetChatId || inviteDoc.isActive === false)) {
+        return jsonResponse({ error: 'Эта ссылка-приглашение недействительна или отозвана' }, 410);
+      }
+
+      const existingMem = await db.getDoc(`chats/${targetChatId}/members/${verified.uid}`);
+      if (existingMem) {
+        await db
+          .setDoc(
+            `users/${verified.uid}/memberships/${targetChatId}`,
+            {
+              isHidden: false,
+              hasLeft: false,
+              updatedAt: SERVER_TIMESTAMP_SENTINEL,
+            },
+            ['isHidden', 'hasLeft', 'updatedAt']
+          )
+          .catch(() => {});
+        return jsonResponse({ ok: true, mode: 'already_member', chatId: targetChatId });
+      }
+
+      const userPub = await db.getDoc(`users/${verified.uid}`);
+      const displayName = String(userPub?.displayName || body.displayName || 'Пользователь').slice(0, 80);
+      const username = String(userPub?.username || body.username || 'user').slice(0, 40);
+      const avatarUrl = String(userPub?.avatarUrl || body.avatarUrl || '').slice(0, 2000);
+
+      const requiresApproval =
+        typeof chat.joinByRequest === 'boolean'
+          ? chat.joinByRequest
+          : chat.visibility === 'private';
+
+      if (!requiresApproval) {
+        await db.setDoc(`chats/${targetChatId}/members/${verified.uid}`, {
+          chatId: targetChatId,
+          userId: verified.uid,
+          role: 'member',
+          displayName,
+          avatarUrl,
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        await db.setDoc(`users/${verified.uid}/memberships/${targetChatId}`, {
+          userId: verified.uid,
+          chatId: targetChatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        const nextCount = Number(chat.membersCount || 1) + 1;
+        await db.setDoc(
+          `chats/${targetChatId}`,
+          {
+            membersCount: nextCount,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          },
+          ['membersCount', 'updatedAt'],
+          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+        );
+        if (chat.inviteCode) {
+          await db
+            .setDoc(
+              `chat_invites/${String(chat.inviteCode)}`,
+              { membersCount: nextCount, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+              ['membersCount', 'updatedAt']
+            )
+            .catch(() => {});
+        }
+        return jsonResponse({ ok: true, mode: 'joined', chatId: targetChatId }, 201);
+      }
+
+      const admins = await listEligibleAdminMembers(db, targetChatId, String(chat.ownerId));
+      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+      const requestId = `${targetChatId}_${verified.uid}`;
+      const existingReq = await db.getDoc(`chat_join_requests/${requestId}`);
+      if (existingReq && existingReq.status === 'pending') {
+        return jsonResponse({
+          ok: true,
+          mode: 'requested',
+          chatId: targetChatId,
+          request: existingReq,
+        });
+      }
+
+      const reqDoc: Record<string, unknown> = {
+        requestId,
+        chatId: targetChatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        chatName: String(chat.name || 'Чат').slice(0, 100),
+        chatOwnerId: String(chat.ownerId),
+        adminIds,
+        userId: verified.uid,
+        displayName,
+        username,
+        avatarUrl,
+        inviteCode: String(inviteDoc?.inviteCode || chat.inviteCode || ''),
+        message: messageText,
+        status: 'pending',
+        createdAt: existingReq?.createdAt || SERVER_TIMESTAMP_SENTINEL,
+        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+      };
+      await db.setDoc(`chat_join_requests/${requestId}`, reqDoc);
+      return jsonResponse({
+        ok: true,
+        mode: 'requested',
+        chatId: targetChatId,
+        request: {
+          ...reqDoc,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        },
+      }, 201);
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/chats/join-requests/review (Admin approves or rejects request)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/chats/join-requests/review') {
+      const { db, projectId } = await getAdminContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const requestId = String(body.requestId || '').trim();
+      const decision = String(body.decision || body.action || '').trim();
+      if (!requestId || !/^[a-zA-Z0-9_-]{3,260}$/.test(requestId)) {
+        return jsonResponse({ error: 'Некорректный идентификатор заявки' }, 400);
+      }
+      if (decision !== 'approve' && decision !== 'reject') {
+        return jsonResponse({ error: 'Укажите решение: approve или reject' }, 400);
+      }
+
+      const reqMeta = await readDocWithMeta(db, `chat_join_requests/${requestId}`);
+      if (!reqMeta) {
+        return jsonResponse({ error: 'Заявка не найдена' }, 404);
+      }
+      const reqDoc = reqMeta.data;
+      const chatId = String(reqDoc.chatId);
+      const chatMeta = await readDocWithMeta(db, `chats/${chatId}`);
+      if (!chatMeta) {
+        return jsonResponse({ error: 'Чат не найден' }, 404);
+      }
+      const chat = chatMeta.data;
+      const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
+      const isAdmin =
+        chat.ownerId === verified.uid ||
+        callerMember?.role === 'owner' ||
+        callerMember?.role === 'admin';
+      if (!isAdmin) {
+        return jsonResponse({ error: 'Только владелец или администратор могут рассматривать заявки' }, 403);
+      }
+      if (reqDoc.status !== 'pending') {
+        return jsonResponse({ error: 'Эта заявка уже рассмотрена', code: 'REQUEST_ALREADY_REVIEWED' }, 409);
+      }
+
+      const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+      await db.setDoc(
+        `chat_join_requests/${requestId}`,
+        {
+          status: nextStatus,
+          reviewedBy: verified.uid,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['status', 'reviewedBy', 'updatedAt'],
+        reqMeta.updateTime ? { updateTime: reqMeta.updateTime } : undefined
+      );
+
+      let nextMembersCount = Number(chat.membersCount || 1);
+      if (decision === 'approve') {
+        const applicantUid = String(reqDoc.userId);
+        const existingMem = await db.getDoc(`chats/${chatId}/members/${applicantUid}`);
+        await db.setDoc(`chats/${chatId}/members/${applicantUid}`, {
+          chatId,
+          userId: applicantUid,
+          role: 'member',
+          displayName: String(reqDoc.displayName || 'Участник').slice(0, 80),
+          avatarUrl: String(reqDoc.avatarUrl || '').slice(0, 2000),
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        await db.setDoc(`users/${applicantUid}/memberships/${chatId}`, {
+          userId: applicantUid,
+          chatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        });
+        if (!existingMem) {
+          nextMembersCount = Number(chat.membersCount || 1) + 1;
+          await db.setDoc(
+            `chats/${chatId}`,
+            { membersCount: nextMembersCount, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+            ['membersCount', 'updatedAt']
+          );
+          if (chat.inviteCode) {
+            await db
+              .setDoc(
+                `chat_invites/${String(chat.inviteCode)}`,
+                { membersCount: nextMembersCount, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+                ['membersCount', 'updatedAt']
+              )
+              .catch(() => {});
+          }
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        status: nextStatus,
+        requestId,
+        chatId,
+        membersCount: nextMembersCount,
+      });
     }
 
     return jsonResponse({ error: 'Неизвестный API-маршрут' }, 404);

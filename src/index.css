@@ -285,8 +285,13 @@ body.theme-dark .text-\[\#626D7A\],
 body.theme-dark .text-\[\#656565\],
 body.theme-dark .text-\[\#717B8C\],
 body.theme-dark .text-\[\#7B8494\],
-body.theme-dark .text-\[\#818C99\] {
+body.theme-dark .text-\[\#818C99\],
+body.theme-dark .text-\[\#505965\] {
   color: #949CA8 !important;
+}
+
+body.theme-dark .text-\[\#3B4E66\] {
+  color: #CBD5E1 !important;
 }
 
 body.theme-dark .bg-\[\#EDEFEF\] .bg-white,
@@ -294,6 +299,36 @@ body.theme-dark .bg-\[\#F3F5F8\] .bg-white,
 body.theme-dark .bg-\[\#F6F7F9\] .bg-white,
 body.theme-dark .bg-\[\#F0F2F5\] .bg-white {
   background-color: #2E333D !important;
+}
+
+body.theme-dark .bg-amber-50 {
+  background-color: rgba(245, 158, 11, 0.14) !important;
+}
+body.theme-dark .hover\:bg-amber-50:hover {
+  background-color: rgba(245, 158, 11, 0.2) !important;
+}
+body.theme-dark .text-amber-700,
+body.theme-dark .text-amber-800 {
+  color: #FBBF24 !important;
+}
+
+body.theme-dark .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+body.theme-dark .text-emerald-700 {
+  color: #34D399 !important;
+}
+
+body.theme-dark .bg-rose-50,
+body.theme-dark .bg-rose-100,
+body.theme-dark .bg-red-50,
+body.theme-dark .bg-red-100 {
+  background-color: rgba(244, 63, 94, 0.16) !important;
+}
+body.theme-dark .text-rose-700,
+body.theme-dark .text-red-700,
+body.theme-dark .text-red-600 {
+  color: #FB7185 !important;
 }
 
 body.theme-dark .text-\[\#0077FF\] {

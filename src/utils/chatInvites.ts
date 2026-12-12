@@ -1,0 +1,1140 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+} from 'firebase/firestore';
+import { auth, db } from '../firebase';
+import { Chat, ChatInvite, ChatJoinRequest, ChatMember, UserPublic, VisibilityType } from '../types';
+import { resolveApiUrl } from './api';
+
+const LOCAL_INVITES_KEY = 'mender_local_chat_invites_v1';
+const LOCAL_REQUESTS_KEY = 'mender_local_join_requests_v1';
+
+export function extractInviteCodeFromInput(rawInput: string): string {
+  const trimmed = String(rawInput || '').trim();
+  if (!trimmed) return '';
+
+  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/?') || trimmed.includes('invite=')) {
+    try {
+      const normalizedUrl = trimmed.startsWith('/?')
+        ? `https://mender.app${trimmed}`
+        : trimmed.startsWith('?')
+        ? `https://mender.app/${trimmed}`
+        : /^https?:\/\//i.test(trimmed)
+        ? trimmed
+        : `https://mender.app/?${trimmed.replace(/^\?/, '')}`;
+      const parsed = new URL(normalizedUrl);
+      const fromInvite = parsed.searchParams.get('invite') || parsed.searchParams.get('code');
+      if (fromInvite && /^[a-zA-Z0-9_-]{4,128}$/.test(fromInvite.trim())) {
+        return fromInvite.trim();
+      }
+    } catch {
+      // fallback to regex below
+    }
+    const match = trimmed.match(/[?&](?:invite|code)=([a-zA-Z0-9_-]{4,128})/i);
+    if (match?.[1]) {
+      return match[1];
+    }
+  }
+
+  return /^[a-zA-Z0-9_-]{4,128}$/.test(trimmed) ? trimmed : '';
+}
+
+export function buildInviteShareUrl(inviteCode: string): string {
+  const origin =
+    typeof window !== 'undefined' && window.location?.origin
+      ? window.location.origin
+      : 'https://mender-sigma.vercel.app';
+  return `${origin}/?invite=${encodeURIComponent(inviteCode)}`;
+}
+
+export function buildDirectUserInviteCode(uid: string): string {
+  const clean = String(uid || '').trim();
+  return clean ? `u_${clean}` : '';
+}
+
+export function buildDirectChatIdForPair(uidA: string, uidB: string): string {
+  const sorted = [String(uidA || '').trim(), String(uidB || '').trim()].sort();
+  return `dm_${sorted[0].slice(0, 20)}_${sorted[1].slice(0, 20)}`;
+}
+
+export function saveDirectUserInviteHint(params: {
+  uid: string;
+  displayName?: string;
+  username?: string;
+  avatarUrl?: string;
+  bio?: string;
+  viewerUid?: string;
+}): ChatInvite | null {
+  const targetUid = String(params.uid || '').trim();
+  if (!targetUid) return null;
+  const code = buildDirectUserInviteCode(targetUid);
+  const viewerUid = String(params.viewerUid || targetUid).trim();
+  const displayName = String(params.displayName || params.username || 'Пользователь').trim();
+  const username = String(params.username || 'user').trim();
+  const invite: ChatInvite = {
+    inviteCode: code,
+    chatId: buildDirectChatIdForPair(viewerUid, targetUid),
+    chatType: 'direct',
+    name: displayName,
+    targetUsername: username,
+    description: String(params.bio || `@${username}`),
+    avatarUrl: String(params.avatarUrl || ''),
+    visibility: 'private',
+    joinByRequest: false,
+    membersCount: 2,
+    ownerId: targetUid,
+    adminIds: [targetUid],
+    createdBy: targetUid,
+    isActive: true,
+  };
+  saveLocalInviteRecord(invite);
+  return invite;
+}
+
+export function generateInviteCode(): string {
+  const randPart =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID().replace(/-/g, '').slice(0, 10)
+      : Math.random().toString(36).slice(2, 12);
+  return `inv_${Date.now().toString(36)}_${randPart}`;
+}
+
+function readLocalInvitesMap(): Record<string, ChatInvite> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_INVITES_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, ChatInvite>) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveLocalInviteRecord(invite: ChatInvite): void {
+  if (typeof window === 'undefined' || !invite?.inviteCode) return;
+  try {
+    const map = readLocalInvitesMap();
+    map[invite.inviteCode] = invite;
+    localStorage.setItem(LOCAL_INVITES_KEY, JSON.stringify(map));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function deactivateLocalInvitesForChat(chatId: string, exceptCode?: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const map = readLocalInvitesMap();
+    let changed = false;
+    for (const key of Object.keys(map)) {
+      if (map[key]?.chatId === chatId && key !== exceptCode && map[key].isActive !== false) {
+        map[key] = { ...map[key], isActive: false };
+        changed = true;
+      }
+    }
+    if (changed) {
+      localStorage.setItem(LOCAL_INVITES_KEY, JSON.stringify(map));
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readLocalRequestsMap(): Record<string, ChatJoinRequest & { createdAtMs?: number }> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem(LOCAL_REQUESTS_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, ChatJoinRequest & { createdAtMs?: number }>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalRequestsMap(map: Record<string, ChatJoinRequest & { createdAtMs?: number }>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(LOCAL_REQUESTS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function isServerFallbackCondition(status: number, payload: any): boolean {
+  if (status === 503 || status === 502 || status === 500 || status === 404) return true;
+  const msg = String(payload?.error || '');
+  return (
+    msg.includes('SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED') ||
+    msg.includes('Не удалось') === false && msg.includes('SERVICE_ACCOUNT')
+  );
+}
+
+export function emitChatUpdatedEvent(detail: {
+  chatId: string;
+  visibility?: VisibilityType;
+  joinByRequest?: boolean;
+  inviteCode?: string;
+  membersCount?: number;
+  name?: string;
+  description?: string;
+}) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('mender:chat-updated', { detail }));
+}
+
+export function emitJoinRequestsUpdatedEvent(chatId: string) {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new CustomEvent('mender:join-requests-updated', { detail: { chatId } }));
+}
+
+export interface ResolvedInvitePreview {
+  invite: ChatInvite;
+  isMember: boolean;
+  myRole: string | null;
+  existingRequest: ChatJoinRequest | null;
+}
+
+export async function resolveChatInvitePreview(params: {
+  codeOrUrl: string;
+  localChatHint?: Chat | null;
+  localUsersHint?: UserPublic[];
+  currentUid?: string;
+  isMemberHint?: boolean;
+  hasCloudAuth: boolean;
+}): Promise<ResolvedInvitePreview> {
+  const code = extractInviteCodeFromInput(params.codeOrUrl);
+  if (!code) {
+    throw new Error('Некорректная ссылка-приглашение или QR-код');
+  }
+
+  let apiErrorStatus = 0;
+  let apiErrorBody: any = null;
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl(`/api/chats/invite?code=${encodeURIComponent(code)}`), {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.invite) {
+        saveLocalInviteRecord(data.invite as ChatInvite);
+        return {
+          invite: data.invite as ChatInvite,
+          isMember: Boolean(data.isMember),
+          myRole: data.myRole || null,
+          existingRequest: data.existingRequest || null,
+        };
+      }
+      apiErrorStatus = res.status;
+      apiErrorBody = data;
+      // Only stop immediately for explicit non-fallback errors (e.g. revoked 410 or 400)
+      if (res.status === 410 || res.status === 400) {
+        throw new Error(data?.error || 'Эта ссылка-приглашение устарела или отозвана');
+      }
+    }
+  } catch (err: any) {
+    if (apiErrorStatus === 410 || apiErrorStatus === 400) {
+      throw err;
+    }
+  }
+
+  // Direct-chat QR invite resolution (u_<uid>)
+  if (code.startsWith('u_') && code.length > 4) {
+    const targetUid = code.slice(2).trim();
+    const myUid = params.currentUid || targetUid;
+    const dmChatId = buildDirectChatIdForPair(myUid, targetUid);
+
+    if (params.hasCloudAuth && auth.currentUser) {
+      try {
+        const userSnap = await getDoc(doc(db, 'users', targetUid));
+        if (userSnap.exists()) {
+          const uData = userSnap.data() as UserPublic;
+          const existingDm = await getDoc(doc(db, 'chats', dmChatId)).catch(() => null);
+          const builtDirect: ChatInvite = {
+            inviteCode: code,
+            chatId: dmChatId,
+            chatType: 'direct',
+            name: String(uData.displayName || uData.username || 'Пользователь'),
+            targetUsername: String(uData.username || 'user'),
+            description: String(uData.bio || `@${uData.username || 'user'}`),
+            avatarUrl: String(uData.avatarUrl || ''),
+            visibility: 'private',
+            joinByRequest: false,
+            membersCount: 2,
+            ownerId: targetUid,
+            adminIds: [targetUid],
+            createdBy: targetUid,
+            isActive: true,
+          };
+          saveLocalInviteRecord(builtDirect);
+          return {
+            invite: builtDirect,
+            isMember: Boolean(existingDm?.exists()),
+            myRole: existingDm?.exists() ? 'member' : null,
+            existingRequest: null,
+          };
+        }
+      } catch {
+        // fall through to localUsersHint / localInvites
+      }
+    }
+
+    const hintedUser = params.localUsersHint?.find(u => u.uid === targetUid);
+    if (hintedUser) {
+      const builtDirect: ChatInvite = {
+        inviteCode: code,
+        chatId: dmChatId,
+        chatType: 'direct',
+        name: String(hintedUser.displayName || hintedUser.username || 'Пользователь'),
+        targetUsername: String(hintedUser.username || 'user'),
+        description: String(hintedUser.bio || `@${hintedUser.username || 'user'}`),
+        avatarUrl: String(hintedUser.avatarUrl || ''),
+        visibility: 'private',
+        joinByRequest: false,
+        membersCount: 2,
+        ownerId: targetUid,
+        adminIds: [targetUid],
+        createdBy: targetUid,
+        isActive: true,
+      };
+      saveLocalInviteRecord(builtDirect);
+      return {
+        invite: builtDirect,
+        isMember: false,
+        myRole: null,
+        existingRequest: null,
+      };
+    }
+  }
+
+  // Client Firestore fallback (used when backend returns 503 or lacks SA credentials or offline)
+  if (params.hasCloudAuth && auth.currentUser && params.currentUid) {
+    const myUid = params.currentUid;
+    let inviteDoc: ChatInvite | null = null;
+    let chatDoc: Chat | null = null;
+
+    try {
+      const invSnap = await getDoc(doc(db, 'chat_invites', code));
+      if (invSnap.exists()) {
+        inviteDoc = invSnap.data() as ChatInvite;
+      }
+    } catch {
+      // ignore read failure
+    }
+
+    if (inviteDoc) {
+      if (inviteDoc.isActive === false) {
+        throw new Error('Эта ссылка-приглашение была отозвана администратором');
+      }
+      try {
+        const cSnap = await getDoc(doc(db, 'chats', inviteDoc.chatId));
+        if (cSnap.exists()) {
+          chatDoc = cSnap.data() as Chat;
+        }
+      } catch {
+        // Private chats deny getDoc before membership; inviteDoc already contains preview
+      }
+      if (chatDoc?.inviteCode && chatDoc.inviteCode !== inviteDoc.inviteCode) {
+        throw new Error('Эта ссылка-приглашение устарела');
+      }
+    } else {
+      // Fallback lookup by raw chatId (for public chats or existing members/owners)
+      const targetChatId = params.localChatHint?.chatId || code;
+      try {
+        const cSnap = await getDoc(doc(db, 'chats', targetChatId));
+        if (cSnap.exists()) {
+          chatDoc = cSnap.data() as Chat;
+        }
+      } catch {
+        chatDoc = params.localChatHint || null;
+      }
+
+      if (chatDoc && (chatDoc.type === 'group' || chatDoc.type === 'channel')) {
+        if (chatDoc.inviteCode) {
+          try {
+            const linkedInv = await getDoc(doc(db, 'chat_invites', chatDoc.inviteCode));
+            if (linkedInv.exists()) {
+              inviteDoc = linkedInv.data() as ChatInvite;
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    const effectiveChat = chatDoc || params.localChatHint || null;
+    if (inviteDoc || (effectiveChat && (effectiveChat.type === 'group' || effectiveChat.type === 'channel'))) {
+      const resolvedChatId = String(inviteDoc?.chatId || effectiveChat?.chatId || code);
+      let isMember = Boolean(params.isMemberHint);
+      let myRole: string | null = null;
+      let existingRequest: ChatJoinRequest | null = null;
+
+      try {
+        const memSnap = await getDoc(doc(db, 'chats', resolvedChatId, 'members', myUid));
+        if (memSnap.exists()) {
+          isMember = true;
+          myRole = (memSnap.data() as ChatMember).role;
+        } else if ((effectiveChat?.ownerId || inviteDoc?.ownerId) === myUid) {
+          isMember = true;
+          myRole = 'owner';
+        }
+      } catch {
+        if ((effectiveChat?.ownerId || inviteDoc?.ownerId) === myUid) {
+          isMember = true;
+          myRole = 'owner';
+        }
+      }
+
+      try {
+        const reqSnap = await getDoc(doc(db, 'chat_join_requests', `${resolvedChatId}_${myUid}`));
+        if (reqSnap.exists()) {
+          existingRequest = reqSnap.data() as ChatJoinRequest;
+        }
+      } catch {
+        // ignore if non-existent
+      }
+
+      const resolvedVisibility: VisibilityType =
+        (effectiveChat?.visibility || inviteDoc?.visibility) === 'private' ? 'private' : 'public';
+      const resolvedJoinByRequest =
+        typeof effectiveChat?.joinByRequest === 'boolean'
+          ? effectiveChat.joinByRequest
+          : typeof inviteDoc?.joinByRequest === 'boolean'
+          ? inviteDoc.joinByRequest
+          : resolvedVisibility === 'private';
+
+      const builtInvite: ChatInvite = {
+        inviteCode: String(inviteDoc?.inviteCode || effectiveChat?.inviteCode || resolvedChatId),
+        chatId: resolvedChatId,
+        chatType:
+          (effectiveChat?.type || inviteDoc?.chatType) === 'channel' ? 'channel' : 'group',
+        name: String(effectiveChat?.name || inviteDoc?.name || 'Чат'),
+        description: String(effectiveChat?.description || inviteDoc?.description || ''),
+        avatarUrl: String(effectiveChat?.avatarUrl || inviteDoc?.avatarUrl || ''),
+        visibility: resolvedVisibility,
+        joinByRequest: resolvedJoinByRequest,
+        membersCount: Number(effectiveChat?.membersCount || inviteDoc?.membersCount || 1),
+        ownerId: String(effectiveChat?.ownerId || inviteDoc?.ownerId || ''),
+        adminIds: inviteDoc?.adminIds || [String(effectiveChat?.ownerId || myUid)],
+        createdBy: String(inviteDoc?.createdBy || effectiveChat?.ownerId || myUid),
+        isActive: true,
+      };
+      saveLocalInviteRecord(builtInvite);
+      return {
+        invite: builtInvite,
+        isMember,
+        myRole,
+        existingRequest,
+      };
+    }
+  }
+
+  // Local / Offline storage fallback
+  const localInvites = readLocalInvitesMap();
+  const localInv =
+    localInvites[code] ||
+    Object.values(localInvites).find(inv => inv.chatId === code && inv.isActive !== false) ||
+    null;
+  if (localInv) {
+    if (localInv.isActive === false) {
+      throw new Error('Эта ссылка-приглашение была отозвана администратором');
+    }
+    const reqs = readLocalRequestsMap();
+    const myReq = params.currentUid ? reqs[`${localInv.chatId}_${params.currentUid}`] || null : null;
+    return {
+      invite: localInv,
+      isMember: Boolean(params.isMemberHint || (params.currentUid && localInv.ownerId === params.currentUid)),
+      myRole: params.currentUid && localInv.ownerId === params.currentUid ? 'owner' : null,
+      existingRequest: myReq,
+    };
+  }
+
+  if (params.localChatHint && (params.localChatHint.type === 'group' || params.localChatHint.type === 'channel')) {
+    const c = params.localChatHint;
+    const inv: ChatInvite = {
+      inviteCode: c.inviteCode || c.chatId,
+      chatId: c.chatId,
+      chatType: c.type === 'channel' ? 'channel' : 'group',
+      name: c.name,
+      description: c.description || '',
+      avatarUrl: c.avatarUrl || '',
+      visibility: c.visibility === 'private' ? 'private' : 'public',
+      joinByRequest:
+        typeof c.joinByRequest === 'boolean' ? c.joinByRequest : c.visibility === 'private',
+      membersCount: Number(c.membersCount || 1),
+      ownerId: c.ownerId,
+      adminIds: [c.ownerId],
+      createdBy: c.ownerId,
+      isActive: true,
+    };
+    return {
+      invite: inv,
+      isMember: Boolean(params.isMemberHint || c.ownerId === params.currentUid),
+      myRole: c.ownerId === params.currentUid ? 'owner' : null,
+      existingRequest: null,
+    };
+  }
+
+  if (apiErrorStatus && !isServerFallbackCondition(apiErrorStatus, apiErrorBody) && apiErrorBody?.error) {
+    throw new Error(String(apiErrorBody.error));
+  }
+  throw new Error('Ссылка-приглашение недействительна или устарела');
+}
+
+export async function ensureOrRotateChatInvite(params: {
+  chat: Chat;
+  forceNew: boolean;
+  joinByRequest?: boolean;
+  currentUid?: string;
+  members?: ChatMember[];
+  hasCloudAuth: boolean;
+}): Promise<ChatInvite> {
+  const { chat, forceNew, joinByRequest, currentUid, members = [], hasCloudAuth } = params;
+  const effectiveJoinByRequest =
+    typeof joinByRequest === 'boolean'
+      ? joinByRequest
+      : typeof chat.joinByRequest === 'boolean'
+      ? chat.joinByRequest
+      : chat.visibility === 'private';
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/invite/rotate'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          chatId: chat.chatId,
+          forceNew,
+          joinByRequest: effectiveJoinByRequest,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.invite) {
+        saveLocalInviteRecord(data.invite as ChatInvite);
+        emitChatUpdatedEvent({
+          chatId: chat.chatId,
+          inviteCode: data.invite.inviteCode,
+          joinByRequest: data.invite.joinByRequest,
+        });
+        return data.invite as ChatInvite;
+      }
+      if (res.status === 403 || res.status === 400) {
+        throw new Error(data?.error || 'Нет прав для управления ссылкой');
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Нет прав')) throw err;
+  }
+
+  const oldInviteCode = String(chat.inviteCode || '').trim();
+  const shouldGenerateNew = forceNew || !oldInviteCode || oldInviteCode === chat.chatId;
+  const nextInviteCode = shouldGenerateNew ? generateInviteCode() : oldInviteCode;
+  const adminIds = Array.from(
+    new Set([
+      chat.ownerId,
+      ...members.filter(m => m.role === 'owner' || m.role === 'admin').map(m => m.userId),
+    ].filter(Boolean))
+  ).slice(0, 50);
+
+  if (hasCloudAuth && auth.currentUser && currentUid) {
+    if (oldInviteCode && oldInviteCode !== nextInviteCode) {
+      await updateDoc(doc(db, 'chat_invites', oldInviteCode), {
+        isActive: false,
+        updatedAt: serverTimestamp(),
+      }).catch(() => {});
+    }
+
+    const invitePayload = {
+      inviteCode: nextInviteCode,
+      chatId: chat.chatId,
+      chatType: chat.type === 'channel' ? ('channel' as const) : ('group' as const),
+      name: String(chat.name || 'Чат').slice(0, 100),
+      description: String(chat.description || '').slice(0, 500),
+      avatarUrl: String(chat.avatarUrl || '').slice(0, 2000),
+      visibility: chat.visibility === 'private' ? ('private' as const) : ('public' as const),
+      joinByRequest: effectiveJoinByRequest,
+      membersCount: Math.max(1, Number(chat.membersCount || members.length || 1)),
+      ownerId: chat.ownerId,
+      adminIds: adminIds.length > 0 ? adminIds : [chat.ownerId],
+      createdBy: currentUid,
+      isActive: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+
+    await setDoc(doc(db, 'chat_invites', nextInviteCode), invitePayload);
+    await updateDoc(doc(db, 'chats', chat.chatId), {
+      inviteCode: nextInviteCode,
+      joinByRequest: effectiveJoinByRequest,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  const localInvite: ChatInvite = {
+    inviteCode: nextInviteCode,
+    chatId: chat.chatId,
+    chatType: chat.type === 'channel' ? 'channel' : 'group',
+    name: chat.name,
+    description: chat.description || '',
+    avatarUrl: chat.avatarUrl || '',
+    visibility: chat.visibility === 'private' ? 'private' : 'public',
+    joinByRequest: effectiveJoinByRequest,
+    membersCount: Math.max(1, Number(chat.membersCount || members.length || 1)),
+    ownerId: chat.ownerId,
+    adminIds: adminIds.length > 0 ? adminIds : [chat.ownerId],
+    createdBy: currentUid || chat.ownerId,
+    isActive: true,
+  };
+  if (shouldGenerateNew) {
+    deactivateLocalInvitesForChat(chat.chatId, nextInviteCode);
+  }
+  saveLocalInviteRecord(localInvite);
+  emitChatUpdatedEvent({
+    chatId: chat.chatId,
+    inviteCode: nextInviteCode,
+    joinByRequest: effectiveJoinByRequest,
+  });
+  return localInvite;
+}
+
+export async function updateChatAccessSettings(params: {
+  chat: Chat;
+  visibility: VisibilityType;
+  joinByRequest: boolean;
+  currentUid?: string;
+  members?: ChatMember[];
+  hasCloudAuth: boolean;
+}): Promise<{ visibility: VisibilityType; joinByRequest: boolean; inviteCode: string; invite: ChatInvite }> {
+  const { chat, visibility, currentUid, members = [], hasCloudAuth } = params;
+  const effectiveJoinByRequest = visibility === 'public' ? false : Boolean(params.joinByRequest);
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/settings/update'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          chatId: chat.chatId,
+          visibility,
+          joinByRequest: effectiveJoinByRequest,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.chat) {
+        if (data.invite) {
+          saveLocalInviteRecord(data.invite as ChatInvite);
+        }
+        emitChatUpdatedEvent({
+          chatId: chat.chatId,
+          visibility: data.chat.visibility,
+          joinByRequest: data.chat.joinByRequest,
+          inviteCode: data.chat.inviteCode,
+        });
+        return {
+          visibility: data.chat.visibility,
+          joinByRequest: data.chat.joinByRequest,
+          inviteCode: data.chat.inviteCode,
+          invite: data.invite,
+        };
+      }
+      if (res.status === 403 || res.status === 400) {
+        throw new Error(data?.error || 'Не удалось обновить настройки доступа');
+      }
+    }
+  } catch (err: any) {
+    if (err?.message?.includes('Не удалось обновить') || err?.message?.includes('Только владелец')) {
+      throw err;
+    }
+  }
+
+  const inviteCode =
+    chat.inviteCode && chat.inviteCode !== chat.chatId ? chat.inviteCode : generateInviteCode();
+  const adminIds = Array.from(
+    new Set([
+      chat.ownerId,
+      ...members.filter(m => m.role === 'owner' || m.role === 'admin').map(m => m.userId),
+    ].filter(Boolean))
+  ).slice(0, 50);
+
+  if (hasCloudAuth && auth.currentUser && currentUid) {
+    await updateDoc(doc(db, 'chats', chat.chatId), {
+      visibility,
+      joinByRequest: effectiveJoinByRequest,
+      inviteCode,
+      updatedAt: serverTimestamp(),
+    });
+
+    const invRef = doc(db, 'chat_invites', inviteCode);
+    const invSnap = await getDoc(invRef).catch(() => null);
+    if (invSnap && invSnap.exists()) {
+      await updateDoc(invRef, {
+        visibility,
+        joinByRequest: effectiveJoinByRequest,
+        adminIds: adminIds.length > 0 ? adminIds : [chat.ownerId],
+        isActive: true,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(invRef, {
+        inviteCode,
+        chatId: chat.chatId,
+        chatType: chat.type === 'channel' ? 'channel' : 'group',
+        name: String(chat.name || 'Чат').slice(0, 100),
+        description: String(chat.description || '').slice(0, 500),
+        avatarUrl: String(chat.avatarUrl || '').slice(0, 2000),
+        visibility,
+        joinByRequest: effectiveJoinByRequest,
+        membersCount: Math.max(1, Number(chat.membersCount || members.length || 1)),
+        ownerId: chat.ownerId,
+        adminIds: adminIds.length > 0 ? adminIds : [chat.ownerId],
+        createdBy: currentUid,
+        isActive: true,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  const localInvite: ChatInvite = {
+    inviteCode,
+    chatId: chat.chatId,
+    chatType: chat.type === 'channel' ? 'channel' : 'group',
+    name: chat.name,
+    description: chat.description || '',
+    avatarUrl: chat.avatarUrl || '',
+    visibility,
+    joinByRequest: effectiveJoinByRequest,
+    membersCount: Math.max(1, Number(chat.membersCount || members.length || 1)),
+    ownerId: chat.ownerId,
+    adminIds: adminIds.length > 0 ? adminIds : [chat.ownerId],
+    createdBy: currentUid || chat.ownerId,
+    isActive: true,
+  };
+  saveLocalInviteRecord(localInvite);
+  emitChatUpdatedEvent({
+    chatId: chat.chatId,
+    visibility,
+    joinByRequest: effectiveJoinByRequest,
+    inviteCode,
+  });
+
+  return {
+    visibility,
+    joinByRequest: effectiveJoinByRequest,
+    inviteCode,
+    invite: localInvite,
+  };
+}
+
+export async function listPendingJoinRequests(params: {
+  chat: Chat;
+  currentUid?: string;
+  hasCloudAuth: boolean;
+}): Promise<Array<ChatJoinRequest & { createdAtMs?: number }>> {
+  const { chat, currentUid, hasCloudAuth } = params;
+  if (!currentUid) return [];
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(
+        resolveApiUrl(`/api/chats/join-requests/list?chatId=${encodeURIComponent(chat.chatId)}`),
+        {
+          headers: { Authorization: `Bearer ${idToken}` },
+        }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data.requests)) {
+        return data.requests;
+      }
+      if (res.status === 403 || res.status === 400) {
+        return [];
+      }
+    }
+  } catch {
+    // fallback below
+  }
+
+  if (hasCloudAuth && auth.currentUser) {
+    try {
+      const colRef = collection(db, 'chat_join_requests');
+      const isOwner = chat.ownerId === currentUid;
+      const q = isOwner
+        ? query(colRef, where('chatOwnerId', '==', currentUid))
+        : query(colRef, where('adminIds', 'array-contains', currentUid));
+      const snap = await getDocs(q);
+      const list: Array<ChatJoinRequest & { createdAtMs?: number }> = [];
+      snap.forEach(d => {
+        const data = d.data() as ChatJoinRequest;
+        if (data.chatId === chat.chatId && data.status === 'pending') {
+          const tsSec = (data.createdAt as any)?.seconds;
+          list.push({
+            ...data,
+            createdAtMs: typeof tsSec === 'number' ? tsSec * 1000 : Date.now(),
+          });
+        }
+      });
+      return list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+    } catch {
+      // fallback to local cache below
+    }
+  }
+
+  const localMap = readLocalRequestsMap();
+  return Object.values(localMap).filter(
+    r => r.chatId === chat.chatId && r.status === 'pending'
+  );
+}
+
+export async function submitInviteJoinOrRequest(params: {
+  invite: ChatInvite;
+  message?: string;
+  profile: UserPublic | null;
+  hasCloudAuth: boolean;
+}): Promise<{
+  mode: 'joined' | 'already_member' | 'requested';
+  chatId: string;
+  request?: ChatJoinRequest;
+}> {
+  const { invite, profile, hasCloudAuth } = params;
+  const cleanMsg = String(params.message || '').trim().slice(0, 300);
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/join-requests/submit'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          inviteCode: invite.inviteCode,
+          chatId: invite.chatId,
+          message: cleanMsg,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        if (data.mode === 'requested') {
+          emitJoinRequestsUpdatedEvent(invite.chatId);
+        }
+        return data;
+      }
+      if (res.status === 400 || res.status === 403 || res.status === 410) {
+        throw new Error(data?.error || 'Не удалось присоединиться к чату');
+      }
+    }
+  } catch (err: any) {
+    if (
+      err?.message?.includes('Не удалось') ||
+      err?.message?.includes('устарела') ||
+      err?.message?.includes('действующая') ||
+      err?.message?.includes('отозвана')
+    ) {
+      throw err;
+    }
+  }
+
+  if (!profile?.uid) {
+    throw new Error('Необходима авторизация');
+  }
+  const myUid = profile.uid;
+
+  if (hasCloudAuth && auth.currentUser) {
+    // Check if already a member
+    try {
+      const memSnap = await getDoc(doc(db, 'chats', invite.chatId, 'members', myUid));
+      if (memSnap.exists()) {
+        await updateDoc(doc(db, 'users', myUid, 'memberships', invite.chatId), {
+          isHidden: false,
+          hasLeft: false,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        return { mode: 'already_member', chatId: invite.chatId };
+      }
+    } catch {
+      // continue
+    }
+
+    if (!invite.joinByRequest) {
+      // Join members FIRST so isChatMember(chatId) becomes true for private open-link chats
+      await setDoc(doc(db, 'chats', invite.chatId, 'members', myUid), {
+        chatId: invite.chatId,
+        userId: myUid,
+        role: 'member',
+        displayName: String(profile.displayName || 'Участник').slice(0, 80),
+        avatarUrl: String(profile.avatarUrl || '').slice(0, 2000),
+        joinedAt: serverTimestamp(),
+      });
+
+      const userMemRef = doc(db, 'users', myUid, 'memberships', invite.chatId);
+      const userMemSnap = await getDoc(userMemRef).catch(() => null);
+      if (userMemSnap && userMemSnap.exists()) {
+        await updateDoc(userMemRef, {
+          isHidden: false,
+          hasLeft: false,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      } else {
+        await setDoc(userMemRef, {
+          userId: myUid,
+          chatId: invite.chatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      try {
+        const chatSnap = await getDoc(doc(db, 'chats', invite.chatId));
+        if (chatSnap.exists()) {
+          const cData = chatSnap.data() as Chat;
+          const nextCount = Number(cData.membersCount || 1) + 1;
+          await updateDoc(doc(db, 'chats', invite.chatId), {
+            lastMessageText: cData.lastMessageText,
+            lastMessageType: cData.lastMessageType,
+            lastMessageSenderId: myUid,
+            membersCount: nextCount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+          await updateDoc(doc(db, 'chat_invites', invite.inviteCode), {
+            membersCount: nextCount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      } catch {
+        // ignore non-critical counter sync
+      }
+
+      return { mode: 'joined', chatId: invite.chatId };
+    }
+
+    // Requires approval -> create/update pending join request
+    const requestId = `${invite.chatId}_${myUid}`;
+    const reqRef = doc(db, 'chat_join_requests', requestId);
+    const existingReqSnap = await getDoc(reqRef).catch(() => null);
+
+    if (existingReqSnap && existingReqSnap.exists()) {
+      const prevData = existingReqSnap.data() as ChatJoinRequest;
+      if (prevData.status === 'pending') {
+        return { mode: 'requested', chatId: invite.chatId, request: prevData };
+      }
+      if (prevData.status === 'rejected') {
+        await updateDoc(reqRef, {
+          status: 'pending',
+          message: cleanMsg,
+          inviteCode: invite.inviteCode,
+          updatedAt: serverTimestamp(),
+        });
+        const updatedReq: ChatJoinRequest = {
+          ...prevData,
+          status: 'pending',
+          message: cleanMsg,
+          inviteCode: invite.inviteCode,
+        };
+        emitJoinRequestsUpdatedEvent(invite.chatId);
+        return { mode: 'requested', chatId: invite.chatId, request: updatedReq };
+      }
+    }
+
+    const reqDoc: ChatJoinRequest = {
+      requestId,
+      chatId: invite.chatId,
+      chatType: invite.chatType,
+      chatName: invite.name.slice(0, 100),
+      chatOwnerId: invite.ownerId,
+      adminIds:
+        invite.adminIds && invite.adminIds.length > 0 ? invite.adminIds : [invite.ownerId],
+      userId: myUid,
+      displayName: String(profile.displayName || 'Участник').slice(0, 80),
+      username: String(profile.username || 'user').slice(0, 40),
+      avatarUrl: String(profile.avatarUrl || '').slice(0, 2000),
+      inviteCode: invite.inviteCode,
+      message: cleanMsg,
+      status: 'pending',
+    };
+
+    await setDoc(reqRef, {
+      ...reqDoc,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    emitJoinRequestsUpdatedEvent(invite.chatId);
+    return { mode: 'requested', chatId: invite.chatId, request: reqDoc };
+  }
+
+  // Local / Offline fallback
+  if (!invite.joinByRequest) {
+    return { mode: 'joined', chatId: invite.chatId };
+  }
+  const requestId = `${invite.chatId}_${myUid}`;
+  const reqMap = readLocalRequestsMap();
+  const localReq: ChatJoinRequest & { createdAtMs?: number } = {
+    requestId,
+    chatId: invite.chatId,
+    chatType: invite.chatType,
+    chatName: invite.name,
+    chatOwnerId: invite.ownerId,
+    adminIds: invite.adminIds || [invite.ownerId],
+    userId: myUid,
+    displayName: profile.displayName,
+    username: profile.username,
+    avatarUrl: profile.avatarUrl,
+    inviteCode: invite.inviteCode,
+    message: cleanMsg,
+    status: 'pending',
+    createdAtMs: Date.now(),
+  };
+  reqMap[requestId] = localReq;
+  writeLocalRequestsMap(reqMap);
+  emitJoinRequestsUpdatedEvent(invite.chatId);
+  return { mode: 'requested', chatId: invite.chatId, request: localReq };
+}
+
+export async function reviewJoinRequestAction(params: {
+  requestObj: ChatJoinRequest;
+  chat: Chat;
+  decision: 'approve' | 'reject';
+  currentUid?: string;
+  hasCloudAuth: boolean;
+}): Promise<{ ok: true; status: 'approved' | 'rejected'; membersCount?: number }> {
+  const { requestObj, chat, decision, currentUid, hasCloudAuth } = params;
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/join-requests/review'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          requestId: requestObj.requestId,
+          chatId: chat.chatId,
+          decision,
+          action: decision,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok) {
+        emitJoinRequestsUpdatedEvent(chat.chatId);
+        if (typeof data.membersCount === 'number') {
+          emitChatUpdatedEvent({ chatId: chat.chatId, membersCount: data.membersCount });
+        }
+        return {
+          ok: true,
+          status: data.status || (decision === 'approve' ? 'approved' : 'rejected'),
+          membersCount: data.membersCount,
+        };
+      }
+      if (res.status === 403 || res.status === 400 || res.status === 409) {
+        throw new Error(data?.error || 'Не удалось обработать заявку');
+      }
+    }
+  } catch (err: any) {
+    if (
+      err?.message?.includes('рассмотрена') ||
+      err?.message?.includes('Только владелец') ||
+      err?.message?.includes('Некорректный')
+    ) {
+      throw err;
+    }
+  }
+
+  const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+  let nextCount = Number(chat.membersCount || 1);
+
+  if (hasCloudAuth && auth.currentUser && currentUid) {
+    await updateDoc(doc(db, 'chat_join_requests', requestObj.requestId), {
+      status: nextStatus,
+      reviewedBy: currentUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (decision === 'approve') {
+      const applicantUid = requestObj.userId;
+      const existingMem = await getDoc(doc(db, 'chats', chat.chatId, 'members', applicantUid)).catch(
+        () => null
+      );
+      await setDoc(doc(db, 'chats', chat.chatId, 'members', applicantUid), {
+        chatId: chat.chatId,
+        userId: applicantUid,
+        role: 'member',
+        displayName: String(requestObj.displayName || 'Участник').slice(0, 80),
+        avatarUrl: String(requestObj.avatarUrl || '').slice(0, 2000),
+        joinedAt: serverTimestamp(),
+      });
+
+      const memRef = doc(db, 'users', applicantUid, 'memberships', chat.chatId);
+      const existingUserMem = await getDoc(memRef).catch(() => null);
+      if (existingUserMem && existingUserMem.exists()) {
+        await updateDoc(memRef, {
+          role: 'member',
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      } else {
+        await setDoc(memRef, {
+          userId: applicantUid,
+          chatId: chat.chatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+
+      if (!existingMem || !existingMem.exists()) {
+        nextCount = Number(chat.membersCount || 1) + 1;
+        await updateDoc(doc(db, 'chats', chat.chatId), {
+          membersCount: nextCount,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        if (chat.inviteCode) {
+          await updateDoc(doc(db, 'chat_invites', chat.inviteCode), {
+            membersCount: nextCount,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        }
+      }
+    }
+  } else {
+    const reqMap = readLocalRequestsMap();
+    if (reqMap[requestObj.requestId]) {
+      reqMap[requestObj.requestId] = {
+        ...reqMap[requestObj.requestId],
+        status: nextStatus,
+      };
+      writeLocalRequestsMap(reqMap);
+    }
+  }
+
+  emitJoinRequestsUpdatedEvent(chat.chatId);
+  if (decision === 'approve') {
+    emitChatUpdatedEvent({ chatId: chat.chatId, membersCount: nextCount });
+  }
+  return { ok: true, status: nextStatus, membersCount: nextCount };
+}
