@@ -69,6 +69,7 @@ export interface UserPublic {
   displayName: string;
   username: string;
   avatarUrl: string;
+  bannerUrl?: string;
   bio: string;
   status: UserStatus;
   privacyLastSeen: PrivacyLevel;

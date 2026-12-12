@@ -876,6 +876,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const uid = firebaseUser.uid;
 
+    const getLocalUsersMap = (): Map<string, UserPublic> => {
+      const map = new Map<string, UserPublic>();
+      try {
+        const rawLocal = localStorage.getItem('mender_local_accounts_v1');
+        if (rawLocal) {
+          const parsed = JSON.parse(rawLocal);
+          if (parsed && typeof parsed === 'object') {
+            Object.values(parsed).forEach((rec: any) => {
+              if (rec?.publicDoc?.uid) {
+                map.set(rec.publicDoc.uid, rec.publicDoc as UserPublic);
+              }
+            });
+          }
+        }
+      } catch {
+        // ignore
+      }
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i);
+          if (key && key.startsWith('mender_offline_profile_')) {
+            const rawPub = localStorage.getItem(key);
+            if (rawPub) {
+              const pub = JSON.parse(rawPub) as UserPublic;
+              if (pub?.uid) map.set(pub.uid, pub);
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+      return map;
+    };
+
     if (!hasCloudAuth) {
       clearAllCommentSubscriptions();
       loadOfflineSnapshot<CustomSticker[]>(`custom_stickers_${uid}`).then(savedStickers => {
@@ -883,7 +917,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           setCustomStickers(savedStickers);
         }
       });
-      setUsersDirectory(prev => (prev.some(u => u.uid === uid) ? prev : [profile, ...prev]));
+      const localMap = getLocalUsersMap();
+      localMap.set(uid, profile);
+      setUsersDirectory(Array.from(localMap.values()));
       loadOfflineSnapshot<Record<string, Chat>>(`owned_chats_${uid}`).then(savedOwned => {
         if (!savedOwned || Object.keys(savedOwned).length === 0) {
           const notesId = sanitizeId(`local_notes_${uid.slice(0, 20)}`);
@@ -913,18 +949,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Users Directory (deduplicated strictly by uid so distinct users with same name never disappear)
     const usersQuery = query(
       collection(db, 'users'),
-      limit(1000)
+      where('status', 'in', ['online', 'offline', 'busy']),
+      limit(500)
     );
     const unsubUsers = subscribeWithRecovery(
       onErr =>
         onSnapshot(
           usersQuery,
           snap => {
-            const byUid = new Map<string, UserPublic>();
+            const byUid = getLocalUsersMap();
             byUid.set(uid, profile);
             snap.docs.forEach(d => {
               const u = d.data() as UserPublic;
-              if (u?.uid && u.uid !== uid) {
+              if (u?.uid) {
                 byUid.set(u.uid, u);
               }
             });

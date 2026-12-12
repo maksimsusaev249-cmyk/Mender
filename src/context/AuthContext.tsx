@@ -4559,6 +4559,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     displayName?: string;
     username?: string;
     bio?: string;
+    bannerUrl?: string;
+    bannerFile?: File | null;
     status?: UserStatus;
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
@@ -4579,6 +4581,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
 
+    let bannerUrl = updates.bannerUrl !== undefined ? updates.bannerUrl : (profile.bannerUrl || '');
+    if (updates.bannerFile) {
+      bannerUrl = await uploadMediaFile(
+        updates.bannerFile,
+        uid,
+        'banners',
+        updates.bannerFile.name
+      );
+    }
+
     const cleanUsername = updates.username
       ? updates.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 40)
       : profile.username;
@@ -4588,6 +4600,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       displayName: (updates.displayName ?? profile.displayName).trim().slice(0, 80),
       username: cleanUsername.length >= 3 ? cleanUsername : profile.username,
       avatarUrl: avatarUrl.slice(0, 2000),
+      bannerUrl: bannerUrl ? bannerUrl.slice(0, 800000) : '',
       bio: (updates.bio ?? profile.bio).trim().slice(0, 500),
       status: updates.status ?? profile.status,
       privacyLastSeen: updates.privacyLastSeen ?? profile.privacyLastSeen,
@@ -4599,6 +4612,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setProfile(nextProfile);
     try {
+      if (nextProfile.bannerUrl) {
+        localStorage.setItem(`mender_user_banner_${uid}`, nextProfile.bannerUrl);
+      } else {
+        localStorage.removeItem(`mender_user_banner_${uid}`);
+      }
       localStorage.setItem(`mender_offline_profile_${uid}`, JSON.stringify(nextProfile));
       const localAccounts = readLocalAccountsMap();
       if (localAccounts[uid]) {
@@ -4623,6 +4641,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         displayName: nextProfile.displayName,
         username: nextProfile.username,
         avatarUrl: nextProfile.avatarUrl,
+        bannerUrl: nextProfile.bannerUrl || '',
         bio: nextProfile.bio,
         status: nextProfile.status,
         privacyLastSeen: nextProfile.privacyLastSeen,

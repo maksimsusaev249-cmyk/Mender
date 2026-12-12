@@ -123,7 +123,7 @@ service cloud.firestore {
         'followersCount', 'followingCount', 'createdAt', 'updatedAt'
       ])
       && data.keys().hasOnly([
-        'uid', 'displayName', 'username', 'avatarUrl', 'bio', 'status',
+        'uid', 'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
         'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount',
         'followersCount', 'followingCount', 'createdAt', 'updatedAt'
       ])
@@ -132,6 +132,7 @@ service cloud.firestore {
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
       && data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_]+$')
       && data.avatarUrl is string && data.avatarUrl.size() <= 2000
+      && (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 800000))
       && data.bio is string && data.bio.size() <= 500
       && data.status is string && data.status.size() <= 20 && data.status in ['online', 'offline', 'busy']
       && data.privacyLastSeen is string && data.privacyLastSeen.size() <= 20 && data.privacyLastSeen in ['everyone', 'contacts', 'nobody']
@@ -1220,7 +1221,7 @@ service cloud.firestore {
         && (
           (isOwner(userId) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'displayName', 'username', 'avatarUrl', 'bio', 'status',
+              'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
               'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'updatedAt'
             ])
             ||
