@@ -64,6 +64,10 @@ service firebase.storage {
       return isSafeImageContentType() && request.resource.size <= 15 * 1024 * 1024;
     }
 
+    function isValidBannerImage() {
+      return isSafeImageContentType() && request.resource.size <= 12 * 1024 * 1024;
+    }
+
     function isValidChatMedia() {
       return (isSafeImageContentType() || isSafeVideoContentType() || isSafeAudioContentType() || isSafeDocumentContentType())
         && request.resource.size <= 25 * 1024 * 1024;
@@ -88,6 +92,12 @@ service firebase.storage {
     match /mender_avatars/{userId}/{fileName} {
       allow read: if isSignedIn() && isValidId(userId);
       allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidAvatarImage();
+      allow delete: if isVerified() && isOwner(userId);
+    }
+
+    match /mender_banners/{userId}/{fileName} {
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidBannerImage();
       allow delete: if isVerified() && isOwner(userId);
     }
 
