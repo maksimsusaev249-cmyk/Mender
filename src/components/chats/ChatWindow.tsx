@@ -1644,33 +1644,47 @@ export const ChatWindow: React.FC = () => {
             <Search className="w-4 h-4" />
           </button>
 
-          {activeChat.type !== 'channel' && !isSystemChat && (
+          {!isSystemChat && (activeChat.type !== 'channel' || isOwnerOrAdmin || isModerator) && (
             <>
               <button
                 type="button"
                 onClick={async () => {
+                  setRecordingError(null);
                   try {
                     await startCall('audio', activeChat);
                   } catch (err: any) {
-                    console.error('Audio call error:', err);
+                    setRecordingError(err?.message || 'Не удалось начать аудиозвонок.');
                   }
                 }}
                 className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
-                title={activeChat.type === 'group' ? 'Групповой аудиозвонок' : 'Аудиозвонок'}
+                title={
+                  activeChat.type === 'channel'
+                    ? 'Аудиозвонок / трансляция в канале'
+                    : activeChat.type === 'group'
+                    ? 'Групповой аудиозвонок'
+                    : 'Аудиозвонок'
+                }
               >
                 <Phone className="w-4 h-4" />
               </button>
               <button
                 type="button"
                 onClick={async () => {
+                  setRecordingError(null);
                   try {
                     await startCall('video', activeChat);
                   } catch (err: any) {
-                    console.error('Video call error:', err);
+                    setRecordingError(err?.message || 'Не удалось начать видеозвонок.');
                   }
                 }}
                 className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
-                title={activeChat.type === 'group' ? 'Групповой видеозвонок' : 'Видеозвонок'}
+                title={
+                  activeChat.type === 'channel'
+                    ? 'Видеозвонок / видеоэфир в канале'
+                    : activeChat.type === 'group'
+                    ? 'Групповой видеозвонок'
+                    : 'Видеозвонок'
+                }
               >
                 <Video className="w-4 h-4" />
               </button>
@@ -3651,7 +3665,14 @@ export const ChatWindow: React.FC = () => {
             setDrawerInitialModal(null);
           }}
           onOpenUserProfile={openUserProfile}
-          onStartCall={startCall}
+          onStartCall={async (type, targetChat) => {
+            setRecordingError(null);
+            try {
+              await startCall(type, targetChat);
+            } catch (err: any) {
+              setRecordingError(err?.message || 'Не удалось начать звонок.');
+            }
+          }}
           onOpenWallpaperModal={() => setShowWallpaperModal(true)}
           onTogglePinChat={togglePinChat}
           onToggleMuteChat={toggleMuteChat}

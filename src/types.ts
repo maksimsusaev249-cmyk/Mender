@@ -86,6 +86,17 @@ export interface UserPublic {
   updatedAt?: any;
 }
 
+export interface CallChatMessage {
+  messageId: string;
+  chatId: string;
+  callId: string;
+  senderId: string;
+  senderName: string;
+  senderAvatar: string;
+  content: string;
+  createdAt?: any;
+}
+
 export interface UserConnection {
   uid: string;
   peerUid: string;
@@ -297,6 +308,7 @@ export interface Chat {
   inviteCode?: string;
   joinByRequest?: boolean;
   hideMembersList?: boolean;
+  callChatEnabled?: boolean;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;

@@ -390,6 +390,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const seededCategoriesRef = useRef(false);
   const resolvedDeepLinkRef = useRef(false);
   const activeClientDialogIdRef = useRef<string | null>(null);
+  const staffThreadsRef = useRef<Record<string, CommunityClientThread[]>>({});
+  const myClientThreadsRef = useRef<Record<string, CommunityClientThread>>({});
   const staffBaselineInitRef = useRef<Set<string>>(new Set());
   const clientBaselineInitRef = useRef<Set<string>>(new Set());
   const prevUnreadByDialogRef = useRef<Map<string, number>>(new Map());
@@ -406,6 +408,14 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   useEffect(() => {
     activeClientDialogIdRef.current = activeClientDialogId;
   }, [activeClientDialogId]);
+
+  useEffect(() => {
+    staffThreadsRef.current = staffThreadsByCommunity;
+  }, [staffThreadsByCommunity]);
+
+  useEffect(() => {
+    myClientThreadsRef.current = myClientThreadsByCommunity;
+  }, [myClientThreadsByCommunity]);
 
   useEffect(() => {
     notifPrefsRef.current = {
@@ -2785,8 +2795,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       ]).catch(() => null);
       const existingThread = existingSnap?.exists()
         ? (existingSnap.data() as CommunityClientThread)
-        : myClientThreadsByCommunity[communityId] ||
-          (staffThreadsByCommunity[communityId] || []).find((t) => t.clientId === clientId) ||
+        : myClientThreadsRef.current[communityId] ||
+          (staffThreadsRef.current[communityId] || []).find((t) => t.clientId === clientId) ||
           null;
 
       const buildThreadDoc = (forRelay = false): Record<string, any> | null => {
@@ -2893,6 +2903,45 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         };
         setActiveClientMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
         setActiveClientDialogMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
+
+        const rawThreadPatch = buildThreadDoc(false);
+        if (rawThreadPatch) {
+          const nextThread: CommunityClientThread = {
+            ...(existingThread || {
+              threadId: clientId,
+              communityId,
+              clientId,
+              clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
+              clientUsername: (profile.username || 'client').slice(0, 40),
+              clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+              status: 'open',
+              unreadByStaffCount: 0,
+              unreadByClientCount: 0,
+              createdAt: { seconds: nowSec },
+            }),
+            ...rawThreadPatch,
+            createdAt: existingThread?.createdAt || { seconds: nowSec },
+            updatedAt: { seconds: nowSec },
+          };
+          if (asStaff) {
+            setStaffThreadsByCommunity((prev) => {
+              const cur = prev[communityId] || [];
+              const nextList = [nextThread, ...cur.filter((t) => t.clientId !== clientId)];
+              return { ...prev, [communityId]: nextList };
+            });
+            setClientThreads((prev) => {
+              const exists = prev.some((t) => t.clientId === clientId);
+              if (!exists && selectedCommunityId !== communityId) return prev;
+              return [nextThread, ...prev.filter((t) => t.clientId !== clientId)];
+            });
+          } else {
+            setMyClientThreadsByCommunity((prev) => ({ ...prev, [communityId]: nextThread }));
+            if (selectedCommunityId === communityId && uid === clientId) {
+              setMyClientThread(nextThread);
+            }
+          }
+        }
+
         if (!asStaff && uid && clientId === uid) {
           rememberClientThreadCommunityId(communityId);
         }
@@ -2963,22 +3012,54 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       communitiesById,
       myRolesByCommunity,
       rememberClientThreadCommunityId,
+      selectedCommunityId,
     ]
   );
 
   const markCommunityClientThreadRead = useCallback(
     async (communityId: string, clientId: string, viewerRole: 'client' | 'staff') => {
       if (!firebaseUser) return;
+      const patch =
+        viewerRole === 'staff' ? { unreadByStaffCount: 0 } : { unreadByClientCount: 0 };
+      if (viewerRole === 'staff') {
+        setStaffThreadsByCommunity((prev) => ({
+          ...prev,
+          [communityId]: (prev[communityId] || []).map((t) =>
+            t.clientId === clientId ? { ...t, unreadByStaffCount: 0 } : t
+          ),
+        }));
+      } else {
+        setMyClientThreadsByCommunity((prev) =>
+          prev[communityId]
+            ? { ...prev, [communityId]: { ...prev[communityId], unreadByClientCount: 0 } }
+            : prev
+        );
+      }
+
+      if (getBackendMode() === 'server_failover') {
+        await relayWriteBatch([
+          {
+            op: 'update',
+            path: `communities/${communityId}/client_threads/${clientId}`,
+            data: { ...patch, updatedAt: '__SERVER_TIMESTAMP__' },
+          },
+        ]).catch(() => false);
+        return;
+      }
+
       try {
         const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
-        await updateDoc(
-          threadRef,
-          viewerRole === 'staff'
-            ? { unreadByStaffCount: 0, updatedAt: serverTimestamp() }
-            : { unreadByClientCount: 0, updatedAt: serverTimestamp() }
-        );
-      } catch {
-        // ignore if thread not created yet
+        await updateDoc(threadRef, { ...patch, updatedAt: serverTimestamp() });
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          await relayWriteBatch([
+            {
+              op: 'update',
+              path: `communities/${communityId}/client_threads/${clientId}`,
+              data: { ...patch, updatedAt: '__SERVER_TIMESTAMP__' },
+            },
+          ]).catch(() => false);
+        }
       }
     },
     [firebaseUser]
@@ -3049,12 +3130,51 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const setCommunityClientThreadStatus = useCallback(
     async (communityId: string, clientId: string, status: 'open' | 'closed') => {
       if (!firebaseUser) return;
-      const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
-      await updateDoc(threadRef, {
-        status,
-        unreadByStaffCount: 0,
-        updatedAt: serverTimestamp(),
-      });
+      setStaffThreadsByCommunity((prev) => ({
+        ...prev,
+        [communityId]: (prev[communityId] || []).map((t) =>
+          t.clientId === clientId ? { ...t, status, unreadByStaffCount: 0 } : t
+        ),
+      }));
+      setClientThreads((prev) =>
+        prev.map((t) => (t.clientId === clientId ? { ...t, status, unreadByStaffCount: 0 } : t))
+      );
+
+      if (getBackendMode() === 'server_failover') {
+        await relayWriteBatch([
+          {
+            op: 'update',
+            path: `communities/${communityId}/client_threads/${clientId}`,
+            data: { status, unreadByStaffCount: 0, updatedAt: '__SERVER_TIMESTAMP__' },
+          },
+        ]);
+        return;
+      }
+
+      try {
+        const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
+        await Promise.race([
+          updateDoc(threadRef, {
+            status,
+            unreadByStaffCount: 0,
+            updatedAt: serverTimestamp(),
+          }),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 2400)),
+        ]);
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          markFirebaseFailure(err);
+          await relayWriteBatch([
+            {
+              op: 'update',
+              path: `communities/${communityId}/client_threads/${clientId}`,
+              data: { status, unreadByStaffCount: 0, updatedAt: '__SERVER_TIMESTAMP__' },
+            },
+          ]);
+          return;
+        }
+        throw err;
+      }
     },
     [firebaseUser]
   );

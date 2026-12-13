@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   User as FirebaseUser,
   onAuthStateChanged,
@@ -550,6 +550,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [blocks, setBlocks] = useState<UserBlock[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [connections, setConnections] = useState<UserConnection[]>([]);
+  const backfilledConnPairsRef = useRef<Map<string, string>>(new Map());
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [userSessions, setUserSessions] = useState<UserSessionDoc[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
@@ -1307,7 +1308,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       'friend_requests (incoming)'
     );
 
-    const connectionsQuery = query(collection(db, 'users', uid, 'connections'));
+    const connectionsQuery = query(
+      collection(db, 'users', uid, 'connections'),
+      where('uid', '==', uid),
+      limit(250)
+    );
     subscribeWithRecovery(
       onErr =>
         onSnapshot(
@@ -5049,7 +5054,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Backfill own connections subcollection from existing friendRequests on startup
   useEffect(() => {
     const myUid = firebaseUser?.uid;
-    if (!myUid || !profile || !isCloudAuthUser(myUid) || friendRequests.length === 0) return;
+    if (!myUid) {
+      backfilledConnPairsRef.current.clear();
+      return;
+    }
+    if (!profile || !isCloudAuthUser(myUid) || friendRequests.length === 0) return;
 
     const existingMap = new Map(connections.map(c => [c.peerUid, c.relation]));
     friendRequests.forEach(req => {
@@ -5062,7 +5071,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       else if (req.toUid === myUid) desired = 'follower';
       else if (req.fromUid === myUid) desired = 'following';
 
-      if (desired && existingMap.get(peerUid) !== desired) {
+      const cacheKey = `${myUid}:${peerUid}`;
+      if (
+        desired &&
+        existingMap.get(peerUid) !== desired &&
+        backfilledConnPairsRef.current.get(cacheKey) !== desired
+      ) {
+        backfilledConnPairsRef.current.set(cacheKey, desired);
         void syncConnectionDocs(
           { uid: peerUid, displayName: peerName, username: peerUsername, avatarUrl: peerAvatar },
           desired,
@@ -5589,6 +5604,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const removeFriend = async (friendUid: string) => {
     await declineFriendRequest(friendUid, true);
+    if (firebaseUser) {
+      const myUid = firebaseUser.uid;
+      const cleanPeer = sanitizeId(friendUid);
+      if (subscriptions.some(s => s.targetId === cleanPeer)) {
+        if (!isCloudAuthUser(myUid)) {
+          setSubscriptions(prev => prev.filter(s => s.targetId !== cleanPeer));
+        } else {
+          try {
+            await deleteDoc(doc(db, 'users', myUid, 'subscriptions', cleanPeer));
+            if (profile && (profile.followingCount || 0) > 0) {
+              await updateDoc(doc(db, 'users', myUid), {
+                followingCount: Math.max(0, (profile.followingCount || 1) - 1),
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+            }
+          } catch {
+            // non-fatal cleanup
+          }
+        }
+      }
+    }
   };
 
   const fetchUserConnections = useCallback(
@@ -5694,7 +5730,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const startTs = Date.now();
       try {
         const snap = await Promise.race([
-          getDocs(collection(db, 'users', targetUser.uid, 'connections')),
+          getDocs(
+            query(
+              collection(db, 'users', targetUser.uid, 'connections'),
+              where('uid', '==', targetUser.uid),
+              limit(250)
+            )
+          ),
           new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2400)),
         ]);
         markFirebaseLatency(Date.now() - startTs);

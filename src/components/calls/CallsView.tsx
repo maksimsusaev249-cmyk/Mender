@@ -1,7 +1,7 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
-import { Phone, Video, PhoneIncoming, PhoneOutgoing, Users } from 'lucide-react';
+import { Phone, Video, PhoneIncoming, PhoneOutgoing, Users, X } from 'lucide-react';
 import { UserPublic } from '../../types';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
@@ -16,6 +16,7 @@ export const CallsView: React.FC = () => {
     refreshPageDataNow,
   } = useChat();
   const { profile, isUserBlocked } = useAuth();
+  const [callError, setCallError] = useState<string | null>(null);
 
   const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
     refreshPageDataNow({ force: true })
@@ -45,22 +46,27 @@ export const CallsView: React.FC = () => {
   };
 
   const handleCallUser = async (contact: UserPublic, type: 'audio' | 'video') => {
-    const chatId = await startDirectChatWithUser(contact);
-    const existingChat = chats.find(c => c.chatId === chatId) || {
-      chatId,
-      type: 'direct' as const,
-      visibility: 'private' as const,
-      name: contact.displayName,
-      description: '',
-      avatarUrl: contact.avatarUrl,
-      ownerId: profile?.uid || '',
-      peerUserId: contact.uid,
-      membersCount: 2,
-      lastMessageText: '',
-      lastMessageType: 'text' as const,
-      lastMessageSenderId: profile?.uid || '',
-    };
-    await startCall(type, existingChat);
+    setCallError(null);
+    try {
+      const chatId = await startDirectChatWithUser(contact);
+      const existingChat = chats.find(c => c.chatId === chatId) || {
+        chatId,
+        type: 'direct' as const,
+        visibility: 'private' as const,
+        name: contact.displayName,
+        description: '',
+        avatarUrl: contact.avatarUrl,
+        ownerId: profile?.uid || '',
+        peerUserId: contact.uid,
+        membersCount: 2,
+        lastMessageText: '',
+        lastMessageType: 'text' as const,
+        lastMessageSenderId: profile?.uid || '',
+      };
+      await startCall(type, existingChat);
+    } catch (err: any) {
+      setCallError(err?.message || 'Не удалось начать звонок.');
+    }
   };
 
   return (
@@ -81,6 +87,20 @@ export const CallsView: React.FC = () => {
             Аудио- и видеозвонки в реальном времени с демонстрацией экрана
           </p>
         </div>
+
+        {callError && (
+          <div className="bg-red-50 border border-red-200 rounded-xl px-4 py-2.5 text-xs text-red-700 flex items-center justify-between gap-2">
+            <span>{callError}</span>
+            <button
+              type="button"
+              onClick={() => setCallError(null)}
+              className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+              aria-label="Закрыть ошибку"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         {/* Contacts Quick Call */}
         <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 space-y-3 shadow-xs">

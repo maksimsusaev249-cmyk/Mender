@@ -81,6 +81,7 @@ export const ClientDialogComposer: React.FC<ClientDialogComposerProps> = ({
   const localTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const activeTextareaRef = textareaRef || localTextareaRef;
 
+  const pendingMediaRef = useRef<PendingMediaItem[]>([]);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<BlobPart[]>([]);
@@ -88,10 +89,36 @@ export const ClientDialogComposer: React.FC<ClientDialogComposerProps> = ({
   const liveVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
+    pendingMediaRef.current = pendingMedia;
+  }, [pendingMedia]);
+
+  useEffect(() => {
+    if (!showAttachMenu && !showEmojiPicker) return;
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        e.preventDefault();
+        setShowAttachMenu(false);
+        setShowEmojiPicker(false);
+      }
+    };
+    window.addEventListener('keydown', handleEscape, true);
+    return () => window.removeEventListener('keydown', handleEscape, true);
+  }, [showAttachMenu, showEmojiPicker]);
+
+  useEffect(() => {
     return () => {
       if (timerRef.current) clearInterval(timerRef.current);
+      if (recorderRef.current && recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.onstop = null;
+          recorderRef.current.stop();
+        } catch {
+          // ignore
+        }
+      }
       streamRef.current?.getTracks().forEach((t) => t.stop());
-      pendingMedia.forEach((item) => {
+      pendingMediaRef.current.forEach((item) => {
         try {
           URL.revokeObjectURL(item.previewUrl);
         } catch {
@@ -133,8 +160,12 @@ export const ClientDialogComposer: React.FC<ClientDialogComposerProps> = ({
       setPendingMedia((prev) => [...prev, ...nextMedia].slice(0, 10));
     }
 
-    if (docFiles.length > 0 && nextMedia.length === 0) {
-      void sendDocumentFile(docFiles[0]);
+    if (docFiles.length > 0) {
+      void (async () => {
+        for (const docFile of docFiles) {
+          await sendDocumentFile(docFile);
+        }
+      })();
     }
 
     setShowAttachMenu(false);

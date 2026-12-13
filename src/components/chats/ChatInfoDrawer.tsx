@@ -33,6 +33,8 @@ import {
   UserCheck,
   ChevronRight,
   EyeOff,
+  MessageSquare,
+  MessageSquareOff,
 } from 'lucide-react';
 import { Chat, ChatInvite, ChatJoinRequest, ChatMember, Message, UserPublic, VisibilityType } from '../../types';
 import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
@@ -41,6 +43,7 @@ import { LeaveChatModal } from './LeaveChatModal';
 import QRCode from 'qrcode';
 import { auth } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
+import { useChat } from '../../context/ChatContext';
 import {
   buildDirectUserInviteCode,
   buildInviteShareUrl,
@@ -165,11 +168,52 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
     text: string;
   } | null>(null);
 
+  const { setChatCallChatEnabled } = useChat();
+  const [savingCallChatSetting, setSavingCallChatSetting] = useState(false);
+  const [callChatFeedback, setCallChatFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  const isCallChatEnabled = activeChat.callChatEnabled !== false;
+  const canManageCallChat = activeChat.type === 'direct' || isOwnerOrAdmin;
+
+  const handleToggleCallChat = async (enabled: boolean) => {
+    if (savingCallChatSetting) return;
+    setSavingCallChatSetting(true);
+    setCallChatFeedback(null);
+    try {
+      const ok = await setChatCallChatEnabled(activeChat.chatId, enabled);
+      if (ok) {
+        setCallChatFeedback({
+          type: 'ok',
+          text: enabled ? 'Чат внутри звонка включён' : 'Чат внутри звонка отключён',
+        });
+      } else {
+        setCallChatFeedback({
+          type: 'err',
+          text: 'Не удалось сохранить настройки чата звонка',
+        });
+      }
+    } catch (err: any) {
+      setCallChatFeedback({
+        type: 'err',
+        text: err?.message || 'Ошибка изменения настроек чата звонка',
+      });
+    } finally {
+      setSavingCallChatSetting(false);
+      setTimeout(() => setCallChatFeedback(null), 3500);
+    }
+  };
+
   const isSystemChat =
     activeChat.peerUserId === 'mender_security_bot' ||
     activeChat.chatId.startsWith('chat_system_security_') ||
     activeChat.peerUserId === 'mender_channels_bot' ||
     activeChat.chatId.startsWith('chat_system_channels_');
+  const canStartCalls =
+    !isSystemChat &&
+    (activeChat.type !== 'channel' || canManageMembers || isOwnerOrAdmin);
   const canDeleteForBoth =
     !isSystemChat &&
     (activeChat.type === 'direct' || (Boolean(myUid) && activeChat.ownerId === myUid));
@@ -662,8 +706,8 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
           </div>
 
           {/* Action bar */}
-          <div className="grid grid-cols-4 gap-2 mt-4">
-            {activeChat.type !== 'channel' && (
+          <div className={`grid gap-2 mt-4 ${canStartCalls ? 'grid-cols-4' : 'grid-cols-2'}`}>
+            {canStartCalls && (
               <>
                 <button
                   type="button"
@@ -672,6 +716,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                     onStartCall('audio', activeChat);
                   }}
                   className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-white border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[#19191A] text-[11px] font-medium transition-colors cursor-pointer"
+                  title={activeChat.type === 'channel' ? 'Аудиозвонок / трансляция в канале' : 'Аудио'}
                 >
                   <Phone className="w-4 h-4 text-[#0077FF]" />
                   <span>Аудио</span>
@@ -683,6 +728,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                     onStartCall('video', activeChat);
                   }}
                   className="flex flex-col items-center justify-center gap-1 py-2 px-1 rounded-xl bg-white border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[#19191A] text-[11px] font-medium transition-colors cursor-pointer"
+                  title={activeChat.type === 'channel' ? 'Видеозвонок / трансляция в канале' : 'Видео'}
                 >
                   <Video className="w-4 h-4 text-[#0077FF]" />
                   <span>Видео</span>
@@ -1033,6 +1079,97 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                           </span>
                         </div>
                       )}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* In-Call Chat Settings Card (Direct, Group, Channel) */}
+              {!isSystemChat && (
+                <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
+                      {isCallChatEnabled ? (
+                        <MessageSquare className="w-4 h-4 text-[#0077FF]" />
+                      ) : (
+                        <MessageSquareOff className="w-4 h-4 text-[#818C99]" />
+                      )}
+                      <span>Чат внутри звонка</span>
+                    </div>
+                    {savingCallChatSetting && (
+                      <Loader2 className="w-3.5 h-3.5 text-[#0077FF] animate-spin" />
+                    )}
+                  </div>
+
+                  <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-[#19191A]">
+                          {isCallChatEnabled ? 'Чат в звонках доступен' : 'Чат в звонках отключён'}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                            isCallChatEnabled
+                              ? 'bg-emerald-50 text-emerald-600'
+                              : 'bg-zinc-100 text-zinc-500'
+                          }`}
+                        >
+                          {isCallChatEnabled ? 'Активен' : 'Отключён'}
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-[#818C99] leading-snug mt-0.5">
+                        {activeChat.type === 'direct'
+                          ? isCallChatEnabled
+                            ? 'Во время аудио- и видеозвонка собеседники могут переписываться прямо в окне звонка.'
+                            : 'Чат внутри звонка отключён для этого диалога.'
+                          : activeChat.type === 'channel'
+                          ? isCallChatEnabled
+                            ? 'Участники трансляций и звонков в канале могут отправлять текстовые сообщения в эфир.'
+                            : 'Только голосовой/видео формат без переписки во время звонка канала.'
+                          : isCallChatEnabled
+                          ? 'Все участники группового звонка могут общаться в чате параллельно со звонком.'
+                          : 'Чат внутри звонка отключён администрацией группы.'}
+                      </div>
+                    </div>
+
+                    {canManageCallChat ? (
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isCallChatEnabled}
+                        disabled={savingCallChatSetting}
+                        onClick={() => handleToggleCallChat(!isCallChatEnabled)}
+                        className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                          isCallChatEnabled ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                        }`}
+                        title={
+                          isCallChatEnabled
+                            ? 'Отключить чат внутри звонка'
+                            : 'Включить чат внутри звонка'
+                        }
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            isCallChatEnabled ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    ) : (
+                      <div className="shrink-0 text-[10px] font-semibold text-[#818C99] px-2 py-1 rounded-md bg-[#EDEFEF]">
+                        Только админы
+                      </div>
+                    )}
+                  </div>
+
+                  {callChatFeedback && (
+                    <div
+                      className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
+                        callChatFeedback.type === 'ok'
+                          ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
+                          : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                      }`}
+                    >
+                      {callChatFeedback.text}
                     </div>
                   )}
                 </div>

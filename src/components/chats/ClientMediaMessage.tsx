@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Download, FileText, Pause, Play } from 'lucide-react';
 import { CommunityClientMessage } from '../../types';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
@@ -26,6 +26,15 @@ export const ClientMediaMessage: React.FC<ClientMediaMessageProps> = ({
 }) => {
   const [playingVoice, setPlayingVoice] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (audioRef.current) {
+        audioRef.current.pause();
+        audioRef.current = null;
+      }
+    };
+  }, []);
 
   const msgType = message.type || 'text';
   const hasAlbum = Array.isArray(message.mediaItems) && message.mediaItems.length > 0;
@@ -104,13 +113,31 @@ export const ClientMediaMessage: React.FC<ClientMediaMessageProps> = ({
                   src={item.url}
                   mediaId={`${message.messageId}_${idx}`}
                   alt={item.name || `Фото ${idx + 1}`}
-                  onClick={(e, resolvedUrl) => {
+                  onClick={async (e, resolvedUrl) => {
                     e.stopPropagation();
                     if (!onOpenLightbox) return;
-                    const targetUrl = resolvedUrl || item.url;
-                    const pool = imageUrls.length > 0 ? imageUrls : [targetUrl];
-                    const imgIdx = Math.max(0, pool.indexOf(item.url));
-                    onOpenLightbox(pool, imgIdx);
+                    const imageItems = items
+                      .map((entry, entryIdx) => ({ entry, entryIdx }))
+                      .filter((x) => x.entry.type === 'image' && x.entry.url);
+                    const targetPos = Math.max(
+                      0,
+                      imageItems.findIndex((x) => x.entryIdx === idx)
+                    );
+                    const resolvedPool = await Promise.all(
+                      imageItems.map(async (x) => {
+                        if (x.entryIdx === idx && resolvedUrl) return resolvedUrl;
+                        const resolved = await resolvePlayableMediaUrl(
+                          x.entry.url,
+                          `${message.messageId}_${x.entryIdx}`
+                        );
+                        return resolved || x.entry.url;
+                      })
+                    );
+                    const pool =
+                      resolvedPool.length > 0
+                        ? resolvedPool
+                        : [resolvedUrl || item.url];
+                    onOpenLightbox(pool, targetPos);
                   }}
                   className="w-full h-full object-cover group-hover:scale-105 transition-transform"
                 />

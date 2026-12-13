@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -199,8 +199,22 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     urls: string[];
     index: number;
   } | null>(null);
+  const clientModalEndRef = useRef<HTMLDivElement | null>(null);
+  const staffInboxEndRef = useRef<HTMLDivElement | null>(null);
 
   const uid = firebaseUser?.uid || '';
+
+  useEffect(() => {
+    if (showClientChatModal) {
+      clientModalEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [showClientChatModal, activeClientMessages.length]);
+
+  useEffect(() => {
+    if (tab === 'client_messages' && activeClientThreadId) {
+      staffInboxEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+    }
+  }, [tab, activeClientThreadId, activeClientMessages.length]);
 
   useEffect(() => {
     if (!selectedCommunity) return;
@@ -2580,6 +2594,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                   );
                 })
               )}
+              <div ref={clientModalEndRef} />
             </div>
 
             {(() => {
@@ -2879,6 +2894,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                             );
                           })
                         )}
+                        <div ref={staffInboxEndRef} />
                       </div>
 
                       <ClientDialogComposer

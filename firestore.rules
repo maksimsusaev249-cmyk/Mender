@@ -501,7 +501,7 @@ service cloud.firestore {
         'chatId', 'type', 'visibility', 'name', 'description', 'avatarUrl',
         'ownerId', 'peerUserId', 'membersCount',
         'lastMessageText', 'lastMessageType', 'lastMessageSenderId',
-        'pinnedMessageId', 'activeTransferId', 'inviteCode', 'joinByRequest', 'hideMembersList',
+        'pinnedMessageId', 'activeTransferId', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.chatId)
@@ -521,6 +521,7 @@ service cloud.firestore {
       && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64))
       && (!('joinByRequest' in data) || data.joinByRequest is bool)
       && (!('hideMembersList' in data) || data.hideMembersList is bool)
+      && (!('callChatEnabled' in data) || data.callChatEnabled is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -656,6 +657,23 @@ service cloud.firestore {
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
       && data.isTyping is bool
       && data.updatedAt is timestamp;
+    }
+
+    function isValidCallChatMessage(data) {
+      return data.keys().hasAll([
+        'messageId', 'chatId', 'callId', 'senderId', 'senderName', 'senderAvatar', 'content', 'createdAt'
+      ])
+      && data.keys().hasOnly([
+        'messageId', 'chatId', 'callId', 'senderId', 'senderName', 'senderAvatar', 'content', 'createdAt'
+      ])
+      && isValidId(data.messageId)
+      && isValidId(data.chatId)
+      && isValidId(data.callId)
+      && isValidId(data.senderId)
+      && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
+      && data.senderAvatar is string && data.senderAvatar.size() <= 2000
+      && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+      && data.createdAt is timestamp;
     }
 
     function isValidPost(data) {
@@ -1937,7 +1955,7 @@ service cloud.firestore {
             incoming().ownerId == existing().ownerId
             && isChatAdmin(chatId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'hideMembersList', 'membersCount', 'updatedAt'
+              'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled', 'membersCount', 'updatedAt'
             ])
           )
           ||
@@ -1948,6 +1966,15 @@ service cloud.firestore {
               || (existing().type == 'direct' && (isOwner(existing().ownerId) || isOwner(existing().peerUserId)))
             )
             && incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMessageId', 'updatedAt'])
+          )
+          ||
+          (
+            incoming().ownerId == existing().ownerId
+            && (
+              isChatAdmin(chatId)
+              || (existing().type == 'direct' && (isOwner(existing().ownerId) || isOwner(existing().peerUserId)))
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['callChatEnabled', 'updatedAt'])
           )
           ||
           (
@@ -2343,6 +2370,42 @@ service cloud.firestore {
               get(/databases/$(database)/documents/chats/$(chatId)).data.ownerId == request.auth.uid
               || (get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'direct' && get(/databases/$(database)/documents/chats/$(chatId)).data.peerUserId == request.auth.uid)
             ))
+          );
+      }
+
+      match /call_messages/{messageId} {
+        allow get: if isSignedIn()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && canReadChat(chatId);
+
+        allow list: if isSignedIn()
+          && existing().chatId == chatId
+          && canReadChat(chatId);
+
+        allow create: if isVerified()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && isValidCallChatMessage(incoming())
+          && incoming().messageId == messageId
+          && incoming().chatId == chatId
+          && isOwner(incoming().senderId)
+          && exists(/databases/$(database)/documents/chats/$(chatId))
+          && canReadChat(chatId)
+          && (
+            !('callChatEnabled' in get(/databases/$(database)/documents/chats/$(chatId)).data)
+            || get(/databases/$(database)/documents/chats/$(chatId)).data.callChatEnabled == true
+          )
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(chatId)
+          && isValidId(messageId)
+          && (
+            isOwner(existing().senderId)
+            || (exists(/databases/$(database)/documents/chats/$(chatId)) && isChatAdmin(chatId))
           );
       }
     }

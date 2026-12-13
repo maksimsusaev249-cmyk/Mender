@@ -208,6 +208,10 @@ export const ChatEmojiPicker: React.FC<ChatEmojiPickerProps> = ({
   onDeleteCustomSticker,
 }) => {
   const [activeTab, setActiveTab] = useState<'emoji' | 'stickers' | 'gif'>(initialTab);
+
+  useEffect(() => {
+    setActiveTab(initialTab);
+  }, [initialTab]);
   const [activeCategory, setActiveCategory] = useState(EMOJI_CATEGORIES[0].id);
   const [customGifs, setCustomGifs] = useState<GifPickerItem[]>([]);
   const [gifError, setGifError] = useState('');
@@ -281,7 +285,7 @@ export const ChatEmojiPicker: React.FC<ChatEmojiPickerProps> = ({
   return (
     <div
       onClick={e => e.stopPropagation()}
-      className="w-[304px] sm:w-[344px] bg-white border border-[#E1E3E6] rounded-2xl shadow-xl overflow-hidden text-[#19191A]"
+      className="w-[min(344px,calc(100vw-24px))] bg-white border border-[#E1E3E6] rounded-2xl shadow-xl overflow-hidden text-[#19191A]"
     >
       {/* Top Mode Switch: Emoji / Stickers / GIF */}
       <div className="px-2.5 py-2 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2">

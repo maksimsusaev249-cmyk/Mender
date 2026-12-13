@@ -209,6 +209,7 @@
         "inviteCode": { "type": "string", "maxLength": 64 },
         "joinByRequest": { "type": "boolean" },
         "hideMembersList": { "type": "boolean" },
+        "callChatEnabled": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -438,6 +439,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["chatId", "userId", "displayName", "isTyping", "updatedAt"]
+    },
+    "CallChatMessage": {
+      "title": "CallChatMessage",
+      "description": "In-call chat message inside an active call for a direct chat, group, or channel.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "callId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "chatId", "callId", "senderId", "senderName", "senderAvatar", "content", "createdAt"]
     },
     "Post": {
       "title": "Post",
@@ -1359,6 +1376,10 @@
     "/chats/{chatId}/typing/{userId}": {
       "schema": "TypingStatus",
       "description": "Real-time typing indicator status inside a chat."
+    },
+    "/chats/{chatId}/call_messages/{messageId}": {
+      "schema": "CallChatMessage",
+      "description": "Real-time messages sent inside a call for direct chats, groups, and channels."
     },
     "/posts/{postId}": {
       "schema": "Post",

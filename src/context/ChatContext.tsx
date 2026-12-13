@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   collection,
   doc,
@@ -47,6 +47,7 @@ import {
   CustomSticker,
   ProfileFolder,
   MessageMediaItem,
+  CallChatMessage,
 } from '../types';
 import { sanitizeId, deriveUidFromEmail, verifyPinHash } from '../utils/crypto';
 import {
@@ -89,6 +90,7 @@ import {
   generateInviteCode,
   saveLocalInviteRecord,
   updateChatAccessSettings,
+  emitChatUpdatedEvent,
 } from '../utils/chatInvites';
 import {
   getBackendMode,
@@ -153,6 +155,15 @@ async function getDynamicRtcConfig(): Promise<RTCConfiguration> {
     // Fallback gracefully to STUN when offline or endpoint unavailable
   }
   return FALLBACK_RTC_CONFIG;
+}
+
+function normalizeCallRoomId(callId: string): string {
+  if (!callId) return '';
+  const parts = callId.split('_');
+  if (parts.length > 3) {
+    return parts.slice(0, 3).join('_');
+  }
+  return callId;
 }
 
 function extractTimestampMs(ts: any, idWithTimestamp?: string): number {
@@ -435,7 +446,7 @@ interface ChatContextType {
   declineOrEndCall: () => Promise<void>;
   toggleMuteAudio: () => void;
   toggleMuteVideo: () => Promise<void>;
-  toggleScreenShare: (options?: ScreenShareOptions) => Promise<void>;
+  toggleScreenShare: (options?: ScreenShareOptions) => Promise<boolean>;
   startScreenShare: (options?: ScreenShareOptions) => Promise<boolean>;
   stopScreenShare: () => Promise<void>;
   switchCamera: (targetDeviceId?: string) => Promise<void>;
@@ -444,6 +455,10 @@ interface ChatContextType {
   refreshAvailableMics: () => Promise<void>;
   reconnectCall: () => Promise<void>;
   toggleSpeakerphone: () => void;
+  activeCallChat: Chat | null;
+  activeCallChatMessages: CallChatMessage[];
+  sendCallChatMessage: (content: string) => Promise<void>;
+  setChatCallChatEnabled: (chatId: string, enabled: boolean) => Promise<boolean>;
 }
 
 const ChatContext = createContext<ChatContextType | undefined>(undefined);
@@ -542,6 +557,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState<string>('');
   const [groupCallParticipants, setGroupCallParticipants] = useState<GroupCallParticipant[]>([]);
+  const [activeCallChatDirect, setActiveCallChatDirect] = useState<Chat | null>(null);
+  const [activeCallChatMessages, setActiveCallChatMessages] = useState<CallChatMessage[]>([]);
 
   // Offline & Automatic Firebase Outbox Sync State
   const [isOnline, setIsOnline] = useState<boolean>(() =>
@@ -1870,6 +1887,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       null
     );
   }, [activeChatId, chats, publicChatsMap]);
+
+  const activeCallChat: Chat | null = React.useMemo(() => {
+    if (!activeCall?.chatId) return null;
+    const cid = activeCall.chatId;
+    return (
+      activeCallChatDirect ||
+      ownedChatsMap[cid] ||
+      peerChatsMap[cid] ||
+      memberFetchedChatsMap[cid] ||
+      publicChatsMap[cid] ||
+      chats.find(c => c.chatId === cid) ||
+      null
+    );
+  }, [
+    activeCall?.chatId,
+    activeCallChatDirect,
+    ownedChatsMap,
+    peerChatsMap,
+    memberFetchedChatsMap,
+    publicChatsMap,
+    chats,
+  ]);
 
   // Wallpaper helpers
   const getEffectiveWallpaper = useCallback(
@@ -3858,6 +3897,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(detail.visibility !== undefined ? { visibility: detail.visibility } : {}),
         ...(detail.joinByRequest !== undefined ? { joinByRequest: detail.joinByRequest } : {}),
         ...(detail.hideMembersList !== undefined ? { hideMembersList: Boolean(detail.hideMembersList) } : {}),
+        ...(detail.callChatEnabled !== undefined ? { callChatEnabled: Boolean(detail.callChatEnabled) } : {}),
         ...(detail.inviteCode !== undefined ? { inviteCode: detail.inviteCode } : {}),
         ...(typeof detail.membersCount === 'number' ? { membersCount: detail.membersCount } : {}),
         ...(detail.name !== undefined ? { name: detail.name } : {}),
@@ -3865,6 +3905,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       setOwnedChatsMap(prev => (prev[cid] ? { ...prev, [cid]: applyPatch(prev[cid]) } : prev));
+      setPeerChatsMap(prev => (prev[cid] ? { ...prev, [cid]: applyPatch(prev[cid]) } : prev));
+      setActiveCallChatDirect(prev => (prev?.chatId === cid ? applyPatch(prev) : prev));
       setMemberFetchedChatsMap(prev =>
         prev[cid] ? { ...prev, [cid]: applyPatch(prev[cid]) } : prev
       );
@@ -6259,12 +6301,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     cleanupCallResources();
 
     const myUid = firebaseUser.uid;
-    const groupPeerMembers =
-      chat.type === 'group'
-        ? activeChatMembers.filter(m => m.userId !== myUid)
-        : [];
+    const isGroupOrChannel = chat.type === 'group' || chat.type === 'channel';
+    let groupPeerMembers = isGroupOrChannel
+      ? activeChatMembers.filter(m => m.userId !== myUid)
+      : [];
     let primaryCalleeId = '';
-    if (chat.type === 'group' && groupPeerMembers.length > 0) {
+    if (isGroupOrChannel && groupPeerMembers.length > 0) {
       primaryCalleeId = groupPeerMembers[0].userId;
     } else {
       if (chat.peerUserId && chat.peerUserId !== myUid) {
@@ -6350,8 +6392,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     await pc.setLocalDescription(offer);
 
+    const isGroupOrChannelChat = chat.type === 'group' || chat.type === 'channel';
     const callerTitle =
-      chat.type === 'group'
+      isGroupOrChannelChat
         ? `${profile.displayName} (${chat.name})`.slice(0, 80)
         : profile.displayName.slice(0, 80);
 
@@ -6360,7 +6403,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       chatId: chat.chatId,
       callerId: myUid,
       callerName: callerTitle,
-      callerAvatar: (chat.type === 'group' ? chat.avatarUrl : profile.avatarUrl).slice(0, 2000),
+      callerAvatar: (isGroupOrChannelChat ? chat.avatarUrl || profile.avatarUrl : profile.avatarUrl).slice(0, 2000),
       calleeId: primaryCalleeId,
       type,
       status: 'ringing',
@@ -6389,7 +6432,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleFirestoreError(err, OperationType.CREATE, `calls/${callId}`);
     }
 
-    if (chat.type === 'group' && groupPeerMembers.length > 0) {
+    if ((chat.type === 'group' || chat.type === 'channel') && groupPeerMembers.length > 0) {
       const initialParticipants: GroupCallParticipant[] = groupPeerMembers.map((m, idx) => ({
         uid: m.userId,
         displayName: m.displayName,
@@ -6967,6 +7010,193 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setIsSpeakerOn(prev => !prev);
   };
 
+  // Live real-time listener for active call chat metadata & callChatEnabled flag
+  useEffect(() => {
+    const cid = activeCall?.chatId;
+    if (!cid) {
+      setActiveCallChatDirect(null);
+      return;
+    }
+    const localFound =
+      ownedChatsMap[cid] ||
+      peerChatsMap[cid] ||
+      memberFetchedChatsMap[cid] ||
+      publicChatsMap[cid] ||
+      chats.find(c => c.chatId === cid) ||
+      null;
+    if (localFound) setActiveCallChatDirect(localFound);
+
+    if (!hasCloudAuth || cid.startsWith('local_')) return;
+
+    const unsub = onSnapshot(
+      doc(db, 'chats', cid),
+      snap => {
+        if (snap.exists()) {
+          setActiveCallChatDirect(snap.data() as Chat);
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [
+    activeCall?.chatId,
+    ownedChatsMap,
+    peerChatsMap,
+    memberFetchedChatsMap,
+    publicChatsMap,
+    chats,
+    hasCloudAuth,
+  ]);
+
+  // Live real-time listener for in-call messages inside active call room
+  useEffect(() => {
+    if (!activeCall?.chatId || !activeCall?.callId) {
+      setActiveCallChatMessages([]);
+      return;
+    }
+    const chatId = activeCall.chatId;
+    const roomCallId = normalizeCallRoomId(activeCall.callId);
+
+    if (!hasCloudAuth || chatId.startsWith('local_')) {
+      return;
+    }
+
+    const q = query(
+      collection(db, 'chats', chatId, 'call_messages'),
+      where('chatId', '==', chatId),
+      where('callId', '==', roomCallId)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      snap => {
+        const msgs = snap.docs
+          .map(d => d.data() as CallChatMessage)
+          .sort((a, b) => {
+            const ta = extractTimestampMs(a.createdAt, a.messageId);
+            const tb = extractTimestampMs(b.createdAt, b.messageId);
+            return ta - tb;
+          });
+        setActiveCallChatMessages(msgs);
+      },
+      () => {}
+    );
+
+    return () => unsub();
+  }, [activeCall?.chatId, activeCall?.callId, hasCloudAuth]);
+
+  const sendCallChatMessage = useCallback(
+    async (content: string) => {
+      const cleanText = String(content || '').trim().slice(0, 2000);
+      if (!cleanText) return;
+      if (!activeCall?.chatId || !activeCall?.callId) {
+        throw new Error('Нет активного звонка');
+      }
+      const chatId = activeCall.chatId;
+      const roomCallId = normalizeCallRoomId(activeCall.callId);
+      const myUid = firebaseUser?.uid || profile?.uid;
+      if (!myUid) throw new Error('Требуется авторизация');
+
+      const chatTarget =
+        activeCallChatDirect ||
+        ownedChatsMap[chatId] ||
+        peerChatsMap[chatId] ||
+        memberFetchedChatsMap[chatId] ||
+        publicChatsMap[chatId] ||
+        chats.find(c => c.chatId === chatId);
+
+      if (chatTarget?.callChatEnabled === false) {
+        throw new Error('Чат в этом звонке отключён');
+      }
+
+      const messageId = sanitizeId(`cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+      const senderName = (profile?.displayName || profile?.username || 'Пользователь').slice(0, 80);
+      const senderAvatar = (profile?.avatarUrl || '').slice(0, 2000);
+
+      const newMsg: CallChatMessage = {
+        messageId,
+        chatId,
+        callId: roomCallId,
+        senderId: myUid,
+        senderName,
+        senderAvatar,
+        content: cleanText,
+      };
+
+      if (hasCloudAuth && auth.currentUser) {
+        await setDoc(doc(db, 'chats', chatId, 'call_messages', messageId), {
+          ...newMsg,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        setActiveCallChatMessages(prev => [
+          ...prev,
+          { ...newMsg, createdAt: { seconds: Math.floor(Date.now() / 1000) } },
+        ]);
+      }
+    },
+    [
+      activeCall?.chatId,
+      activeCall?.callId,
+      firebaseUser?.uid,
+      profile,
+      hasCloudAuth,
+      activeCallChatDirect,
+      ownedChatsMap,
+      peerChatsMap,
+      memberFetchedChatsMap,
+      publicChatsMap,
+      chats,
+    ]
+  );
+
+  const setChatCallChatEnabled = useCallback(
+    async (chatId: string, enabled: boolean): Promise<boolean> => {
+      if (!chatId) return false;
+      const patch = { callChatEnabled: enabled };
+      setOwnedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+      setPeerChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+      setMemberFetchedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+      setPublicChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+      setActiveCallChatDirect(prev => (prev?.chatId === chatId ? { ...prev, ...patch } : prev));
+
+      emitChatUpdatedEvent({ chatId, callChatEnabled: enabled });
+
+      if (hasCloudAuth && auth.currentUser) {
+        try {
+          await updateDoc(doc(db, 'chats', chatId), {
+            callChatEnabled: enabled,
+            updatedAt: serverTimestamp(),
+          });
+          return true;
+        } catch (err: any) {
+          try {
+            const idToken = await auth.currentUser?.getIdToken?.();
+            if (idToken) {
+              const res = await fetch(resolveApiUrl('/api/chats/settings/update'), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  Authorization: `Bearer ${idToken}`,
+                },
+                body: JSON.stringify({
+                  chatId,
+                  callChatEnabled: enabled,
+                }),
+              });
+              if (res.ok) return true;
+            }
+          } catch {
+            // ignore
+          }
+          throw err;
+        }
+      }
+      return true;
+    },
+    [hasCloudAuth]
+  );
+
   const stopScreenShare = useCallback(async () => {
     const currentCall = activeCallRef.current || activeCall;
     const pc = peerConnectionRef.current;
@@ -7097,14 +7327,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const toggleScreenShare = async (options?: ScreenShareOptions) => {
+  const toggleScreenShare = async (options?: ScreenShareOptions): Promise<boolean> => {
     if (!isScreenSharingRef.current) {
-      await startScreenShare(options);
+      return await startScreenShare(options);
     } else if (options) {
       // Switching screen source while already sharing
-      await startScreenShare(options);
+      return await startScreenShare(options);
     } else {
       await stopScreenShare();
+      return false;
     }
   };
 
@@ -7237,6 +7468,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshAvailableMics,
         reconnectCall,
         toggleSpeakerphone,
+        activeCallChat,
+        activeCallChatMessages,
+        sendCallChatMessage,
+        setChatCallChatEnabled,
       }}
     >
       {children}

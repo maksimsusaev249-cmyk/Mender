@@ -5309,6 +5309,13 @@ async function handleApiRequestInner(
           ? true
           : Boolean(chat.hideMembersList);
 
+      const nextCallChatEnabled =
+        typeof body.callChatEnabled === 'boolean'
+          ? body.callChatEnabled
+          : typeof chat.callChatEnabled === 'boolean'
+          ? chat.callChatEnabled
+          : true;
+
       const inviteCode =
         String(chat.inviteCode || '').trim() ||
         `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
@@ -5321,10 +5328,20 @@ async function handleApiRequestInner(
           visibility: nextVisibility,
           joinByRequest: nextJoinByRequest,
           hideMembersList: nextHideMembersList,
+          callChatEnabled: nextCallChatEnabled,
           inviteCode,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         },
-        ['name', 'description', 'visibility', 'joinByRequest', 'hideMembersList', 'inviteCode', 'updatedAt'],
+        [
+          'name',
+          'description',
+          'visibility',
+          'joinByRequest',
+          'hideMembersList',
+          'callChatEnabled',
+          'inviteCode',
+          'updatedAt',
+        ],
         chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
       );
 
@@ -5360,6 +5377,7 @@ async function handleApiRequestInner(
           visibility: nextVisibility,
           joinByRequest: nextJoinByRequest,
           hideMembersList: nextHideMembersList,
+          callChatEnabled: nextCallChatEnabled,
           inviteCode,
         },
         invite: {
@@ -5703,8 +5721,35 @@ async function handleApiRequestInner(
           if (!isAllowedRelayPath(cleanPath)) continue;
 
           if (op === 'delete') {
+            const existingEntry = relayDocs.get(cleanPath)?.data;
+            if (cleanPath.startsWith('users/')) {
+              const parts = cleanPath.split('/');
+              if (parts[1] !== verified.uid && parts[3] !== verified.uid) {
+                continue;
+              }
+            } else if (cleanPath.includes('/messages/')) {
+              if (!existingEntry || String(existingEntry.senderId || '') !== verified.uid) {
+                continue;
+              }
+            } else if (cleanPath.startsWith('friend_requests/')) {
+              if (
+                existingEntry &&
+                String(existingEntry.fromUid || '') !== verified.uid &&
+                String(existingEntry.toUid || '') !== verified.uid
+              ) {
+                continue;
+              }
+            } else if (cleanPath.includes('/client_threads/')) {
+              const parts = cleanPath.split('/');
+              if (parts[3] !== verified.uid) {
+                continue;
+              }
+            } else {
+              continue;
+            }
             relayDocs.delete(cleanPath);
             applied += 1;
+            mirrorOps.push({ op: 'delete', path: cleanPath, data: {} });
             continue;
           }
 
@@ -5762,7 +5807,9 @@ async function handleApiRequestInner(
           void getAdminContext(env, deps)
             .then(async ({ db }) => {
               for (const m of mirrorOps) {
-                if (m.op === 'update') {
+                if (m.op === 'delete') {
+                  await db.deleteDoc(m.path).catch(() => {});
+                } else if (m.op === 'update') {
                   await db.setDoc(m.path, m.data, Object.keys(m.data)).catch(() => {});
                 } else {
                   await db.setDoc(m.path, m.data).catch(() => {});
@@ -5801,16 +5848,21 @@ async function handleApiRequestInner(
       // If memory cache has nothing yet, attempt a quick non-hanging Firestore REST warmup
       if (docsOut.length === 0) {
         try {
-          const { db } = await Promise.race([
-            getAdminContext(env, deps),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
-          ]);
-          const fetched = await Promise.race([
-            db.runStructuredQuery(colPath, undefined, undefined, undefined, maxDocs),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
-          ]);
-          if (Array.isArray(fetched) && fetched.length > 0) {
-            docsOut = fetched;
+          const lastSlash = colPath.lastIndexOf('/');
+          if (lastSlash > 0) {
+            const parentDocPath = colPath.slice(0, lastSlash);
+            const collectionId = colPath.slice(lastSlash + 1);
+            const { db } = await Promise.race([
+              getAdminContext(env, deps),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+            ]);
+            const rows = await Promise.race([
+              db.listSubcollectionDocs(parentDocPath, collectionId, maxDocs),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+            ]);
+            if (Array.isArray(rows) && rows.length > 0) {
+              docsOut = rows.map(r => r.data);
+            }
           }
         } catch {
           // Return empty fast when Firestore is degraded

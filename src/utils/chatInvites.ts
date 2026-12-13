@@ -179,6 +179,7 @@ export function emitChatUpdatedEvent(detail: {
   visibility?: VisibilityType;
   joinByRequest?: boolean;
   hideMembersList?: boolean;
+  callChatEnabled?: boolean;
   inviteCode?: string;
   membersCount?: number;
   name?: string;

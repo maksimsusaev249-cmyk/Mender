@@ -67,6 +67,7 @@ export const UserProfileModal: React.FC = () => {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentText, setEditingCommentText] = useState('');
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [callError, setCallError] = useState<string | null>(null);
   const [connectionsModalTab, setConnectionsModalTab] = useState<'friends' | 'followers' | null>(null);
   const [connectionsReloadTick, setConnectionsReloadTick] = useState(0);
   const [connectionsState, setConnectionsState] = useState<{
@@ -87,6 +88,14 @@ export const UserProfileModal: React.FC = () => {
   const viewedPrivacyFriends = viewedUserProfile?.privacyFriends;
   const currentFriendStatusForEffect = viewedUid ? getFriendStatus(viewedUid) : 'none';
   const currentSubscribedForEffect = viewedUid ? isSubscribed(viewedUid) : false;
+
+  useEffect(() => {
+    setSelectedFolderId('all');
+    setConnectionsModalTab(null);
+    setEditingCommentId(null);
+    setEditingCommentText('');
+    setCallError(null);
+  }, [viewedUid]);
 
   useEffect(() => {
     if (!viewedUserProfile) return;
@@ -149,12 +158,10 @@ export const UserProfileModal: React.FC = () => {
   };
 
   const handleCallUser = async (type: 'audio' | 'video') => {
+    setCallError(null);
     try {
       const chatId = await startDirectChatWithUser(viewedUserProfile);
       const foundChat = chats.find(c => c.chatId === chatId);
-      setActiveChatId(chatId);
-      setActiveTab('chats');
-      closeUserProfile();
       const targetChat: Chat = foundChat || {
         chatId,
         type: 'direct',
@@ -170,8 +177,11 @@ export const UserProfileModal: React.FC = () => {
         lastMessageSenderId: profile?.uid || '',
       };
       await startCall(type, targetChat);
+      setActiveChatId(chatId);
+      setActiveTab('chats');
+      closeUserProfile();
     } catch (err: any) {
-      console.error('Failed to start call from user profile:', err);
+      setCallError(err?.message || 'Не удалось начать звонок.');
     }
   };
 
@@ -237,6 +247,19 @@ export const UserProfileModal: React.FC = () => {
       {/* Profile Body — Centered max-w-[680px] like in user's Settings page */}
       <div className="flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="max-w-[680px] mx-auto space-y-4 pb-8">
+          {callError && (
+            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center justify-between gap-2">
+              <span>{callError}</span>
+              <button
+                type="button"
+                onClick={() => setCallError(null)}
+                className="text-red-500 hover:text-red-700 cursor-pointer shrink-0"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          )}
           {/* User Card */}
           <div className="bg-white border border-[#E1E3E6] rounded-2xl overflow-hidden shadow-xs">
             {viewedUserProfile.bannerUrl ? (

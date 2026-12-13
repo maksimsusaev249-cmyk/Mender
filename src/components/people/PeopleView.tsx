@@ -190,22 +190,27 @@ export const PeopleView: React.FC = () => {
   }, [allPeople, filter, normalizedQuery, friendsSet, isSubscribed]);
 
   const handleCallPerson = async (person: UserPublic) => {
-    const chatId = await startDirectChatWithUser(person);
-    const existingChat = chats.find(c => c.chatId === chatId) || {
-      chatId,
-      type: 'direct' as const,
-      visibility: 'private' as const,
-      name: person.displayName,
-      description: '',
-      avatarUrl: person.avatarUrl,
-      ownerId: profile?.uid || '',
-      peerUserId: person.uid,
-      membersCount: 2,
-      lastMessageText: '',
-      lastMessageType: 'text' as const,
-      lastMessageSenderId: profile?.uid || '',
-    };
-    await startCall('audio', existingChat);
+    setActionError(null);
+    try {
+      const chatId = await startDirectChatWithUser(person);
+      const existingChat = chats.find(c => c.chatId === chatId) || {
+        chatId,
+        type: 'direct' as const,
+        visibility: 'private' as const,
+        name: person.displayName,
+        description: '',
+        avatarUrl: person.avatarUrl,
+        ownerId: profile?.uid || '',
+        peerUserId: person.uid,
+        membersCount: 2,
+        lastMessageText: '',
+        lastMessageType: 'text' as const,
+        lastMessageSenderId: profile?.uid || '',
+      };
+      await startCall('audio', existingChat);
+    } catch (err: any) {
+      setActionError(err?.message || 'Не удалось начать звонок.');
+    }
   };
 
   const runFriendAction = async (targetUid: string, fn: () => Promise<void>) => {

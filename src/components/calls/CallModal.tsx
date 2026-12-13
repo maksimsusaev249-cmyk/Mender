@@ -1,8 +1,9 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { ScreenShareOptions } from '../../types';
 import { Toggle } from '../common/Toggle';
+import { saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import {
   Phone,
   PhoneOff,
@@ -29,6 +30,13 @@ import {
   Globe,
   Check,
   ArrowLeftRight,
+  MoreHorizontal,
+  Disc,
+  Square,
+  MessageSquare,
+  MessageSquareOff,
+  Send,
+  Lock,
 } from 'lucide-react';
 
 export const CallModal: React.FC = () => {
@@ -63,6 +71,10 @@ export const CallModal: React.FC = () => {
     refreshAvailableMics,
     reconnectCall,
     toggleSpeakerphone,
+    activeCallChat,
+    activeCallChatMessages,
+    sendCallChatMessage,
+    setChatCallChatEnabled,
   } = useChat();
   const { profile } = useAuth();
 
@@ -71,8 +83,25 @@ export const CallModal: React.FC = () => {
   const [isSwappedStage, setIsSwappedStage] = useState(false);
   const [fitContain, setFitContain] = useState(false);
   const [showScreenShareModal, setShowScreenShareModal] = useState(false);
-  const [showCameraMenu, setShowCameraMenu] = useState(false);
-  const [showMicMenu, setShowMicMenu] = useState(false);
+  const [showCallMenu, setShowCallMenu] = useState(false);
+  const [showCallChat, setShowCallChat] = useState(false);
+  const [callChatText, setCallChatText] = useState('');
+  const [isSendingCallChat, setIsSendingCallChat] = useState(false);
+  const [callChatError, setCallChatError] = useState<string | null>(null);
+  const [unreadCallChatCount, setUnreadCallChatCount] = useState(0);
+  const callChatScrollRef = useRef<HTMLDivElement | null>(null);
+  const prevCallChatLenRef = useRef(0);
+  const [isRecordingCall, setIsRecordingCall] = useState(false);
+  const [callRecordSeconds, setCallRecordSeconds] = useState(0);
+  const [callRecordNotice, setCallRecordNotice] = useState<string | null>(null);
+  const callMenuRef = useRef<HTMLDivElement | null>(null);
+  const callRecorderRef = useRef<MediaRecorder | null>(null);
+  const callRecordChunksRef = useRef<BlobPart[]>([]);
+  const callRecordTimerRef = useRef<number | null>(null);
+  const callRecordAudioCtxRef = useRef<AudioContext | null>(null);
+  const callRecordDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
+  const connectedAudioTrackIdsRef = useRef<Set<string>>(new Set());
+  const callRecordMimeRef = useRef<string>('audio/webm');
   const [screenOptions, setScreenOptions] = useState<ScreenShareOptions>({
     surface: 'monitor',
     resolution: '1080p',
@@ -88,6 +117,16 @@ export const CallModal: React.FC = () => {
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const isCaller = Boolean(activeCall && profile && activeCall.callerId === profile.uid);
+  const isDirectChat = activeCallChat?.type === 'direct';
+  const isOwnerOrAdmin = Boolean(
+    profile &&
+      activeCallChat &&
+      (activeCallChat.ownerId === profile.uid ||
+        activeCallChat.myRole === 'owner' ||
+        activeCallChat.myRole === 'admin')
+  );
+  const canManageCallChat = isDirectChat || isOwnerOrAdmin;
+  const isCallChatEnabled = activeCallChat?.callChatEnabled !== false;
 
   // Determine whether remote participant currently has active camera or screen share
   const remoteScreenSharing = Boolean(
@@ -157,6 +196,53 @@ export const CallModal: React.FC = () => {
     }
   }, [activeCall?.callId, refreshAvailableMics]);
 
+  useEffect(() => {
+    const curLen = activeCallChatMessages?.length || 0;
+    if (curLen > prevCallChatLenRef.current) {
+      if (!showCallChat) {
+        setUnreadCallChatCount(prev => prev + (curLen - prevCallChatLenRef.current));
+      } else {
+        setTimeout(() => {
+          if (callChatScrollRef.current) {
+            callChatScrollRef.current.scrollTop = callChatScrollRef.current.scrollHeight;
+          }
+        }, 50);
+      }
+    }
+    prevCallChatLenRef.current = curLen;
+  }, [activeCallChatMessages?.length, showCallChat]);
+
+  const handleOpenCallChat = useCallback(() => {
+    setShowCallChat(true);
+    setUnreadCallChatCount(0);
+    setTimeout(() => {
+      if (callChatScrollRef.current) {
+        callChatScrollRef.current.scrollTop = callChatScrollRef.current.scrollHeight;
+      }
+    }, 50);
+  }, []);
+
+  const handleSendCallChatMessage = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const text = callChatText.trim();
+    if (!text || isSendingCallChat) return;
+    setIsSendingCallChat(true);
+    setCallChatError(null);
+    try {
+      await sendCallChatMessage(text);
+      setCallChatText('');
+      setTimeout(() => {
+        if (callChatScrollRef.current) {
+          callChatScrollRef.current.scrollTop = callChatScrollRef.current.scrollHeight;
+        }
+      }, 50);
+    } catch (err: any) {
+      setCallChatError(err?.message || 'Не удалось отправить сообщение');
+    } finally {
+      setIsSendingCallChat(false);
+    }
+  };
+
   // Automatically switch to fit-contain when anyone shares screen so text/UI is never cropped
   useEffect(() => {
     if (isScreenSharing || remoteScreenSharing) {
@@ -165,6 +251,200 @@ export const CallModal: React.FC = () => {
       setFitContain(false);
     }
   }, [isScreenSharing, remoteScreenSharing]);
+
+  useEffect(() => {
+    if (isSwappedStage && !hasLocalVideo) {
+      setIsSwappedStage(false);
+    }
+  }, [isSwappedStage, hasLocalVideo]);
+
+  useEffect(() => {
+    if (!showCallMenu) return;
+    const handlePointerDown = (e: MouseEvent) => {
+      if (callMenuRef.current && !callMenuRef.current.contains(e.target as Node)) {
+        setShowCallMenu(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setShowCallMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEscape);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape);
+    };
+  }, [showCallMenu]);
+
+  const stopCallRecording = useCallback(async () => {
+    if (callRecordTimerRef.current !== null) {
+      window.clearInterval(callRecordTimerRef.current);
+      callRecordTimerRef.current = null;
+    }
+    const recorder = callRecorderRef.current;
+    callRecorderRef.current = null;
+    setIsRecordingCall(false);
+    setCallRecordSeconds(0);
+
+    if (recorder && recorder.state !== 'inactive') {
+      await new Promise<void>((resolve) => {
+        const prevOnStop = recorder.onstop;
+        recorder.onstop = (ev) => {
+          if (typeof prevOnStop === 'function') prevOnStop.call(recorder, ev);
+          resolve();
+        };
+        try {
+          recorder.stop();
+        } catch {
+          resolve();
+        }
+      });
+    }
+
+    if (callRecordAudioCtxRef.current) {
+      callRecordAudioCtxRef.current.close().catch(() => {});
+      callRecordAudioCtxRef.current = null;
+    }
+    callRecordDestRef.current = null;
+    connectedAudioTrackIdsRef.current.clear();
+  }, []);
+
+  const attachAudioTracksToCallRecording = useCallback((stream: MediaStream | null) => {
+    const ctx = callRecordAudioCtxRef.current;
+    const dest = callRecordDestRef.current;
+    if (!ctx || !dest || !stream) return;
+    stream.getAudioTracks().forEach((track) => {
+      if (track.readyState !== 'live' || connectedAudioTrackIdsRef.current.has(track.id)) return;
+      try {
+        const src = ctx.createMediaStreamSource(new MediaStream([track]));
+        src.connect(dest);
+        connectedAudioTrackIdsRef.current.add(track.id);
+      } catch {
+        // ignore unsupported track source
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!isRecordingCall) return;
+    attachAudioTracksToCallRecording(localStream);
+    attachAudioTracksToCallRecording(localCameraStream);
+    attachAudioTracksToCallRecording(localScreenStream);
+    attachAudioTracksToCallRecording(remoteStream);
+  }, [
+    isRecordingCall,
+    localStream,
+    localCameraStream,
+    localScreenStream,
+    remoteStream,
+    attachAudioTracksToCallRecording,
+  ]);
+
+  useEffect(() => {
+    if (!activeCall && isRecordingCall) {
+      void stopCallRecording();
+    }
+  }, [activeCall, isRecordingCall, stopCallRecording]);
+
+  useEffect(() => {
+    return () => {
+      void stopCallRecording();
+    };
+  }, [stopCallRecording]);
+
+  const startCallRecording = useCallback(async () => {
+    if (isRecordingCall) return;
+    if (typeof MediaRecorder === 'undefined') {
+      setCallRecordNotice('Браузер не поддерживает запись звонков.');
+      return;
+    }
+    try {
+      setCallRecordNotice(null);
+      const AudioCtx =
+        window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx();
+      if (ctx.state === 'suspended') {
+        await ctx.resume().catch(() => {});
+      }
+      const dest = ctx.createMediaStreamDestination();
+      callRecordAudioCtxRef.current = ctx;
+      callRecordDestRef.current = dest;
+      connectedAudioTrackIdsRef.current.clear();
+
+      attachAudioTracksToCallRecording(localStream);
+      attachAudioTracksToCallRecording(localCameraStream);
+      attachAudioTracksToCallRecording(localScreenStream);
+      attachAudioTracksToCallRecording(remoteStream);
+
+      const videoTrack =
+        remoteStream?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        localScreenStream?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        localCameraStream?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        localStream?.getVideoTracks().find((t) => t.readyState === 'live') ||
+        null;
+
+      const combinedStream = new MediaStream();
+      if (videoTrack) combinedStream.addTrack(videoTrack);
+      dest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
+
+      const candidateMimes = videoTrack
+        ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+        : ['audio/webm;codecs=opus', 'audio/webm'];
+      const chosenMime =
+        candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) ||
+        (videoTrack ? 'video/webm' : 'audio/webm');
+      callRecordMimeRef.current = chosenMime;
+      callRecordChunksRef.current = [];
+
+      const recorder = new MediaRecorder(combinedStream, { mimeType: chosenMime });
+      callRecorderRef.current = recorder;
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) {
+          callRecordChunksRef.current.push(ev.data);
+        }
+      };
+
+      recorder.onstop = () => {
+        const chunks = callRecordChunksRef.current;
+        callRecordChunksRef.current = [];
+        if (chunks.length > 0) {
+          const blob = new Blob(chunks, { type: callRecordMimeRef.current });
+          const now = new Date();
+          const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+            now.getDate()
+          ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(
+            now.getMinutes()
+          ).padStart(2, '0')}`;
+          const filename = `mender-call-${stamp}.webm`;
+          void saveBlobOnDesktopOrBrowser(blob, filename).then(() => {
+            setCallRecordNotice(`Запись сохранена: ${filename}`);
+            window.setTimeout(() => setCallRecordNotice(null), 4500);
+          });
+        }
+      };
+
+      recorder.start(1000);
+      setIsRecordingCall(true);
+      setCallRecordSeconds(0);
+      callRecordTimerRef.current = window.setInterval(() => {
+        setCallRecordSeconds((s) => s + 1);
+      }, 1000);
+    } catch {
+      setCallRecordNotice('Не удалось запустить запись звонка.');
+      await stopCallRecording();
+    }
+  }, [
+    isRecordingCall,
+    localStream,
+    localCameraStream,
+    localScreenStream,
+    remoteStream,
+    attachAudioTracksToCallRecording,
+    stopCallRecording,
+  ]);
 
   // Bind strictly VIDEO-ONLY streams to video elements across PIP and Grid modes so <video> never leaks audio
   useEffect(() => {
@@ -557,6 +837,31 @@ export const CallModal: React.FC = () => {
                 )}
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (showCallChat) {
+                  setShowCallChat(false);
+                } else {
+                  handleOpenCallChat();
+                }
+              }}
+              className={`relative px-3 h-10 rounded-full backdrop-blur-md flex items-center gap-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                showCallChat
+                  ? 'bg-[#6351FF] text-white shadow-md shadow-[#6351FF]/40'
+                  : 'bg-white/10 hover:bg-white/20 text-white'
+              }`}
+              title={showCallChat ? 'Скрыть чат звонка' : 'Чат звонка'}
+            >
+              <MessageSquare className="w-4 h-4 text-[#A78BFA]" />
+              <span className="hidden sm:inline">Чат</span>
+              {unreadCallChatCount > 0 && (
+                <span className="px-1.5 py-0.5 rounded-full bg-rose-500 text-[10px] font-bold text-white tabular-nums animate-pulse">
+                  {unreadCallChatCount}
+                </span>
+              )}
+            </button>
           </div>
 
           <div className="text-center min-w-0 px-2">
@@ -568,6 +873,17 @@ export const CallModal: React.FC = () => {
                 <span className="px-2 py-0.5 rounded-md bg-[#6351FF] text-[10px] font-bold uppercase tracking-wider">
                   Экран LIVE
                 </span>
+              )}
+              {isRecordingCall && (
+                <button
+                  type="button"
+                  onClick={() => void stopCallRecording()}
+                  className="px-2 py-0.5 rounded-full bg-rose-600/90 hover:bg-rose-500 text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer tabular-nums"
+                  title="Нажмите, чтобы остановить и сохранить запись"
+                >
+                  <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
+                  <span>REC {formatDuration(callRecordSeconds)}</span>
+                </button>
               )}
             </div>
             <div className="flex items-center justify-center gap-2 mt-0.5 flex-wrap">
@@ -598,6 +914,11 @@ export const CallModal: React.FC = () => {
                 </button>
               )}
             </div>
+            {callRecordNotice && (
+              <div className="mt-1 inline-block px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200">
+                {callRecordNotice}
+              </div>
+            )}
           </div>
 
           <button
@@ -634,15 +955,15 @@ export const CallModal: React.FC = () => {
           </div>
         )}
 
-        {/* Picture-in-Picture (PIP) Self-View / Secondary View in Top-Right */}
-        {layoutMode === 'pip' && (
+        {/* Picture-in-Picture (PIP) Self-View / Secondary View in Top-Right (shown when camera/video is ON) */}
+        {layoutMode === 'pip' && (pipHasVideo || hasSimultaneousCamDuringScreenShare) && (
           <div className="relative z-10 flex-1 px-4 sm:px-8 pointer-events-none flex flex-col items-end gap-3">
-            <div
-              onClick={() => setIsSwappedStage(prev => !prev)}
-              title="Нажмите, чтобы поменять местами с главным экраном"
-              className="w-32 h-44 sm:w-48 sm:h-64 md:w-64 md:h-44 rounded-2xl overflow-hidden bg-[#151836] border-2 border-white/25 hover:border-[#8B5CF6] shadow-2xl relative pointer-events-auto cursor-pointer group transition-all"
-            >
-              {pipHasVideo ? (
+            {pipHasVideo && (
+              <div
+                onClick={() => setIsSwappedStage(prev => !prev)}
+                title="Нажмите, чтобы поменять местами с главным экраном"
+                className="w-32 h-44 sm:w-48 sm:h-64 md:w-64 md:h-44 rounded-2xl overflow-hidden bg-[#151836] border-2 border-white/25 hover:border-[#8B5CF6] shadow-2xl relative pointer-events-auto cursor-pointer group transition-all"
+              >
                 <video
                   ref={pipVideoRef}
                   autoPlay
@@ -654,56 +975,20 @@ export const CallModal: React.FC = () => {
                       : 'object-cover'
                   } ${pipMirror ? 'scale-x-[-1]' : ''}`}
                 />
-              ) : (
-                <div className="w-full h-full flex flex-col items-center justify-center bg-[#181C3E] text-center p-2">
-                  {pipIsLocal ? (
-                    <>
-                      {isAudioMuted ? (
-                        <MicOff className="w-6 h-6 text-rose-400 mb-1" />
-                      ) : (
-                        <Mic className="w-6 h-6 text-[#A78BFA] mb-1" />
-                      )}
-                      <span className="text-[11px] sm:text-xs font-bold text-white">Вы</span>
-                      <span className="text-[9px] sm:text-[11px] text-[#8E96C2]">
-                        {isScreenSharing
-                          ? 'Экран'
-                          : isVideoMuted
-                          ? 'Камера выкл.'
-                          : isAudioMuted
-                          ? 'Микрофон выкл.'
-                          : 'На связи'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <img
-                        src={displayPeerAvatar}
-                        alt={displayPeerName}
-                        className="w-12 h-12 rounded-full object-cover ring-2 ring-[#7C3AED] mb-1.5"
-                      />
-                      <span className="text-[11px] sm:text-xs font-bold text-white truncate max-w-full px-2">
-                        {displayPeerName}
-                      </span>
-                      <span className="text-[9px] sm:text-[11px] text-[#8E96C2]">
-                        На связи
-                      </span>
-                    </>
-                  )}
-                </div>
-              )}
 
-              {/* Bottom badge inside PIP */}
-              <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2 py-1 rounded-lg bg-black/65 backdrop-blur-md text-[10px] font-semibold text-white">
-                <span className="truncate">
-                  {pipIsLocal
-                    ? isScreenSharing
-                      ? 'Ваш экран'
-                      : `Вы (${cameraFacingMode === 'user' ? 'Фронт.' : 'Осн.'})`
-                    : displayPeerName}
-                </span>
-                <ArrowLeftRight className="w-3 h-3 text-indigo-300 opacity-80 group-hover:opacity-100 shrink-0" />
+                {/* Bottom badge inside PIP */}
+                <div className="absolute bottom-2 left-2 right-2 flex items-center justify-between px-2 py-1 rounded-lg bg-black/65 backdrop-blur-md text-[10px] font-semibold text-white">
+                  <span className="truncate">
+                    {pipIsLocal
+                      ? isScreenSharing
+                        ? 'Ваш экран'
+                        : `Вы (${cameraFacingMode === 'user' ? 'Фронт.' : 'Осн.'})`
+                      : displayPeerName}
+                  </span>
+                  <ArrowLeftRight className="w-3 h-3 text-indigo-300 opacity-80 group-hover:opacity-100 shrink-0" />
+                </div>
               </div>
-            </div>
+            )}
 
             {/* Extra mini webcam preview when simultaneously screen-sharing + camera is ON */}
             {hasSimultaneousCamDuringScreenShare && (
@@ -726,229 +1011,39 @@ export const CallModal: React.FC = () => {
         )}
 
         {/* Bottom Call Control Buttons:
-            1. Микрофон (Вкл/Выкл)
-            2. Камера (Вкл/Выкл)
-            3. Сменить камеру (Фронтальная / Основная + выбор устройства)
-            4. Громкая связь (Динамик)
-            5. Демонстрация экрана (WebRTC выбор источника)
-            6. Завершить вызов */}
-        <div className="relative z-20 flex items-center justify-center gap-3 sm:gap-4 px-4 pb-6 sm:pb-8 pt-4 flex-wrap">
-          <div className="relative">
-            <button
-              type="button"
-              onClick={toggleMuteAudio}
-              onContextMenu={e => {
-                e.preventDefault();
-                void refreshAvailableMics();
-                setShowMicMenu(prev => !prev);
-              }}
-              className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-                isAudioMuted
-                  ? 'bg-red-500 text-white shadow-lg shadow-red-500/40'
-                  : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
-              }`}
-              title={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
-            >
-              {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
-            </button>
+            4 main buttons (Микрофон, Камера, Демонстрация, Сбросить звонок) + Меню */}
+        <div className="relative z-20 mt-auto flex items-center justify-center gap-3 sm:gap-4 px-4 pb-6 sm:pb-8 pt-4">
+          {/* 1. Микрофон */}
+          <button
+            type="button"
+            onClick={toggleMuteAudio}
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+              isAudioMuted
+                ? 'bg-red-500 text-white shadow-lg shadow-red-500/40'
+                : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
+            }`}
+            title={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+            aria-label={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+          >
+            {isAudioMuted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
+          </button>
 
-            {availableMics.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  void refreshAvailableMics();
-                  setShowMicMenu(prev => !prev);
-                }}
-                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#6351FF] text-white text-[10px] font-bold flex items-center justify-center border border-white/30 shadow cursor-pointer"
-                title="Выбрать микрофон"
-              >
-                {availableMics.length}
-              </button>
-            )}
-
-            {showMicMenu && (
-              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 w-64 rounded-2xl bg-[#11142D]/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl text-left z-30">
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Mic className="w-3.5 h-3.5 text-[#A78BFA]" />
-                    <span>Выбор микрофона</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowMicMenu(false)}
-                    className="text-white/60 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  {availableMics.map((mic, idx) => (
-                    <button
-                      key={mic.deviceId || idx}
-                      type="button"
-                      onClick={async () => {
-                        await switchMicrophone(mic.deviceId);
-                        setShowMicMenu(false);
-                      }}
-                      className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
-                        selectedMicId === mic.deviceId
-                          ? 'bg-[#6351FF]/30 text-white font-semibold'
-                          : 'hover:bg-white/10 text-white/80'
-                      }`}
-                    >
-                      <span className="truncate pr-2">
-                        {mic.label || `Микрофон #${idx + 1}`}
-                      </span>
-                      {selectedMicId === mic.deviceId && (
-                        <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
+          {/* 2. Камера */}
           <button
             type="button"
             onClick={() => toggleMuteVideo()}
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
               isVideoMuted
                 ? 'bg-red-500 text-white shadow-lg shadow-red-500/40'
                 : 'bg-[#6351FF] text-white shadow-lg shadow-[#6351FF]/40'
             }`}
             title={isVideoMuted ? 'Включить камеру' : 'Выключить камеру'}
+            aria-label={isVideoMuted ? 'Включить камеру' : 'Выключить камеру'}
           >
             {isVideoMuted ? <VideoOff className="w-5 h-5" /> : <Video className="w-5 h-5" />}
           </button>
 
-          {/* Switch Camera Button (Front / Back + Device Picker on context/long action) */}
-          <div className="relative">
-            <button
-              type="button"
-              onClick={async () => {
-                await switchCamera();
-                await refreshAvailableCameras();
-              }}
-              onContextMenu={e => {
-                e.preventDefault();
-                refreshAvailableCameras();
-                setShowCameraMenu(prev => !prev);
-              }}
-              className="w-11 h-11 rounded-full bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15 flex items-center justify-center transition-all cursor-pointer"
-              title={`Переключить камеру (сейчас: ${
-                cameraFacingMode === 'user' ? 'Фронтальная' : 'Основная'
-              })`}
-            >
-              <RefreshCw className="w-5 h-5" />
-            </button>
-
-            {availableCameras.length > 1 && (
-              <button
-                type="button"
-                onClick={() => {
-                  refreshAvailableCameras();
-                  setShowCameraMenu(prev => !prev);
-                }}
-                className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-[#6351FF] text-white text-[10px] font-bold flex items-center justify-center border border-white/30 shadow cursor-pointer"
-                title="Выбрать камеру из списка"
-              >
-                {availableCameras.length}
-              </button>
-            )}
-
-            {showCameraMenu && (
-              <div className="absolute bottom-14 left-1/2 -translate-x-1/2 w-64 rounded-2xl bg-[#11142D]/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl text-left z-30">
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-white/10">
-                  <span className="text-xs font-bold text-white flex items-center gap-1.5">
-                    <Camera className="w-3.5 h-3.5 text-[#A78BFA]" />
-                    <span>Выбор камеры</span>
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setShowCameraMenu(false)}
-                    className="text-white/60 hover:text-white cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div className="space-y-1">
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (cameraFacingMode !== 'user') await switchCamera();
-                      setShowCameraMenu(false);
-                    }}
-                    className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
-                      cameraFacingMode === 'user'
-                        ? 'bg-[#6351FF]/30 text-white font-semibold'
-                        : 'hover:bg-white/10 text-white/80'
-                    }`}
-                  >
-                    <span>Фронтальная камера</span>
-                    {cameraFacingMode === 'user' && <Check className="w-3.5 h-3.5 text-[#A78BFA]" />}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (cameraFacingMode !== 'environment') await switchCamera();
-                      setShowCameraMenu(false);
-                    }}
-                    className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
-                      cameraFacingMode === 'environment'
-                        ? 'bg-[#6351FF]/30 text-white font-semibold'
-                        : 'hover:bg-white/10 text-white/80'
-                    }`}
-                  >
-                    <span>Основная (задняя) камера</span>
-                    {cameraFacingMode === 'environment' && (
-                      <Check className="w-3.5 h-3.5 text-[#A78BFA]" />
-                    )}
-                  </button>
-
-                  {availableCameras.map((cam, idx) => (
-                    <button
-                      key={cam.deviceId || idx}
-                      type="button"
-                      onClick={async () => {
-                        await switchCamera(cam.deviceId);
-                        setShowCameraMenu(false);
-                      }}
-                      className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
-                        selectedCameraId === cam.deviceId
-                          ? 'bg-[#6351FF]/30 text-white font-semibold'
-                          : 'hover:bg-white/10 text-white/80'
-                      }`}
-                    >
-                      <span className="truncate pr-2">
-                        {cam.label || `Камера #${idx + 1}`}
-                      </span>
-                      {selectedCameraId === cam.deviceId && (
-                        <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
-                      )}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={toggleSpeakerphone}
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
-              isSpeakerOn
-                ? 'bg-[#6351FF] text-white shadow-lg shadow-[#6351FF]/40'
-                : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
-            }`}
-            title={isSpeakerOn ? 'Громкая связь включена' : 'Включить громкую связь'}
-          >
-            {isSpeakerOn ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-          </button>
-
+          {/* 3. Демонстрация экрана */}
           <button
             type="button"
             onClick={() => {
@@ -958,7 +1053,7 @@ export const CallModal: React.FC = () => {
                 setShowScreenShareModal(true);
               }
             }}
-            className={`w-11 h-11 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+            className={`w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
               isScreenSharing
                 ? 'bg-emerald-600 text-white shadow-lg shadow-emerald-600/40'
                 : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
@@ -966,17 +1061,303 @@ export const CallModal: React.FC = () => {
             title={
               isScreenSharing
                 ? 'Остановить демонстрацию экрана'
-                : 'Демонстрация экрана (выбор экрана, окна или вкладки)'
+                : 'Демонстрация экрана'
             }
+            aria-label="Демонстрация экрана"
           >
             {isScreenSharing ? <MonitorOff className="w-5 h-5" /> : <Monitor className="w-5 h-5" />}
           </button>
 
+          {/* 4. Меню (дополнительные настройки звонка) */}
+          <div ref={callMenuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showCallMenu;
+                setShowCallMenu(next);
+                if (next) {
+                  void refreshAvailableCameras();
+                  void refreshAvailableMics();
+                }
+              }}
+              className={`relative w-12 h-12 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                showCallMenu
+                  ? 'bg-[#6351FF] text-white shadow-lg shadow-[#6351FF]/40'
+                  : 'bg-white/15 hover:bg-white/25 text-white backdrop-blur-md border border-white/15'
+              }`}
+              title="Меню звонка"
+              aria-label="Меню звонка"
+            >
+              <MoreHorizontal className="w-5 h-5" />
+              {isRecordingCall && (
+                <span className="absolute -top-0.5 -right-0.5 w-3 h-3 rounded-full bg-rose-500 ring-2 ring-[#070814] animate-pulse" />
+              )}
+            </button>
+
+            {showCallMenu && (
+              <div className="absolute bottom-16 left-1/2 -translate-x-1/2 w-[min(288px,calc(100vw-24px))] max-h-[65dvh] overflow-y-auto rounded-2xl bg-[#11142D]/95 backdrop-blur-xl border border-white/15 p-3 shadow-2xl text-left z-30 space-y-3">
+                <div className="flex items-center justify-between pb-2 border-b border-white/10">
+                  <span className="text-xs font-bold text-white">Меню звонка</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowCallMenu(false)}
+                    className="text-white/60 hover:text-white cursor-pointer"
+                    aria-label="Закрыть меню"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {/* Quick Call Actions */}
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCallMenu(false);
+                      handleOpenCallChat();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <MessageSquare className="w-4 h-4 text-[#A78BFA]" />
+                      <span>Чат звонка</span>
+                    </span>
+                    <span className="flex items-center gap-1">
+                      {unreadCallChatCount > 0 && (
+                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-rose-500 text-white tabular-nums">
+                          +{unreadCallChatCount}
+                        </span>
+                      )}
+                      <span className="text-[10px] text-white/60">
+                        {isCallChatEnabled ? 'Вкл' : 'Выкл'}
+                      </span>
+                    </span>
+                  </button>
+
+                  <div className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/5 text-white">
+                    <span className="flex items-center gap-2 min-w-0 pr-2">
+                      {isCallChatEnabled ? (
+                        <MessageSquare className="w-4 h-4 text-emerald-400 shrink-0" />
+                      ) : (
+                        <MessageSquareOff className="w-4 h-4 text-rose-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-medium truncate">Разрешить чат в звонке</div>
+                        <div className="text-[10px] text-white/50 truncate">
+                          {activeCallChat?.type === 'direct'
+                            ? 'Личный диалог'
+                            : activeCallChat?.type === 'group'
+                            ? 'Для группы'
+                            : 'Для канала'}
+                        </div>
+                      </div>
+                    </span>
+                    {canManageCallChat ? (
+                      <Toggle
+                        size="sm"
+                        dark
+                        checked={isCallChatEnabled}
+                        ariaLabel="Разрешить чат в звонке"
+                        onChange={async (checked) => {
+                          if (activeCall?.chatId) {
+                            try {
+                              await setChatCallChatEnabled(activeCall.chatId, checked);
+                            } catch {
+                              // ignore
+                            }
+                          }
+                        }}
+                      />
+                    ) : (
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-white/10 text-white/50 shrink-0">
+                        {isCallChatEnabled ? 'Разрешён' : 'Выключен'}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isRecordingCall) {
+                        void stopCallRecording();
+                      } else {
+                        void startCallRecording();
+                      }
+                      setShowCallMenu(false);
+                    }}
+                    className={`w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
+                      isRecordingCall
+                        ? 'bg-rose-500/20 hover:bg-rose-500/30 text-rose-200 font-semibold'
+                        : 'hover:bg-white/10 text-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-2">
+                      {isRecordingCall ? (
+                        <Square className="w-4 h-4 text-rose-400 fill-current" />
+                      ) : (
+                        <Disc className="w-4 h-4 text-rose-400" />
+                      )}
+                      <span>{isRecordingCall ? 'Остановить запись' : 'Запись звонка'}</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md tabular-nums ${
+                        isRecordingCall
+                          ? 'bg-rose-500 text-white'
+                          : 'bg-white/10 text-white/70'
+                      }`}
+                    >
+                      {isRecordingCall ? formatDuration(callRecordSeconds) : 'Выкл'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={toggleSpeakerphone}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      {isSpeakerOn ? (
+                        <Volume2 className="w-4 h-4 text-[#A78BFA]" />
+                      ) : (
+                        <VolumeX className="w-4 h-4 text-white/60" />
+                      )}
+                      <span>Динамик / Громкая связь</span>
+                    </span>
+                    <span
+                      className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${
+                        isSpeakerOn ? 'bg-[#6351FF]/35 text-[#D5DAFF]' : 'bg-white/10 text-white/60'
+                      }`}
+                    >
+                      {isSpeakerOn ? 'Вкл' : 'Выкл'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await switchCamera();
+                      await refreshAvailableCameras();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <RefreshCw className="w-4 h-4 text-[#A78BFA]" />
+                      <span>Переключить камеру</span>
+                    </span>
+                    <span className="text-[10px] text-white/70">
+                      {cameraFacingMode === 'user' ? 'Фронт.' : 'Осн.'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setLayoutMode(prev => (prev === 'pip' ? 'grid' : 'pip'));
+                      setShowCallMenu(false);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      {layoutMode === 'pip' ? (
+                        <LayoutGrid className="w-4 h-4 text-[#A78BFA]" />
+                      ) : (
+                        <PictureInPicture2 className="w-4 h-4 text-[#A78BFA]" />
+                      )}
+                      <span>Режим отображения</span>
+                    </span>
+                    <span className="text-[10px] text-white/70">
+                      {layoutMode === 'pip' ? 'Сетка' : 'Докладчик'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCallMenu(false);
+                      void reconnectCall();
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center gap-2 hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <RefreshCw className="w-4 h-4 text-emerald-400" />
+                    <span>Переподключить связь</span>
+                  </button>
+                </div>
+
+                {/* Microphones List */}
+                {availableMics.length > 0 && (
+                  <div className="pt-2 border-t border-white/10 space-y-1">
+                    <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-white/50 flex items-center gap-1.5">
+                      <Mic className="w-3 h-3" />
+                      <span>Микрофон</span>
+                    </div>
+                    {availableMics.map((mic, idx) => (
+                      <button
+                        key={mic.deviceId || idx}
+                        type="button"
+                        onClick={async () => {
+                          await switchMicrophone(mic.deviceId);
+                          setShowCallMenu(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
+                          selectedMicId === mic.deviceId
+                            ? 'bg-[#6351FF]/30 text-white font-semibold'
+                            : 'hover:bg-white/10 text-white/80'
+                        }`}
+                      >
+                        <span className="truncate pr-2">
+                          {mic.label || `Микрофон #${idx + 1}`}
+                        </span>
+                        {selectedMicId === mic.deviceId && (
+                          <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                {/* Cameras List */}
+                {availableCameras.length > 0 && (
+                  <div className="pt-2 border-t border-white/10 space-y-1">
+                    <div className="px-1 text-[10px] font-bold uppercase tracking-wider text-white/50 flex items-center gap-1.5">
+                      <Camera className="w-3 h-3" />
+                      <span>Камера</span>
+                    </div>
+                    {availableCameras.map((cam, idx) => (
+                      <button
+                        key={cam.deviceId || idx}
+                        type="button"
+                        onClick={async () => {
+                          await switchCamera(cam.deviceId);
+                          setShowCallMenu(false);
+                        }}
+                        className={`w-full px-2.5 py-1.5 rounded-xl text-xs flex items-center justify-between cursor-pointer ${
+                          selectedCameraId === cam.deviceId
+                            ? 'bg-[#6351FF]/30 text-white font-semibold'
+                            : 'hover:bg-white/10 text-white/80'
+                        }`}
+                      >
+                        <span className="truncate pr-2">
+                          {cam.label || `Камера #${idx + 1}`}
+                        </span>
+                        {selectedCameraId === cam.deviceId && (
+                          <Check className="w-3.5 h-3.5 text-[#A78BFA] shrink-0" />
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 5. Сбросить звонок */}
           <button
             type="button"
-            onClick={declineOrEndCall}
+            onClick={async () => {
+              if (isRecordingCall) await stopCallRecording();
+              declineOrEndCall();
+            }}
             className="w-12 h-12 rounded-full bg-[#EF4444] hover:bg-[#DC2626] text-white shadow-[0_0_24px_rgba(239,68,68,0.65)] flex items-center justify-center transition-all cursor-pointer"
-            title="Завершить звонок"
+            title="Сбросить звонок"
+            aria-label="Сбросить звонок"
           >
             <PhoneOff className="w-5 h-5" />
           </button>
@@ -1163,6 +1544,210 @@ export const CallModal: React.FC = () => {
             </div>
           </div>
         )}
+        {/* Floating In-Call Chat Panel (Zoom / Discord style) */}
+        {showCallChat && (
+          <div className="fixed right-3 sm:right-6 top-20 bottom-24 w-[min(380px,calc(100vw-24px))] z-30 rounded-3xl bg-[#0F112A]/95 backdrop-blur-2xl border border-white/20 shadow-2xl shadow-black/80 flex flex-col overflow-hidden text-white animate-in fade-in slide-in-from-right-4 duration-200">
+            {/* Chat Panel Header */}
+            <div className="px-4 py-3 bg-white/5 border-b border-white/10 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#6351FF]/25 border border-[#6351FF]/50 flex items-center justify-center text-[#A78BFA] shrink-0">
+                  <MessageSquare className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <h4 className="text-sm font-bold truncate">Чат звонка</h4>
+                    <span className="px-1.5 py-0.5 rounded-md bg-white/10 text-[10px] font-semibold text-white/70">
+                      {activeCallChat?.type === 'direct'
+                        ? 'Личный'
+                        : activeCallChat?.type === 'group'
+                        ? 'Группа'
+                        : 'Канал'}
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-white/50 truncate">
+                    {isCallChatEnabled ? 'Сообщения видны участникам звонка' : 'Чат выключен'}
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {canManageCallChat && (
+                  <div className="flex items-center gap-1 px-2 py-1 rounded-xl bg-white/5 border border-white/10" title="Включить / Выключить чат для всех">
+                    <span className="text-[10px] font-semibold text-white/70">
+                      {isCallChatEnabled ? 'Вкл' : 'Выкл'}
+                    </span>
+                    <Toggle
+                      size="sm"
+                      dark
+                      checked={isCallChatEnabled}
+                      ariaLabel="Включить / выключить чат звонка"
+                      onChange={async (checked) => {
+                        if (activeCall?.chatId) {
+                          try {
+                            await setChatCallChatEnabled(activeCall.chatId, checked);
+                          } catch {
+                            // ignore
+                          }
+                        }
+                      }}
+                    />
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowCallChat(false)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white/70 hover:text-white cursor-pointer"
+                  title="Закрыть чат"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            {/* Error Notification */}
+            {callChatError && (
+              <div className="px-3 py-1.5 bg-rose-500/20 border-b border-rose-500/30 text-[11px] text-rose-200 flex items-center justify-between">
+                <span>{callChatError}</span>
+                <button
+                  type="button"
+                  onClick={() => setCallChatError(null)}
+                  className="text-white/60 hover:text-white cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            )}
+
+            {/* Chat Body */}
+            {!isCallChatEnabled ? (
+              <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3">
+                <div className="w-14 h-14 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center text-white/40">
+                  <MessageSquareOff className="w-7 h-7" />
+                </div>
+                <div>
+                  <h5 className="text-sm font-bold text-white">Чат звонка выключен</h5>
+                  <p className="text-xs text-white/50 mt-1 max-w-xs">
+                    {canManageCallChat
+                      ? 'Вы можете включить чат обратно переключателем выше или кнопкой ниже.'
+                      : 'Создатель или администраторы отключили текстовый чат в данном звонке.'}
+                  </p>
+                </div>
+                {canManageCallChat && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (activeCall?.chatId) {
+                        try {
+                          await setChatCallChatEnabled(activeCall.chatId, true);
+                        } catch {
+                          // ignore
+                        }
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#6351FF] hover:bg-[#523EE8] text-xs font-bold text-white shadow-lg shadow-[#6351FF]/40 cursor-pointer"
+                  >
+                    Включить чат звонка
+                  </button>
+                )}
+              </div>
+            ) : (
+              <>
+                {/* Messages List */}
+                <div
+                  ref={callChatScrollRef}
+                  className="flex-1 overflow-y-auto p-4 space-y-3 min-h-0"
+                >
+                  {(!activeCallChatMessages || activeCallChatMessages.length === 0) ? (
+                    <div className="h-full flex flex-col items-center justify-center text-center p-4 text-white/40">
+                      <MessageSquare className="w-8 h-8 mb-2 opacity-40" />
+                      <p className="text-xs">Сообщений в звонке пока нет</p>
+                      <p className="text-[11px] text-white/30 mt-0.5">
+                        Напишите сообщение собеседникам во время разговора
+                      </p>
+                    </div>
+                  ) : (
+                    activeCallChatMessages.map((msg) => {
+                      const isMe = Boolean(profile && msg.senderId === profile.uid);
+                      const timeStr = msg.createdAt?.seconds
+                        ? new Date(msg.createdAt.seconds * 1000).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })
+                        : 'сейчас';
+                      return (
+                        <div
+                          key={msg.messageId}
+                          className={`flex items-end gap-2 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
+                        >
+                          {!isMe && (
+                            <img
+                              src={msg.senderAvatar || '/icon.svg'}
+                              alt={msg.senderName}
+                              className="w-7 h-7 rounded-full object-cover ring-1 ring-white/20 shrink-0"
+                            />
+                          )}
+                          <div
+                            className={`max-w-[78%] rounded-2xl px-3 py-2 text-xs shadow-md ${
+                              isMe
+                                ? 'bg-[#6351FF] text-white rounded-br-xs'
+                                : 'bg-white/10 text-white rounded-bl-xs border border-white/10'
+                            }`}
+                          >
+                            {!isMe && (
+                              <div className="text-[10px] font-bold text-[#A78BFA] mb-0.5 truncate">
+                                {msg.senderName}
+                              </div>
+                            )}
+                            <p className="break-words whitespace-pre-wrap leading-relaxed select-text">
+                              {msg.content}
+                            </p>
+                            <div
+                              className={`text-[9px] mt-1 tabular-nums text-right ${
+                                isMe ? 'text-indigo-200/80' : 'text-white/40'
+                              }`}
+                            >
+                              {timeStr}
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Composer Form */}
+                <form
+                  onSubmit={handleSendCallChatMessage}
+                  className="p-3 bg-white/5 border-t border-white/10 flex items-center gap-2 shrink-0"
+                >
+                  <input
+                    type="text"
+                    value={callChatText}
+                    onChange={(e) => setCallChatText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSendCallChatMessage();
+                      }
+                    }}
+                    placeholder="Написать в чат звонка..."
+                    maxLength={2000}
+                    className="flex-1 bg-black/40 border border-white/15 focus:border-[#6351FF] rounded-xl px-3 py-2 text-xs text-white placeholder-white/40 outline-none transition-colors"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!callChatText.trim() || isSendingCallChat}
+                    className="w-9 h-9 rounded-xl bg-[#6351FF] hover:bg-[#523EE8] disabled:opacity-40 disabled:hover:bg-[#6351FF] text-white flex items-center justify-center transition-all cursor-pointer shrink-0 shadow-md shadow-[#6351FF]/40"
+                    title="Отправить"
+                  >
+                    <Send className="w-4 h-4" />
+                  </button>
+                </form>
+              </>
+            )}
+          </div>
+        )}
+
       </div>
     </div>
   );

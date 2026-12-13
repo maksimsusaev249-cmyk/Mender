@@ -205,9 +205,13 @@ export async function flushRelayOpsToFirebase(): Promise<void> {
 export async function probeFirebaseHealth(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   const start = performance.now();
+  const currentUid = auth.currentUser?.uid;
+  const probeRef = currentUid
+    ? doc(db, 'users', currentUid)
+    : doc(db, 'community_categories', 'business');
   try {
     await Promise.race([
-      getDocFromServer(doc(db, 'test', 'connection')),
+      getDocFromServer(probeRef),
       new Promise<never>((_, rej) => setTimeout(() => rej(new Error('probe_timeout')), 2200)),
     ]);
     const elapsed = performance.now() - start;
@@ -216,7 +220,12 @@ export async function probeFirebaseHealth(): Promise<boolean> {
       return true;
     }
     return false;
-  } catch {
+  } catch (err) {
+    const elapsed = performance.now() - start;
+    if (!currentUid && !isFirebaseDegradedError(err) && elapsed <= FAILOVER_LATENCY_MS) {
+      switchToFirebase();
+      return true;
+    }
     return false;
   }
 }
