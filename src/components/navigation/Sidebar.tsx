@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { useCommunities } from '../../context/CommunityContext';
 import {
   MessageSquare,
   Newspaper,
@@ -40,6 +41,8 @@ interface SidebarNavItem {
 
 export const Sidebar: React.FC = () => {
   const { activeTab, setActiveTab, unreadChatsCount } = useChat();
+  const { totalClientUnreadCount } = useCommunities();
+  const combinedChatsUnread = unreadChatsCount + totalClientUnreadCount;
   const {
     profile,
     privateData,
@@ -91,7 +94,7 @@ export const Sidebar: React.FC = () => {
         label: 'Чаты',
         icon: MessageSquare,
         groupLabel: 'Общение',
-        count: unreadChatsCount > 0 ? unreadChatsCount : undefined,
+        count: combinedChatsUnread > 0 ? combinedChatsUnread : undefined,
       },
       people: {
         id: 'people',
@@ -144,7 +147,7 @@ export const Sidebar: React.FC = () => {
         groupLabel: 'Экосистема',
       },
     }),
-    [unreadChatsCount, incomingFriendRequests.length]
+    [combinedChatsUnread, incomingFriendRequests.length]
   );
 
   const visibleItems = useMemo(() => {

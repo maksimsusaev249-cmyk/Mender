@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { useCommunities } from '../../context/CommunityContext';
 import {
   Phone,
   Video,
@@ -65,11 +66,13 @@ import { ChatEmojiPicker } from './ChatEmojiPicker';
 import { StickerStudioModal } from './StickerStudioModal';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
 import { LeaveChatModal } from './LeaveChatModal';
+import { ClientDialogWindow } from './ClientDialogWindow';
 import { Avatar } from '../common/Avatar';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { resolvePlayableMediaUrl } from '../../utils/media';
+import { renderRichText } from '../../utils/richText';
 import { getChatDraft, saveChatDraft, clearChatDraft } from '../../utils/offlineSync';
 import { isElectronApp, saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import {
@@ -167,6 +170,8 @@ export const ChatWindow: React.FC = () => {
     updateMemberRole,
     removeMemberFromChat,
     openUserProfile,
+    viewedUserProfile,
+    closeUserProfile,
     joinPublicChat,
     getEffectiveWallpaper,
     isOnline,
@@ -193,6 +198,7 @@ export const ChatWindow: React.FC = () => {
     isUserBlocked,
     submitReport,
   } = useAuth();
+  const { activeClientDialog } = useCommunities();
 
   const [inputText, setInputText] = useState('');
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
@@ -209,7 +215,7 @@ export const ChatWindow: React.FC = () => {
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [newModalType, setNewModalType] = useState<'direct' | 'group' | null>(null);
   const [showInfoDrawer, setShowInfoDrawer] = useState(false);
-  const [drawerInitialModal, setDrawerInitialModal] = useState<'qr' | 'requests' | null>(null);
+  const [drawerInitialModal, setDrawerInitialModal] = useState<'qr' | 'requests' | 'members' | null>(null);
   const [showLeaveModal, setShowLeaveModal] = useState(false);
   const [leaveTransferModalChat, setLeaveTransferModalChat] = useState<{
     chatId: string;
@@ -583,6 +589,134 @@ export const ChatWindow: React.FC = () => {
   }, [showHeaderMenu, headerMenuBusy]);
 
   useEffect(() => {
+    if (!activeChat?.chatId) return;
+    const handleEscapeChat = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      if (lightboxImageUrl) {
+        e.preventDefault();
+        setLightboxImageUrl(null);
+        return;
+      }
+      if (contextMenu) {
+        e.preventDefault();
+        setContextMenu(null);
+        return;
+      }
+      if (showEmojiPicker) {
+        e.preventDefault();
+        setShowEmojiPicker(false);
+        return;
+      }
+      if (showAttachmentsMenu) {
+        e.preventDefault();
+        setShowAttachmentsMenu(false);
+        return;
+      }
+      if (showStickerStudio) {
+        e.preventDefault();
+        setShowStickerStudio(false);
+        return;
+      }
+      if (showWallpaperModal) {
+        e.preventDefault();
+        setShowWallpaperModal(false);
+        return;
+      }
+      if (showInfoDrawer) {
+        e.preventDefault();
+        setShowInfoDrawer(false);
+        return;
+      }
+      if (showLeaveModal) {
+        e.preventDefault();
+        setShowLeaveModal(false);
+        return;
+      }
+      if (leaveTransferModalChat) {
+        e.preventDefault();
+        setLeaveTransferModalChat(null);
+        return;
+      }
+      if (showReportModal) {
+        e.preventDefault();
+        setShowReportModal(false);
+        return;
+      }
+      if (showJoinRequestsModal) {
+        e.preventDefault();
+        setShowJoinRequestsModal(false);
+        return;
+      }
+      if (forwardingMessage) {
+        e.preventDefault();
+        setForwardingMessage(null);
+        return;
+      }
+      if (newModalType) {
+        e.preventDefault();
+        setNewModalType(null);
+        return;
+      }
+      if (showHeaderMenu) {
+        if (!headerMenuBusy) {
+          e.preventDefault();
+          setShowHeaderMenu(false);
+        }
+        return;
+      }
+      if (viewedUserProfile) {
+        e.preventDefault();
+        closeUserProfile();
+        return;
+      }
+      if (isSearchingChat) {
+        e.preventDefault();
+        setIsSearchingChat(false);
+        setChatSearchQuery('');
+        return;
+      }
+      if (editingMessage) {
+        e.preventDefault();
+        setEditingMessage(null);
+        setInputText('');
+        return;
+      }
+      if (replyingToMessage) {
+        e.preventDefault();
+        setReplyingToMessage(null);
+        return;
+      }
+      e.preventDefault();
+      setActiveChatId(null);
+    };
+    window.addEventListener('keydown', handleEscapeChat);
+    return () => window.removeEventListener('keydown', handleEscapeChat);
+  }, [
+    activeChat?.chatId,
+    lightboxImageUrl,
+    contextMenu,
+    showEmojiPicker,
+    showAttachmentsMenu,
+    showStickerStudio,
+    showWallpaperModal,
+    showInfoDrawer,
+    showLeaveModal,
+    leaveTransferModalChat,
+    showReportModal,
+    showJoinRequestsModal,
+    forwardingMessage,
+    newModalType,
+    showHeaderMenu,
+    headerMenuBusy,
+    viewedUserProfile,
+    closeUserProfile,
+    isSearchingChat,
+    editingMessage,
+    replyingToMessage,
+    setActiveChatId,
+  ]);
+
+  useEffect(() => {
     return () => {
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
@@ -641,6 +775,10 @@ export const ChatWindow: React.FC = () => {
       })
       .slice(0, 6);
   }, [usersDirectory, profile?.uid, profile?.username, isUserBlocked]);
+
+  if (!activeChat && activeClientDialog) {
+    return <ClientDialogWindow />;
+  }
 
   if (!activeChat) {
     const globalWpConfig = getEffectiveWallpaper('global');
@@ -1003,6 +1141,35 @@ export const ChatWindow: React.FC = () => {
     }
   };
 
+  const handleSendGif = async (gif: { url: string; name: string; file?: File }) => {
+    if (blockedOtherUser || !canPostInChannel) return;
+    setShowEmojiPicker(false);
+    setRecordingError(null);
+    const replyTarget = replyingToMessage;
+    setReplyingToMessage(null);
+    const cleanName = gif.name?.trim() || 'animation.gif';
+    try {
+      await sendMessage({
+        content: '',
+        type: 'image',
+        mediaBlobOrFile: gif.file || null,
+        mediaUrl: gif.file ? undefined : gif.url,
+        mediaName: cleanName.toLowerCase().endsWith('.gif') ? cleanName : `${cleanName}.gif`,
+        mediaSize: gif.file?.size,
+        replyTo: replyTarget
+          ? {
+              messageId: replyTarget.messageId,
+              senderName: replyTarget.senderName,
+              content: replyTarget.content,
+            }
+          : null,
+      });
+    } catch (err: any) {
+      if (replyTarget) setReplyingToMessage(replyTarget);
+      setRecordingError(err?.message || 'Не удалось отправить GIF.');
+    }
+  };
+
   const handleStartEditMessage = (msg: Message) => {
     if (msg.senderId !== profile?.uid) return;
     setReplyingToMessage(null);
@@ -1256,22 +1423,25 @@ export const ChatWindow: React.FC = () => {
   };
 
   const renderHighlightedText = (text: string) => {
-    const q = chatSearchQuery.trim();
-    if (!isSearchingChat || !q) return text;
-    const lowerText = text.toLowerCase();
-    const lowerQ = q.toLowerCase();
-    const idx = lowerText.indexOf(lowerQ);
-    if (idx === -1) return text;
-    const before = text.slice(0, idx);
-    const match = text.slice(idx, idx + q.length);
-    const after = text.slice(idx + q.length);
-    return (
-      <>
-        {before}
-        <mark className="bg-amber-300/70 text-[#19191A] rounded px-0.5">{match}</mark>
-        {after}
-      </>
-    );
+    const q = isSearchingChat ? chatSearchQuery.trim() : '';
+    return renderRichText(text, {
+      highlightQuery: q,
+      onMentionClick: username => {
+        const lower = username.toLowerCase();
+        const found = usersDirectory.find(
+          u => u.username.toLowerCase() === lower || u.uid === username
+        );
+        if (found) {
+          openUserProfile(found);
+        }
+      },
+      onPostLinkClick: (postId, commentId) => {
+        setActiveTab('feed');
+        window.dispatchEvent(
+          new CustomEvent('mender:open-post-link', { detail: { postId, commentId } })
+        );
+      },
+    });
   };
 
   const wpImageUrl =
@@ -1417,13 +1587,29 @@ export const ChatWindow: React.FC = () => {
               ) : isSystemChannelsChat ? (
                 'Управление правами каналов и групп'
               ) : activeChat.type === 'group' ? (
-                <span className="tabular-nums">
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setDrawerInitialModal('members');
+                    setShowInfoDrawer(true);
+                  }}
+                  className="tabular-nums hover:text-[#0077FF] transition-colors cursor-pointer text-left"
+                >
                   Беседа · {Math.max(activeChat.membersCount || 1, activeChatMembers.length)} участников
-                </span>
+                </button>
               ) : activeChat.type === 'channel' ? (
-                <span className="tabular-nums">
+                <button
+                  type="button"
+                  onClick={e => {
+                    e.stopPropagation();
+                    setDrawerInitialModal('members');
+                    setShowInfoDrawer(true);
+                  }}
+                  className="tabular-nums hover:text-[#0077FF] transition-colors cursor-pointer text-left"
+                >
                   Канал · {Math.max(activeChat.membersCount || 1, activeChatMembers.length)} подписчиков
-                </span>
+                </button>
               ) : otherUser?.privacyLastSeen === 'nobody' ? (
                 'статус скрыт'
               ) : otherUser?.status === 'online' ? (
@@ -1625,6 +1811,31 @@ export const ChatWindow: React.FC = () => {
                       )}
                       <span>{activeChat.isPinned ? 'Открепить' : 'Закрепить'}</span>
                     </button>
+
+                    {!isSystemChat && activeChat.type !== 'direct' && (
+                      <button
+                        type="button"
+                        disabled={headerMenuBusy}
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setDrawerInitialModal('members');
+                          setShowInfoDrawer(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center justify-between gap-2 text-left text-xs font-medium text-[#19191A] cursor-pointer transition-colors"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <Users className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          <span className="truncate">
+                            {activeChat.type === 'channel'
+                              ? 'Список подписчиков'
+                              : 'Список участников'}
+                          </span>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[10px] font-bold tabular-nums shrink-0">
+                          {Math.max(activeChat.membersCount || 1, activeChatMembers.length)}
+                        </span>
+                      </button>
+                    )}
 
                     <button
                       type="button"
@@ -2344,6 +2555,20 @@ export const ChatWindow: React.FC = () => {
                               ? 'Оповещение о входе'
                               : 'Центр безопасности Mender';
 
+                            const summaryText = msg.content
+                              .split('\n')
+                              .filter(line => {
+                                const trimmedLine = line.trim();
+                                if (!trimmedLine) return false;
+                                if (/^📍\s*Данные\s+(авторизации|запроса):?$/i.test(trimmedLine)) return false;
+                                if (/^•\s*(Устройство(?:\s+входа)?|IP-адрес|Время(?:\s+(?:входа|отметки|проверки))?|Код подтверждения[^:]*|Одноразовый 6-код):/i.test(trimmedLine)) {
+                                  return false;
+                                }
+                                return true;
+                              })
+                              .join('\n')
+                              .trim();
+
                             return (
                               <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5 text-[#19191A] select-none my-0.5 min-w-[245px]">
                                 <div className="flex items-center gap-2 border-b border-[#E1E3E6] pb-2">
@@ -2367,7 +2592,13 @@ export const ChatWindow: React.FC = () => {
                                   </div>
                                 </div>
 
-                                {(device || ip || code) ? (
+                                {(summaryText || (!device && !ip && !code)) && (
+                                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[#19191A] font-medium">
+                                    {renderHighlightedText(summaryText || msg.content)}
+                                  </p>
+                                )}
+
+                                {(device || ip || code) && (
                                   <div className="space-y-1.5 text-xs text-[#2C3138]">
                                     {device && (
                                       <div className="flex items-center justify-between gap-3 bg-[#F7F8FA] px-2.5 py-1.5 rounded-lg border border-[#E1E3E6]">
@@ -2419,17 +2650,10 @@ export const ChatWindow: React.FC = () => {
                                       </div>
                                     )}
                                   </div>
-                                ) : (
-                                  <p className="text-[13px] leading-relaxed whitespace-pre-wrap break-words text-[#19191A]">
-                                    {renderHighlightedText(msg.content)}
-                                  </p>
                                 )}
 
                                 {isSuspiciousAlert && (
                                   <div className="space-y-2">
-                                    <p className="text-xs leading-relaxed whitespace-pre-wrap text-[#2C3138]">
-                                      {msg.content}
-                                    </p>
                                     <div className="flex flex-wrap gap-1.5">
                                       <button
                                         type="button"
@@ -2575,9 +2799,9 @@ export const ChatWindow: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Image with Lightbox Click */}
+                      {/* Image / GIF with Lightbox Click */}
                       {(!msg.mediaItems || msg.mediaItems.length === 0) && msg.type === 'image' && (
-                        <div className="space-y-1.5">
+                        <div className="space-y-1.5 relative">
                           <OfflineMediaImage
                             src={msg.mediaUrl}
                             mediaId={msg.messageId}
@@ -2588,6 +2812,13 @@ export const ChatWindow: React.FC = () => {
                             }}
                             className="rounded-xl max-h-72 object-cover w-full cursor-zoom-in hover:opacity-95 transition-opacity"
                           />
+                          {(msg.mediaName?.toLowerCase().endsWith('.gif') ||
+                            msg.mediaUrl?.startsWith('data:image/gif') ||
+                            msg.mediaUrl?.startsWith('data:image/svg+xml')) && (
+                            <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-bold tracking-wide pointer-events-none">
+                              GIF
+                            </span>
+                          )}
                           {msg.content && msg.content !== 'Фотография' && (
                             <p className="text-sm">{renderHighlightedText(msg.content)}</p>
                           )}
@@ -3270,6 +3501,7 @@ export const ChatWindow: React.FC = () => {
             {showEmojiPicker && (
               <div className="absolute bottom-full mb-2 right-2.5 sm:right-14 z-30 max-w-[calc(100vw-20px)]">
                 <ChatEmojiPicker
+                  userId={profile?.uid || 'default'}
                   onSelect={emoji => {
                     setInputText(prev => {
                       const nextVal = `${prev}${emoji}`;
@@ -3283,6 +3515,7 @@ export const ChatWindow: React.FC = () => {
                   onClose={() => setShowEmojiPicker(false)}
                   customStickers={customStickers}
                   onSelectSticker={handleSendSticker}
+                  onSelectGif={handleSendGif}
                   onOpenStickerStudio={() => {
                     setShowEmojiPicker(false);
                     setShowStickerStudio(true);

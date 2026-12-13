@@ -583,7 +583,7 @@ export function getSyncCachedMediaUrl(rawUrl?: string | null, mediaIdHint?: stri
 export async function uploadMediaFile(
   fileOrBlob: File | Blob,
   uid: string,
-  folder: 'avatars' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents' | 'communities',
+  folder: 'avatars' | 'banners' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents' | 'communities',
   filename = 'media',
   maxDataUrlChars = 760000,
   precomputedDataUrl?: string

@@ -11,9 +11,13 @@ import {
   ChevronRight,
   GalleryHorizontal,
   LayoutGrid,
+  Smile,
 } from 'lucide-react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
+import { StickerStudioModal } from '../chats/StickerStudioModal';
+import { PostMediaItem } from '../../types';
 
 interface WhatsNewComposerProps {
   defaultFolderId?: string;
@@ -21,9 +25,11 @@ interface WhatsNewComposerProps {
 }
 
 interface PreviewMedia {
-  file: File;
+  file?: File;
   url: string;
   type: 'image' | 'video';
+  isSticker?: boolean;
+  isGif?: boolean;
 }
 
 export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
@@ -31,7 +37,13 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   onPublished,
 }) => {
   const { profile } = useAuth();
-  const { myProfileFolders, createProfileFolder, createPost } = useChat();
+  const {
+    myProfileFolders,
+    createProfileFolder,
+    createPost,
+    customStickers,
+    deleteCustomSticker,
+  } = useChat();
 
   const [isOpen, setIsOpen] = useState(false);
   const [content, setContent] = useState('');
@@ -42,6 +54,8 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   const [mediaLayout, setMediaLayout] = useState<'carousel' | 'grid'>('carousel');
   const [previewSlideIndex, setPreviewSlideIndex] = useState(0);
   const [isPublishing, setIsPublishing] = useState(false);
+  const [showPicker, setShowPicker] = useState(false);
+  const [showStickerStudio, setShowStickerStudio] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -120,16 +134,22 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
 
     setIsPublishing(true);
     try {
+      const files = mediaList.filter(m => m.file).map(m => m.file as File);
+      const preUploaded: PostMediaItem[] = mediaList
+        .filter(m => !m.file && m.url)
+        .map(m => ({ url: m.url, type: m.type }));
       await createPost({
         content: content.trim(),
         visibility: 'public',
-        mediaFiles: mediaList.map(m => m.file),
+        mediaFiles: files,
+        preUploadedMedia: preUploaded,
         mediaLayout,
         folderId: selectedFolderId || null,
       });
       setContent('');
       setMediaList([]);
       setPreviewSlideIndex(0);
+      setShowPicker(false);
       setIsOpen(false);
       if (onPublished) onPublished();
     } finally {
@@ -389,18 +409,65 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
             className="hidden"
           />
 
-          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-            {mediaList.length < 9 ? (
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#EBF3FF]/70 border border-[#ECEFF4] text-xs font-semibold text-[#2C3138] flex items-center gap-1.5 cursor-pointer transition-colors"
-              >
-                <Film className="w-4 h-4 text-[#0077FF] shrink-0" />
-                <span>Прикрепить фото или видео</span>
-              </button>
-            ) : (
-              <div />
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 relative">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {mediaList.length < 9 && (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="px-3 py-2 rounded-xl bg-white hover:bg-[#EBF3FF]/70 border border-[#ECEFF4] text-xs font-semibold text-[#2C3138] flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Film className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>Фото / видео</span>
+                </button>
+              )}
+              {mediaList.length < 9 && (
+                <button
+                  type="button"
+                  onClick={() => setShowPicker(prev => !prev)}
+                  className="px-3 py-2 rounded-xl bg-white hover:bg-[#EBF3FF]/70 border border-[#ECEFF4] text-xs font-semibold text-[#2C3138] flex items-center gap-1.5 cursor-pointer transition-colors"
+                  title="Добавить эмодзи, стикер или GIF"
+                >
+                  <Smile className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>Стикер / GIF</span>
+                </button>
+              )}
+            </div>
+
+            {showPicker && (
+              <div className="absolute left-0 bottom-full mb-2 z-30">
+                <ChatEmojiPicker
+                  userId={profile?.uid || 'default'}
+                  onSelect={emoji => setContent(prev => `${prev}${emoji}`)}
+                  onClose={() => setShowPicker(false)}
+                  customStickers={customStickers}
+                  onSelectSticker={st => {
+                    setMediaList(prev =>
+                      [...prev, { url: st.imageUrl, type: 'image' as const, isSticker: true }].slice(0, 9)
+                    );
+                    setShowPicker(false);
+                  }}
+                  onSelectGif={gif => {
+                    setMediaList(prev =>
+                      [
+                        ...prev,
+                        {
+                          file: gif.file,
+                          url: gif.file ? URL.createObjectURL(gif.file) : gif.url,
+                          type: 'image' as const,
+                          isGif: true,
+                        },
+                      ].slice(0, 9)
+                    );
+                    setShowPicker(false);
+                  }}
+                  onOpenStickerStudio={() => {
+                    setShowPicker(false);
+                    setShowStickerStudio(true);
+                  }}
+                  onDeleteCustomSticker={deleteCustomSticker}
+                />
+              </div>
             )}
 
             <button
@@ -418,6 +485,18 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
           </div>
         </div>
       </form>
+
+      {showStickerStudio && (
+        <StickerStudioModal
+          onClose={() => setShowStickerStudio(false)}
+          onStickerCreatedAndSend={st => {
+            setMediaList(prev =>
+              [...prev, { url: st.imageUrl, type: 'image' as const, isSticker: true }].slice(0, 9)
+            );
+            setShowStickerStudio(false);
+          }}
+        />
+      )}
     </div>
   );
 };

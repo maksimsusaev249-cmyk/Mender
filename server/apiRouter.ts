@@ -679,8 +679,8 @@ async function ensureAndSendSecurityBotMessage(
   content: string,
   lastPreviewText: string,
   msgPrefix = 'msg_sec'
-): Promise<void> {
-  if (!uid) return;
+): Promise<string | null> {
+  if (!uid) return null;
   try {
     const secChatId = `chat_system_security_${uid}`;
     const preview = lastPreviewText.slice(0, 500);
@@ -723,19 +723,35 @@ async function ensureAndSendSecurityBotMessage(
       );
     }
 
-    await db.setDoc(
-      `users/${uid}/memberships/${secChatId}`,
-      {
-        userId: uid,
-        chatId: secChatId,
-        role: 'owner',
-        isPinned: true,
-        isMuted: false,
-        joinedAt: SERVER_TIMESTAMP_SENTINEL,
-        updatedAt: SERVER_TIMESTAMP_SENTINEL,
-      },
-      ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
-    );
+    const existingSecMem = await db.getDoc(`users/${uid}/memberships/${secChatId}`);
+    if (!existingSecMem) {
+      await db.setDoc(
+        `users/${uid}/memberships/${secChatId}`,
+        {
+          userId: uid,
+          chatId: secChatId,
+          role: 'owner',
+          isPinned: true,
+          isMuted: false,
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
+      );
+    } else {
+      await db.setDoc(
+        `users/${uid}/memberships/${secChatId}`,
+        {
+          userId: uid,
+          chatId: secChatId,
+          role: 'owner',
+          isHidden: false,
+          hasLeft: false,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['userId', 'chatId', 'role', 'isHidden', 'hasLeft', 'updatedAt']
+      );
+    }
 
     const msgId = `${msgPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     await db.setDoc(`chats/${secChatId}/messages/${msgId}`, {
@@ -755,8 +771,9 @@ async function ensureAndSendSecurityBotMessage(
       createdAt: SERVER_TIMESTAMP_SENTINEL,
       updatedAt: SERVER_TIMESTAMP_SENTINEL,
     });
+    return msgId;
   } catch {
-    // non-fatal
+    return null;
   }
 }
 
@@ -833,19 +850,35 @@ async function ensureAndSendChannelsBotMessage(params: {
       );
     }
 
-    await db.setDoc(
-      `users/${recipientUid}/memberships/${botChatId}`,
-      {
-        userId: recipientUid,
-        chatId: botChatId,
-        role: 'owner',
-        isPinned: true,
-        isMuted: false,
-        joinedAt: SERVER_TIMESTAMP_SENTINEL,
-        updatedAt: SERVER_TIMESTAMP_SENTINEL,
-      },
-      ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
-    );
+    const existingChMem = await db.getDoc(`users/${recipientUid}/memberships/${botChatId}`);
+    if (!existingChMem) {
+      await db.setDoc(
+        `users/${recipientUid}/memberships/${botChatId}`,
+        {
+          userId: recipientUid,
+          chatId: botChatId,
+          role: 'owner',
+          isPinned: true,
+          isMuted: false,
+          joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['userId', 'chatId', 'role', 'isPinned', 'isMuted', 'joinedAt', 'updatedAt']
+      );
+    } else {
+      await db.setDoc(
+        `users/${recipientUid}/memberships/${botChatId}`,
+        {
+          userId: recipientUid,
+          chatId: botChatId,
+          role: 'owner',
+          isHidden: false,
+          hasLeft: false,
+          updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        },
+        ['userId', 'chatId', 'role', 'isHidden', 'hasLeft', 'updatedAt']
+      );
+    }
 
     const msgId = `${msgPrefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
     const msgPayload: Record<string, unknown> = {
@@ -4186,7 +4219,7 @@ async function handleApiRequestInner(
             meta.updateTime ? { updateTime: meta.updateTime } : undefined
           );
 
-          await ensureAndSendSecurityBotMessage(
+          const secMsgId = await ensureAndSendSecurityBotMessage(
             ctx.db,
             verifiedMobile.uid,
             `🔐 Запрошен вход по QR-коду с подтверждением 6-кодом\n• Устройство: ${deviceName}\n• Одноразовый 6-код: ${verificationCode}`,
@@ -4200,6 +4233,7 @@ async function handleApiRequestInner(
             requires6DigitCode: true,
             verificationCode,
             codeExpiresAt: codeExpiresAtMs,
+            securityMessageId: secMsgId,
             authMode: 'firebase_custom_token',
             sessionId: tokenData.sid,
             deviceName,
@@ -4220,7 +4254,7 @@ async function handleApiRequestInner(
         );
 
         // Best-effort notification to user's Mender Security chat (auto-creates chat if missing)
-        await ensureAndSendSecurityBotMessage(
+        const secMsgId = await ensureAndSendSecurityBotMessage(
           ctx.db,
           verifiedMobile.uid,
           `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${deviceName}`,
@@ -4232,6 +4266,7 @@ async function handleApiRequestInner(
           ok: true,
           status: 'approved',
           requires6DigitCode: false,
+          securityMessageId: secMsgId,
           authMode: 'firebase_custom_token',
           sessionId: tokenData.sid,
           deviceName,
@@ -5252,6 +5287,14 @@ async function handleApiRequestInner(
         typeof body.description === 'string'
           ? body.description.trim().slice(0, 500)
           : String(chat.description || '').slice(0, 500);
+      const nextHideMembersList =
+        typeof body.hideMembersList === 'boolean'
+          ? chat.type === 'channel'
+            ? true
+            : body.hideMembersList
+          : chat.type === 'channel'
+          ? true
+          : Boolean(chat.hideMembersList);
 
       const inviteCode =
         String(chat.inviteCode || '').trim() ||
@@ -5264,10 +5307,11 @@ async function handleApiRequestInner(
           description: nextDescription,
           visibility: nextVisibility,
           joinByRequest: nextJoinByRequest,
+          hideMembersList: nextHideMembersList,
           inviteCode,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         },
-        ['name', 'description', 'visibility', 'joinByRequest', 'inviteCode', 'updatedAt'],
+        ['name', 'description', 'visibility', 'joinByRequest', 'hideMembersList', 'inviteCode', 'updatedAt'],
         chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
       );
 
@@ -5302,6 +5346,7 @@ async function handleApiRequestInner(
           description: nextDescription,
           visibility: nextVisibility,
           joinByRequest: nextJoinByRequest,
+          hideMembersList: nextHideMembersList,
           inviteCode,
         },
         invite: {

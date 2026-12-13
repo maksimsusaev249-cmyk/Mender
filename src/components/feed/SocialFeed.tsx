@@ -16,11 +16,19 @@ import {
   Pencil,
   ExternalLink,
   Sparkles,
+  Repeat2,
+  Link2,
+  Reply,
+  Smile,
 } from 'lucide-react';
 import { Post, PostComment } from '../../types';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { WhatsNewComposer } from './WhatsNewComposer';
 import { PostMediaViewer } from './PostMediaViewer';
+import { MediaLightbox } from '../common/MediaLightbox';
+import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
+import { StickerStudioModal } from '../chats/StickerStudioModal';
+import { renderRichText } from '../../utils/richText';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { useCommunities } from '../../context/CommunityContext';
@@ -50,6 +58,8 @@ export const SocialFeed: React.FC = () => {
     openUserProfile,
     startDirectChatWithUser,
     usersDirectory,
+    customStickers,
+    deleteCustomSticker,
     setActiveTab,
     refreshPageDataNow,
   } = useChat();
@@ -79,9 +89,21 @@ export const SocialFeed: React.FC = () => {
 
   const [postContent, setPostContent] = useState('');
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [lightboxImageUrl, setLightboxImageUrl] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [isPublishing, setIsPublishing] = useState(false);
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
+  const [replyTargetByPost, setReplyTargetByPost] = useState<
+    Record<string, { commentId: string; authorName: string } | null>
+  >({});
+  const [commentPickerPostId, setCommentPickerPostId] = useState<string | null>(null);
+  const [commentStudioPostId, setCommentStudioPostId] = useState<string | null>(null);
+  const [repostTarget, setRepostTarget] = useState<Post | null>(null);
+  const [repostNote, setRepostNote] = useState('');
+  const [repostBusy, setRepostBusy] = useState(false);
+  const [copiedLinkId, setCopiedLinkId] = useState<string | null>(null);
+  const [highlightedPostId, setHighlightedPostId] = useState<string | null>(null);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
 
   // Editing own post state
   const [editingPostId, setEditingPostId] = useState<string | null>(null);
@@ -99,6 +121,102 @@ export const SocialFeed: React.FC = () => {
       loadCommentsForPost(post.postId, post.visibility);
     }
   };
+
+  const jumpToPostOrComment = (postId: string, commentId?: string) => {
+    setFeedTab('recommended');
+    const targetPost = posts.find(p => p.postId === postId);
+    if (commentId || targetPost) {
+      setOpenCommentsPostIds(prev => ({ ...prev, [postId]: true }));
+      if (targetPost && !postComments[postId]) {
+        loadCommentsForPost(postId, targetPost.visibility);
+      }
+    }
+    setHighlightedPostId(postId);
+    if (commentId) setHighlightedCommentId(commentId);
+
+    window.setTimeout(() => {
+      const targetEl =
+        (commentId ? document.getElementById(`comment-${commentId}`) : null) ||
+        document.getElementById(`post-${postId}`);
+      if (targetEl) {
+        targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+    }, 180);
+
+    window.setTimeout(() => {
+      setHighlightedPostId(prev => (prev === postId ? null : prev));
+      if (commentId) {
+        setHighlightedCommentId(prev => (prev === commentId ? null : prev));
+      }
+    }, 3200);
+  };
+
+  const handleCopyDeepLink = async (postId: string, commentId?: string) => {
+    const base = typeof window !== 'undefined' ? window.location.origin : '';
+    const url = commentId
+      ? `${base}/?post=${encodeURIComponent(postId)}&comment=${encodeURIComponent(commentId)}`
+      : `${base}/?post=${encodeURIComponent(postId)}`;
+    const badgeId = commentId || postId;
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedLinkId(badgeId);
+      setTimeout(() => setCopiedLinkId(prev => (prev === badgeId ? null : prev)), 1800);
+    } catch {
+      setCopiedLinkId(badgeId);
+      setTimeout(() => setCopiedLinkId(prev => (prev === badgeId ? null : prev)), 1800);
+    }
+  };
+
+  const handlePublishRepost = async () => {
+    if (!repostTarget || repostBusy) return;
+    setRepostBusy(true);
+    try {
+      await createPost({
+        content: repostNote.trim(),
+        visibility: 'public',
+        repostOf: repostTarget,
+      });
+      setRepostTarget(null);
+      setRepostNote('');
+    } finally {
+      setRepostBusy(false);
+    }
+  };
+
+  const openMentionProfile = (username: string) => {
+    const lower = username.toLowerCase();
+    const found = usersDirectory.find(
+      u => u.username.toLowerCase() === lower || u.uid === username
+    );
+    if (found) {
+      openUserProfile(found);
+    }
+  };
+
+  useEffect(() => {
+    const handlePostLinkEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ postId?: string; commentId?: string }>).detail;
+      if (detail?.postId) {
+        jumpToPostOrComment(detail.postId, detail.commentId);
+      }
+    };
+    window.addEventListener('mender:open-post-link', handlePostLinkEvent);
+
+    try {
+      const sp = new URLSearchParams(window.location.search);
+      const urlPostId = sp.get('post')?.trim();
+      const urlCommentId = sp.get('comment')?.trim() || undefined;
+      if (urlPostId) {
+        jumpToPostOrComment(urlPostId, urlCommentId);
+      }
+    } catch {
+      // ignore invalid query params
+    }
+
+    return () => {
+      window.removeEventListener('mender:open-post-link', handlePostLinkEvent);
+    };
+  }, [posts.length]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const {
@@ -185,8 +303,13 @@ export const SocialFeed: React.FC = () => {
     e.preventDefault();
     const text = commentInputs[post.postId];
     if (!text || !text.trim()) return;
+    const reply = replyTargetByPost[post.postId];
     setCommentInputs(prev => ({ ...prev, [post.postId]: '' }));
-    await addCommentToPost(post, text);
+    setReplyTargetByPost(prev => ({ ...prev, [post.postId]: null }));
+    await addCommentToPost(post, text, {
+      parentCommentId: reply?.commentId,
+      replyToAuthorName: reply?.authorName,
+    });
   };
 
   const handleSaveCommentEdit = async (post: Post, comment: PostComment) => {
@@ -350,7 +473,12 @@ export const SocialFeed: React.FC = () => {
               return (
                 <div
                   key={post.postId}
-                  className="bg-white/95 border border-[#ECEFF4] rounded-2xl p-4 space-y-3 shadow-[0_2px_12px_rgba(15,23,42,0.025)]"
+                  id={`post-${post.postId}`}
+                  className={`bg-white/95 border rounded-2xl p-4 space-y-3 shadow-[0_2px_12px_rgba(15,23,42,0.025)] transition-all ${
+                    highlightedPostId === post.postId
+                      ? 'border-[#0077FF] ring-2 ring-[#0077FF]/25'
+                      : 'border-[#ECEFF4]'
+                  }`}
                 >
                   {/* Author header */}
                   <div className="flex items-center justify-between gap-2">
@@ -447,16 +575,65 @@ export const SocialFeed: React.FC = () => {
                   ) : (
                     post.content && (
                       <p className="text-sm text-[#19191A] leading-relaxed whitespace-pre-wrap break-words">
-                        {post.content}
+                        {renderRichText(post.content, {
+                          onMentionClick: openMentionProfile,
+                          onPostLinkClick: jumpToPostOrComment,
+                        })}
                       </p>
                     )
+                  )}
+
+                  {/* Repost quoted block */}
+                  {post.repostOfPostId && (
+                    <div
+                      onClick={() => jumpToPostOrComment(post.repostOfPostId!)}
+                      className="rounded-xl border border-[#DCE4EE] bg-[#F7F9FC] hover:bg-[#EFF4FA] p-3 space-y-2 cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2 text-xs">
+                        <Repeat2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                        {post.repostAuthorAvatar && (
+                          <img
+                            src={post.repostAuthorAvatar}
+                            alt={post.repostAuthorName || ''}
+                            className="w-5 h-5 rounded-full object-cover shrink-0"
+                          />
+                        )}
+                        <span className="font-semibold text-[#2A5885] truncate">
+                          {post.repostAuthorName || 'Публикация'}
+                        </span>
+                        {post.repostAuthorUsername && (
+                          <span className="text-[#818C99] truncate">
+                            @{post.repostAuthorUsername}
+                          </span>
+                        )}
+                      </div>
+                      {post.repostContent && (
+                        <p className="text-xs text-[#19191A] leading-relaxed whitespace-pre-wrap break-words">
+                          {renderRichText(post.repostContent, {
+                            onMentionClick: openMentionProfile,
+                            onPostLinkClick: jumpToPostOrComment,
+                          })}
+                        </p>
+                      )}
+                      {post.repostMediaUrl && post.repostMediaType === 'image' && (
+                        <img
+                          src={post.repostMediaUrl}
+                          alt="repost media"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setLightboxImageUrl(post.repostMediaUrl || null);
+                          }}
+                          className="rounded-lg max-h-64 w-full object-contain bg-[#F5F6F8] border border-[#E1E3E6] cursor-zoom-in"
+                        />
+                      )}
+                    </div>
                   )}
 
                   {/* Media if present */}
                   <PostMediaViewer post={post} />
 
                   {/* Actions Bar (Soft Reaction Chips) */}
-                  <div className="flex items-center gap-2.5 pt-1">
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
                     <button
                       type="button"
                       onClick={() => toggleLikePost(post)}
@@ -487,6 +664,38 @@ export const SocialFeed: React.FC = () => {
                       <MessageSquare className="w-4 h-4" />
                       <span>{post.commentsCount}</span>
                     </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRepostTarget(post);
+                        setRepostNote('');
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#F3F5F8] hover:bg-[#EBF3FF] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer"
+                      title="Сделать репост к себе в ленту"
+                    >
+                      <Repeat2 className="w-4 h-4" />
+                      <span>{post.repostsCount || 0}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleCopyDeepLink(post.postId)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-semibold bg-[#F3F5F8] hover:bg-[#EBF3FF] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer ml-auto"
+                      title="Скопировать ссылку на запись"
+                    >
+                      {copiedLinkId === post.postId ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-600" />
+                          <span className="text-emerald-600">Скопировано</span>
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-3.5 h-3.5" />
+                          <span>Ссылка</span>
+                        </>
+                      )}
+                    </button>
                   </div>
 
                   {/* Выпадающий блок комментариев */}
@@ -504,7 +713,12 @@ export const SocialFeed: React.FC = () => {
                             return (
                               <div
                                 key={comment.commentId}
-                                className="flex items-start gap-2.5 text-xs"
+                                id={`comment-${comment.commentId}`}
+                                className={`flex items-start gap-2.5 text-xs rounded-xl transition-all ${
+                                  highlightedCommentId === comment.commentId
+                                    ? 'ring-2 ring-[#0077FF]/40 bg-[#EBF3FF]/50 p-1'
+                                    : ''
+                                }`}
                               >
                                 <img
                                   src={comment.authorAvatar}
@@ -515,14 +729,21 @@ export const SocialFeed: React.FC = () => {
                                 />
                                 <div className="flex-1 bg-white rounded-xl p-2.5 border border-[#ECEFF4]">
                                   <div className="flex items-center justify-between gap-2 mb-1">
-                                    <span
-                                      onClick={() => openUserProfile(comment.authorId)}
-                                      className="font-semibold text-[#2A5885] hover:underline cursor-pointer"
-                                      title={`Открыть профиль ${comment.authorName}`}
-                                    >
-                                      {comment.authorName}
-                                    </span>
-                                    <span className="text-[10px] text-[#818C99]">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        onClick={() => openUserProfile(comment.authorId)}
+                                        className="font-semibold text-[#2A5885] hover:underline cursor-pointer truncate"
+                                        title={`Открыть профиль ${comment.authorName}`}
+                                      >
+                                        {comment.authorName}
+                                      </span>
+                                      {comment.replyToAuthorName && (
+                                        <span className="text-[10px] text-[#0077FF] bg-[#EBF3FF] px-1.5 py-0.5 rounded font-medium truncate">
+                                          ↳ {comment.replyToAuthorName}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <span className="text-[10px] text-[#818C99] shrink-0">
                                       {formatTime(comment.createdAt)}
                                     </span>
                                   </div>
@@ -553,10 +774,42 @@ export const SocialFeed: React.FC = () => {
                                       </div>
                                     </div>
                                   ) : (
-                                    <p className="text-[#19191A] break-words">{comment.content}</p>
+                                    <div className="space-y-1.5">
+                                      {comment.content && (
+                                        <p className="text-[#19191A] break-words whitespace-pre-wrap">
+                                          {renderRichText(comment.content, {
+                                            onMentionClick: openMentionProfile,
+                                            onPostLinkClick: jumpToPostOrComment,
+                                          })}
+                                        </p>
+                                      )}
+                                      {comment.mediaUrl && (
+                                        <div className="relative inline-block">
+                                          <img
+                                            src={comment.mediaUrl}
+                                            alt={comment.mediaType || 'media'}
+                                            onClick={
+                                              comment.mediaType === 'sticker'
+                                                ? undefined
+                                                : () => setLightboxImageUrl(comment.mediaUrl || null)
+                                            }
+                                            className={
+                                              comment.mediaType === 'sticker'
+                                                ? 'w-24 h-24 object-contain'
+                                                : 'max-w-[200px] max-h-36 rounded-xl object-contain bg-[#F5F6F8] border border-[#E1E3E6] cursor-zoom-in'
+                                            }
+                                          />
+                                          {comment.mediaType === 'gif' && (
+                                            <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/60 text-white text-[9px] font-bold pointer-events-none">
+                                              GIF
+                                            </span>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
                                   )}
 
-                                  <div className="flex items-center gap-3 mt-2 pt-1 border-t border-[#E1E3E6]">
+                                  <div className="flex flex-wrap items-center gap-3 mt-2 pt-1 border-t border-[#E1E3E6]">
                                     <button
                                       type="button"
                                       onClick={() => toggleLikeComment(comment.commentId)}
@@ -571,6 +824,40 @@ export const SocialFeed: React.FC = () => {
                                         className={`w-3 h-3 ${commentLiked ? 'fill-current' : ''}`}
                                       />
                                       <span>{commentLikes > 0 ? commentLikes : 'Нравится'}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setReplyTargetByPost(prev => ({
+                                          ...prev,
+                                          [post.postId]: {
+                                            commentId: comment.commentId,
+                                            authorName: comment.authorName,
+                                          },
+                                        }));
+                                      }}
+                                      className="flex items-center gap-1 text-[11px] font-medium text-[#818C99] hover:text-[#0077FF] cursor-pointer"
+                                      title="Ответить на комментарий"
+                                    >
+                                      <Reply className="w-3 h-3" />
+                                      <span>Ответить</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyDeepLink(post.postId, comment.commentId)}
+                                      className="flex items-center gap-1 text-[11px] font-medium text-[#818C99] hover:text-[#0077FF] cursor-pointer"
+                                      title="Скопировать ссылку на комментарий"
+                                    >
+                                      {copiedLinkId === comment.commentId ? (
+                                        <span className="text-emerald-600">Скопировано</span>
+                                      ) : (
+                                        <>
+                                          <Link2 className="w-3 h-3" />
+                                          <span>Ссылка</span>
+                                        </>
+                                      )}
                                     </button>
 
                                     {isMyComment && (
@@ -610,14 +897,95 @@ export const SocialFeed: React.FC = () => {
                         </div>
                       )}
 
+                      {replyTargetByPost[post.postId] && (
+                        <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-[#EBF3FF] text-xs text-[#0077FF]">
+                          <span>
+                            Ответ для <strong>{replyTargetByPost[post.postId]?.authorName}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setReplyTargetByPost(prev => ({ ...prev, [post.postId]: null }))
+                            }
+                            className="p-0.5 hover:bg-white/60 rounded cursor-pointer"
+                            title="Отменить ответ"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
                       {/* Add Comment Input */}
                       <form
                         onSubmit={e => handleAddComment(post, e)}
-                        className="flex items-center gap-2 pt-1"
+                        className="flex items-center gap-1.5 pt-1 relative"
                       >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setCommentPickerPostId(prev =>
+                              prev === post.postId ? null : post.postId
+                            )
+                          }
+                          className="p-2 rounded-full bg-[#F3F5F8] hover:bg-[#EBF3FF] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer shrink-0"
+                          title="Стикер, GIF или эмодзи"
+                        >
+                          <Smile className="w-4 h-4" />
+                        </button>
+
+                        {commentPickerPostId === post.postId && (
+                          <div className="absolute left-0 bottom-full mb-2 z-30">
+                            <ChatEmojiPicker
+                              userId={profile?.uid || 'default'}
+                              onSelect={emoji =>
+                                setCommentInputs(prev => ({
+                                  ...prev,
+                                  [post.postId]: `${prev[post.postId] || ''}${emoji}`,
+                                }))
+                              }
+                              onClose={() => setCommentPickerPostId(null)}
+                              customStickers={customStickers}
+                              onSelectSticker={st => {
+                                const reply = replyTargetByPost[post.postId];
+                                setCommentPickerPostId(null);
+                                setReplyTargetByPost(prev => ({ ...prev, [post.postId]: null }));
+                                void addCommentToPost(post, commentInputs[post.postId] || '', {
+                                  parentCommentId: reply?.commentId,
+                                  replyToAuthorName: reply?.authorName,
+                                  mediaUrl: st.imageUrl,
+                                  mediaType: 'sticker',
+                                });
+                                setCommentInputs(prev => ({ ...prev, [post.postId]: '' }));
+                              }}
+                              onSelectGif={gif => {
+                                const reply = replyTargetByPost[post.postId];
+                                setCommentPickerPostId(null);
+                                setReplyTargetByPost(prev => ({ ...prev, [post.postId]: null }));
+                                void addCommentToPost(post, commentInputs[post.postId] || '', {
+                                  parentCommentId: reply?.commentId,
+                                  replyToAuthorName: reply?.authorName,
+                                  mediaUrl: gif.file ? undefined : gif.url,
+                                  mediaFile: gif.file || null,
+                                  mediaType: 'gif',
+                                });
+                                setCommentInputs(prev => ({ ...prev, [post.postId]: '' }));
+                              }}
+                              onOpenStickerStudio={() => {
+                                setCommentPickerPostId(null);
+                                setCommentStudioPostId(post.postId);
+                              }}
+                              onDeleteCustomSticker={deleteCustomSticker}
+                            />
+                          </div>
+                        )}
+
                         <input
                           type="text"
-                          placeholder="Написать комментарий..."
+                          placeholder={
+                            replyTargetByPost[post.postId]
+                              ? `Ответить ${replyTargetByPost[post.postId]?.authorName}...`
+                              : 'Написать комментарий (поддерживаются @упоминания и ссылки)...'
+                          }
                           value={commentInputs[post.postId] || ''}
                           onChange={e =>
                             setCommentInputs({ ...commentInputs, [post.postId]: e.target.value })
@@ -639,6 +1007,98 @@ export const SocialFeed: React.FC = () => {
           )}
         </div>
       </div>
+
+      {/* Repost Modal */}
+      {repostTarget && (
+        <div
+          onClick={() => !repostBusy && setRepostTarget(null)}
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#ECEFF4] rounded-2xl p-4 shadow-2xl space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 font-bold text-sm text-[#18191C]">
+                <Repeat2 className="w-4 h-4 text-[#0077FF]" />
+                <span>Репост публикации</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRepostTarget(null)}
+                className="p-1.5 rounded-xl text-[#818C99] hover:text-[#18191C] hover:bg-[#F3F5F8] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <textarea
+              value={repostNote}
+              onChange={e => setRepostNote(e.target.value)}
+              rows={3}
+              placeholder="Добавьте свой комментарий к репосту (необязательно)..."
+              className="v7-input text-xs resize-none"
+              autoFocus
+            />
+
+            <div className="rounded-xl border border-[#ECEFF4] bg-[#F7F9FC] p-3 text-xs space-y-1">
+              <div className="font-semibold text-[#2A5885]">
+                {repostTarget.repostAuthorName || repostTarget.authorName}
+              </div>
+              <p className="text-[#5C6672] line-clamp-3">
+                {repostTarget.repostContent ?? (repostTarget.content || 'Публикация с медиа')}
+              </p>
+            </div>
+
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setRepostTarget(null)}
+                className="px-3.5 py-2 rounded-xl bg-[#F3F5F8] hover:bg-[#E7EBF1] text-xs font-semibold text-[#2C3138] cursor-pointer"
+              >
+                Отмена
+              </button>
+              <button
+                type="button"
+                disabled={repostBusy}
+                onClick={handlePublishRepost}
+                className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              >
+                {repostBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Repeat2 className="w-4 h-4" />}
+                <span>Поделиться у себя</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {commentStudioPostId && (
+        <StickerStudioModal
+          onClose={() => setCommentStudioPostId(null)}
+          onStickerCreatedAndSend={st => {
+            const targetPost = posts.find(p => p.postId === commentStudioPostId);
+            setCommentStudioPostId(null);
+            if (targetPost) {
+              const reply = replyTargetByPost[targetPost.postId];
+              setReplyTargetByPost(prev => ({ ...prev, [targetPost.postId]: null }));
+              void addCommentToPost(targetPost, '', {
+                parentCommentId: reply?.commentId,
+                replyToAuthorName: reply?.authorName,
+                mediaUrl: st.imageUrl,
+                mediaType: 'sticker',
+              });
+            }
+          }}
+        />
+      )}
+
+      {lightboxImageUrl && (
+        <MediaLightbox
+          items={[{ url: lightboxImageUrl }]}
+          currentIndex={0}
+          onClose={() => setLightboxImageUrl(null)}
+        />
+      )}
     </div>
   );
 };

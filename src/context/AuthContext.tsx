@@ -73,9 +73,19 @@ import {
 } from '../utils/crypto';
 import { uploadMediaFile } from '../utils/media';
 import {
+  CallRingtoneId,
+  NotificationToneId,
+  normalizeCallRingtoneId,
+  normalizeNotificationToneId,
+  saveCallRingtone,
+  saveNotificationTone,
+} from '../utils/soundEffects';
+import {
   sendSystemLoginSecurityNotification,
   sendSecurityEventNotification,
   getDeviceDetailsString,
+  appendLocalSecurityMessage,
+  getSecurityChatId,
 } from '../utils/securityNotifications';
 import { resolveApiUrl, getActiveApiOrigin } from '../utils/api';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
@@ -311,12 +321,13 @@ interface AuthContextType {
   subscriptions: Subscription[];
   friendRequests: FriendRequest[];
   incomingFriendRequests: FriendRequest[];
+  incomingFollowers: FriendRequest[];
   outgoingFriendRequests: FriendRequest[];
   friendsUids: string[];
   getFriendStatus: (targetUid: string) => 'none' | 'friends' | 'incoming_pending' | 'outgoing_pending' | 'declined';
   sendFriendRequest: (targetUser: UserPublic) => Promise<void>;
   acceptFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
-  declineFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
+  declineFriendRequest: (requestOrUid: FriendRequest | string, removeCompletely?: boolean) => Promise<void>;
   cancelFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
   removeFriend: (friendUid: string) => Promise<void>;
   isAuthReady: boolean;
@@ -423,11 +434,14 @@ interface AuthContextType {
     displayName?: string;
     username?: string;
     bio?: string;
+    bannerUrl?: string;
+    bannerFile?: File | null;
     status?: UserStatus;
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
     isPrivateAccount?: boolean;
+    relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
   }) => Promise<void>;
   updatePrivatePreferences: (updates: {
@@ -435,6 +449,8 @@ interface AuthContextType {
     darkMode?: boolean;
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
+    callRingtoneId?: CallRingtoneId;
+    notificationToneId?: NotificationToneId;
     qr6CodeEnabled?: boolean;
     navOrder?: string[];
     navButtonShape?: string;
@@ -4017,8 +4033,43 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     const mobileUid = auth.currentUser?.uid || firebaseUser?.uid;
-    if (mobileUid && data.authMode !== 'firebase_custom_token') {
-      if (result.requires6DigitCode && result.verificationCode) {
+    if (mobileUid) {
+      const serverMsgId =
+        typeof data.securityMessageId === 'string' && data.securityMessageId
+          ? data.securityMessageId
+          : '';
+      if (data.authMode === 'firebase_custom_token' && serverMsgId) {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const content =
+          result.requires6DigitCode && result.verificationCode
+            ? `🔐 Запрошен вход по QR-коду с подтверждением 6-кодом\n• Устройство: ${result.deviceName}\n• Одноразовый 6-код: ${result.verificationCode}`
+            : `📱 Подтверждена привязка устройства по QR-коду\n• Устройство: ${result.deviceName}`;
+        const preview =
+          result.requires6DigitCode && result.verificationCode
+            ? `🔑 Одноразовый 6-код для ${result.deviceName}: ${result.verificationCode}`
+            : `📱 Привязано устройство: ${result.deviceName}`;
+        appendLocalSecurityMessage(
+          mobileUid,
+          {
+            messageId: serverMsgId,
+            chatId: getSecurityChatId(mobileUid),
+            senderId: 'mender_security_bot',
+            senderName: 'Mender Безопасность',
+            senderAvatar: '/icon.svg',
+            recipientId: mobileUid,
+            chatVisibility: 'private',
+            type: 'text',
+            content,
+            mediaUrl: '',
+            duration: 0,
+            status: 'delivered',
+            likesCount: 0,
+            createdAt: { seconds: nowSec },
+            updatedAt: { seconds: nowSec },
+          },
+          preview
+        ).catch(() => {});
+      } else if (result.requires6DigitCode && result.verificationCode) {
         sendSecurityEventNotification(mobileUid, {
           type: 'qr_6code',
           deviceName: result.deviceName,
@@ -4566,6 +4617,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
     isPrivateAccount?: boolean;
+    relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
   }) => {
     if (!firebaseUser || !profile) return;
@@ -4595,6 +4647,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? updates.username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_').slice(0, 40)
       : profile.username;
 
+    const nextRelationshipMode =
+      updates.relationshipMode ||
+      profile.relationshipMode ||
+      (typeof localStorage !== 'undefined' && localStorage.getItem('mender_relationship_mode') === 'subscribers'
+        ? 'subscribers'
+        : 'friends');
+
     const nextProfile: UserPublic = {
       ...profile,
       displayName: (updates.displayName ?? profile.displayName).trim().slice(0, 80),
@@ -4607,11 +4666,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
       privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
       isPrivateAccount: updates.isPrivateAccount ?? Boolean(profile.isPrivateAccount),
+      relationshipMode: nextRelationshipMode,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
 
     setProfile(nextProfile);
     try {
+      if (updates.relationshipMode) {
+        localStorage.setItem('mender_relationship_mode', nextRelationshipMode);
+        window.dispatchEvent(new CustomEvent('mender:relationship-mode-changed', { detail: nextRelationshipMode }));
+      }
       if (nextProfile.bannerUrl) {
         localStorage.setItem(`mender_user_banner_${uid}`, nextProfile.bannerUrl);
       } else {
@@ -4648,6 +4712,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyPhoto: nextProfile.privacyPhoto,
         privacyCalls: nextProfile.privacyCalls,
         isPrivateAccount: Boolean(nextProfile.isPrivateAccount),
+        relationshipMode: nextRelationshipMode,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
@@ -4660,6 +4725,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     darkMode?: boolean;
     notificationsEnabled?: boolean;
     soundEnabled?: boolean;
+    callRingtoneId?: CallRingtoneId;
+    notificationToneId?: NotificationToneId;
     qr6CodeEnabled?: boolean;
     navOrder?: string[];
     navButtonShape?: string;
@@ -4668,12 +4735,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !privateData) return;
     const uid = firebaseUser.uid;
 
+    const nextCallRingtoneId = normalizeCallRingtoneId(
+      updates.callRingtoneId ?? privateData.callRingtoneId
+    );
+    const nextNotificationToneId = normalizeNotificationToneId(
+      updates.notificationToneId ?? privateData.notificationToneId
+    );
+
     const nextPriv: UserPrivate = {
       ...privateData,
       phone: (updates.phone ?? privateData.phone).trim().slice(0, 32),
       darkMode: updates.darkMode ?? privateData.darkMode,
       notificationsEnabled: updates.notificationsEnabled ?? privateData.notificationsEnabled,
       soundEnabled: updates.soundEnabled ?? privateData.soundEnabled,
+      callRingtoneId: nextCallRingtoneId,
+      notificationToneId: nextNotificationToneId,
       qr6CodeEnabled: updates.qr6CodeEnabled ?? Boolean(privateData.qr6CodeEnabled),
       navOrder: updates.navOrder ?? privateData.navOrder,
       navButtonShape: updates.navButtonShape ?? privateData.navButtonShape,
@@ -4681,6 +4757,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
     setPrivateData(nextPriv);
+    saveCallRingtone(nextCallRingtoneId, uid);
+    saveNotificationTone(nextNotificationToneId, uid);
     try {
       localStorage.setItem(`mender_offline_private_${uid}`, JSON.stringify(nextPriv));
       const localAccounts = readLocalAccountsMap();
@@ -4714,6 +4792,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         darkMode: nextPriv.darkMode,
         notificationsEnabled: nextPriv.notificationsEnabled,
         soundEnabled: nextPriv.soundEnabled,
+        callRingtoneId: nextCallRingtoneId,
+        notificationToneId: nextNotificationToneId,
         qr6CodeEnabled: Boolean(nextPriv.qr6CodeEnabled),
         updatedAt: serverTimestamp(),
       };
@@ -4871,6 +4951,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [friendRequests, firebaseUser?.uid]
   );
 
+  const incomingFollowers = useMemo(
+    () =>
+      firebaseUser?.uid
+        ? friendRequests
+            .filter(
+              r =>
+                r.toUid === firebaseUser.uid &&
+                (r.status === 'pending' || r.status === 'declined')
+            )
+            .sort((a, b) => (a.status === b.status ? 0 : a.status === 'pending' ? -1 : 1))
+        : [],
+    [friendRequests, firebaseUser?.uid]
+  );
+
   const outgoingFriendRequests = useMemo(
     () =>
       firebaseUser?.uid
@@ -5006,13 +5100,20 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const declineFriendRequest = async (requestOrUid: FriendRequest | string) => {
+  const declineFriendRequest = async (
+    requestOrUid: FriendRequest | string,
+    removeCompletely = false
+  ) => {
     if (!firebaseUser) return;
     const req = findFriendRequestByTarget(requestOrUid);
     if (!req) return;
     const myUid = firebaseUser.uid;
+    const keepAsFollower = !removeCompletely && req.toUid === myUid && req.status === 'pending';
+
     setFriendRequests(prev => {
-      const next = prev.filter(r => r.requestId !== req.requestId);
+      const next = keepAsFollower
+        ? prev.map(r => (r.requestId === req.requestId ? { ...r, status: 'declined' as const } : r))
+        : prev.filter(r => r.requestId !== req.requestId);
       try {
         localStorage.setItem(`mender_offline_friend_requests_${myUid}`, JSON.stringify(next));
       } catch {
@@ -5022,18 +5123,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     if (!isCloudAuthUser(myUid)) return;
     try {
-      await deleteDoc(doc(db, 'friend_requests', req.requestId));
+      if (keepAsFollower) {
+        await updateDoc(doc(db, 'friend_requests', req.requestId), {
+          status: 'declined',
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await deleteDoc(doc(db, 'friend_requests', req.requestId));
+      }
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `friend_requests/${req.requestId}`);
+      handleFirestoreError(
+        err,
+        keepAsFollower ? OperationType.UPDATE : OperationType.DELETE,
+        `friend_requests/${req.requestId}`
+      );
     }
   };
 
   const cancelFriendRequest = async (requestOrUid: FriendRequest | string) => {
-    await declineFriendRequest(requestOrUid);
+    await declineFriendRequest(requestOrUid, true);
   };
 
   const removeFriend = async (friendUid: string) => {
-    await declineFriendRequest(friendUid);
+    await declineFriendRequest(friendUid, true);
   };
 
   const resendVerificationEmail = async () => {
@@ -5459,6 +5571,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         subscriptions,
         friendRequests,
         incomingFriendRequests,
+        incomingFollowers,
         outgoingFriendRequests,
         friendsUids,
         getFriendStatus,

@@ -171,13 +171,16 @@ export async function sendSecurityBotMessage(params: {
   content: string;
   lastPreviewText?: string;
   messageIdPrefix?: string;
+  customMessageId?: string;
 }): Promise<Message | null> {
-  const { uid, content, lastPreviewText, messageIdPrefix = 'msg_sec' } = params;
+  const { uid, content, lastPreviewText, messageIdPrefix = 'msg_sec', customMessageId } = params;
   if (!uid) return null;
 
   const securityChatId = getSecurityChatId(uid);
   const nowSec = Math.floor(Date.now() / 1000);
-  const msgId = `${messageIdPrefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+  const msgId =
+    customMessageId ||
+    `${messageIdPrefix}_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
   const preview = (lastPreviewText || content.split('\n')[0] || 'Mender Безопасность').slice(0, 500);
 
   const localMessage: Message = {
@@ -241,9 +244,10 @@ export async function sendSecurityBotMessage(params: {
         });
       }
 
-      await setDoc(
-        doc(db, 'users', uid, 'memberships', securityChatId),
-        {
+      const secMemRef = doc(db, 'users', uid, 'memberships', securityChatId);
+      const secMemSnap = await getDoc(secMemRef);
+      if (!secMemSnap.exists()) {
+        await setDoc(secMemRef, {
           userId: uid,
           chatId: securityChatId,
           role: 'owner',
@@ -251,9 +255,15 @@ export async function sendSecurityBotMessage(params: {
           isMuted: false,
           joinedAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+        });
+      } else {
+        await updateDoc(secMemRef, {
+          isHidden: false,
+          hasLeft: false,
+          clearedAtMs: 0,
+          updatedAt: serverTimestamp(),
+        });
+      }
 
       await setDoc(doc(db, 'chats', securityChatId, 'messages', msgId), {
         messageId: msgId,

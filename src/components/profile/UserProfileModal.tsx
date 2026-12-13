@@ -64,6 +64,7 @@ export const UserProfileModal: React.FC = () => {
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentText, setEditingCommentText] = useState('');
+  const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
 
   if (!viewedUserProfile) return null;
 
@@ -188,21 +189,61 @@ export const UserProfileModal: React.FC = () => {
       <div className="flex-1 overflow-y-auto p-3 sm:p-5">
         <div className="max-w-[680px] mx-auto space-y-4 pb-8">
           {/* User Card */}
-          <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
-            <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-5">
-              {/* Left: Avatar + Details */}
-              <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 min-w-0 flex-1">
-                <div className="relative shrink-0">
-                  <Avatar
-                    src={viewedUserProfile.avatarUrl}
-                    name={viewedUserProfile.displayName}
-                    className="w-20 h-20 rounded-full border border-[#E1E3E6] text-xl"
-                  />
-                  {viewedUserProfile.privacyLastSeen !== 'nobody' &&
-                    viewedUserProfile.status === 'online' && (
-                      <span className="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-full bg-[#4BB34B] ring-2 ring-white" />
-                    )}
-                </div>
+          <div className="bg-white border border-[#E1E3E6] rounded-2xl overflow-hidden shadow-xs">
+            {viewedUserProfile.bannerUrl ? (
+              <div
+                onClick={() =>
+                  setPhotoLightbox({
+                    url: viewedUserProfile.bannerUrl!,
+                    title: `Баннер профиля · ${viewedUserProfile.displayName}`,
+                  })
+                }
+                className="relative h-32 sm:h-40 w-full bg-[#DCE5F2] cursor-zoom-in group overflow-hidden"
+                title="Нажмите, чтобы открыть баннер полностью"
+              >
+                <img
+                  src={viewedUserProfile.bannerUrl}
+                  alt={`Баннер ${viewedUserProfile.displayName}`}
+                  className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                />
+                <div className="absolute inset-0 bg-gradient-to-t from-black/30 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
+              </div>
+            ) : null}
+
+            <div className="p-5 space-y-4">
+              <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-5">
+                {/* Left: Avatar + Details */}
+                <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 min-w-0 flex-1">
+                  <div
+                    className={`relative shrink-0 ${
+                      viewedUserProfile.bannerUrl ? '-mt-12 sm:-mt-12' : ''
+                    } ${viewedUserProfile.avatarUrl ? 'cursor-zoom-in' : ''}`}
+                    onClick={() => {
+                      if (viewedUserProfile.avatarUrl) {
+                        setPhotoLightbox({
+                          url: viewedUserProfile.avatarUrl,
+                          title: `${viewedUserProfile.displayName} (@${viewedUserProfile.username})`,
+                        });
+                      }
+                    }}
+                    title={
+                      viewedUserProfile.avatarUrl ? 'Нажмите, чтобы открыть фото полностью' : undefined
+                    }
+                  >
+                    <Avatar
+                      src={viewedUserProfile.avatarUrl}
+                      name={viewedUserProfile.displayName}
+                      className={`w-20 h-20 rounded-full text-xl ${
+                        viewedUserProfile.bannerUrl
+                          ? 'ring-4 ring-white border border-[#E1E3E6]'
+                          : 'border border-[#E1E3E6]'
+                      }`}
+                    />
+                    {viewedUserProfile.privacyLastSeen !== 'nobody' &&
+                      viewedUserProfile.status === 'online' && (
+                        <span className="absolute bottom-1 right-1 w-3.5 h-3.5 rounded-full bg-[#4BB34B] ring-2 ring-white" />
+                      )}
+                  </div>
 
                 <div className="text-center sm:text-left min-w-0 flex-1">
                   <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
@@ -305,7 +346,8 @@ export const UserProfileModal: React.FC = () => {
                       <>
                         <UserPlus className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
                         <span>
-                          {localStorage.getItem('mender_relationship_mode') === 'subscribers'
+                          {(viewedUserProfile.relationshipMode ||
+                            localStorage.getItem('mender_relationship_mode')) === 'subscribers'
                             ? 'Подписаться'
                             : 'Добавить в друзья'}
                         </span>
@@ -340,6 +382,7 @@ export const UserProfileModal: React.FC = () => {
                   </button>
                 </div>
               )}
+              </div>
             </div>
           </div>
 
@@ -629,6 +672,30 @@ export const UserProfileModal: React.FC = () => {
           )}
         </div>
       </div>
+      {photoLightbox && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+          onClick={() => setPhotoLightbox(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between text-white pb-3">
+            <span className="text-sm font-semibold truncate">{photoLightbox.title}</span>
+            <button
+              type="button"
+              onClick={() => setPhotoLightbox(null)}
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+              title="Закрыть"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <img
+            src={photoLightbox.url}
+            alt={photoLightbox.title}
+            onClick={e => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };

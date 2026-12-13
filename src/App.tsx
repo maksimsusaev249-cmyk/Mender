@@ -3,7 +3,11 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatProvider, useChat } from './context/ChatContext';
 import { VideoProvider } from './context/VideoContext';
 import { MusicProvider, useMusic } from './context/MusicContext';
-import { CommunityProvider } from './context/CommunityContext';
+import {
+  CommunityProvider,
+  useCommunities,
+  parseClientDialogId,
+} from './context/CommunityContext';
 import { AuthScreen } from './components/auth/AuthScreen';
 import { Sidebar } from './components/navigation/Sidebar';
 import { MobileNav } from './components/navigation/MobileNav';
@@ -99,7 +103,9 @@ const MainMessenger: React.FC = () => {
     setActiveChatId,
     activeChat,
     viewedUserProfile,
+    openUserProfile,
     closeUserProfile,
+    usersDirectory,
     isOnline,
     isCheckingNetwork,
     pendingOutboxCount,
@@ -108,6 +114,7 @@ const MainMessenger: React.FC = () => {
     syncOfflineOutboxNow,
     refreshPageDataNow,
   } = useChat();
+  const { activeClientDialog, openClientDialogInChats, closeClientDialog } = useCommunities();
 
   const { isInstallable, installApp } = usePWAInstall();
   const [createModalType, setCreateModalType] = useState<'direct' | 'group' | null>(null);
@@ -122,6 +129,18 @@ const MainMessenger: React.FC = () => {
     if (code) {
       setInviteParam(code);
     }
+    const postParam = params.get('post')?.trim();
+    if (postParam) {
+      const commentParam = params.get('comment')?.trim() || undefined;
+      setActiveTab('feed');
+      window.setTimeout(() => {
+        window.dispatchEvent(
+          new CustomEvent('mender:open-post-link', {
+            detail: { postId: postParam, commentId: commentParam },
+          })
+        );
+      }, 120);
+    }
     const onOpenInvite = (e: Event) => {
       const detail = (e as CustomEvent<{ code?: string }>).detail;
       if (detail?.code) {
@@ -130,7 +149,7 @@ const MainMessenger: React.FC = () => {
     };
     window.addEventListener('mender:open-invite', onOpenInvite);
     return () => window.removeEventListener('mender:open-invite', onOpenInvite);
-  }, []);
+  }, [setActiveTab]);
   const [installingWindowsExe, setInstallingWindowsExe] = useState(false);
   const [windowsInstallNotice, setWindowsInstallNotice] = useState<string | null>(null);
   const [windowsExeProgress, setWindowsExeProgress] = useState<WindowsInstallProgress | null>(null);
@@ -221,8 +240,29 @@ const MainMessenger: React.FC = () => {
     const handleOpenChatEvent = (e: Event) => {
       const chatId = (e as CustomEvent<{ chatId?: string }>).detail?.chatId;
       if (!chatId) return;
+      const parsedClient = parseClientDialogId(chatId);
       setActiveTab('chats');
-      setActiveChatId(chatId);
+      if (parsedClient) {
+        setActiveChatId(null);
+        openClientDialogInChats(parsedClient.communityId, parsedClient.clientId);
+      } else {
+        closeClientDialog();
+        setActiveChatId(chatId);
+      }
+    };
+    const handleOpenPostLink = () => {
+      setActiveTab('feed');
+    };
+    const handleOpenUserProfileByUsername = (e: Event) => {
+      const detail = (e as CustomEvent<{ username?: string }>).detail;
+      const username = detail?.username?.trim().toLowerCase();
+      if (!username) return;
+      const found = usersDirectory.find(
+        u => u.username.toLowerCase() === username || u.uid.toLowerCase() === username
+      );
+      if (found) {
+        openUserProfile(found);
+      }
     };
     const syncNotifPermission = () => {
       setBrowserNotifPermission(getBrowserNotificationPermission());
@@ -240,6 +280,8 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-channels-bot', handleOpenChannelsBot);
     window.addEventListener('mender:open-security-chat', handleOpenSecurityBot);
     window.addEventListener('mender:open-chat', handleOpenChatEvent);
+    window.addEventListener('mender:open-post-link', handleOpenPostLink);
+    window.addEventListener('mender:open-user-profile', handleOpenUserProfileByUsername);
     window.addEventListener('mender:notif-permission-changed', syncNotifPermission);
     window.addEventListener('focus', syncNotifPermission);
     window.addEventListener('keydown', handleKeyDown);
@@ -251,11 +293,21 @@ const MainMessenger: React.FC = () => {
       window.removeEventListener('mender:open-channels-bot', handleOpenChannelsBot);
       window.removeEventListener('mender:open-security-chat', handleOpenSecurityBot);
       window.removeEventListener('mender:open-chat', handleOpenChatEvent);
+      window.removeEventListener('mender:open-post-link', handleOpenPostLink);
+      window.removeEventListener('mender:open-user-profile', handleOpenUserProfileByUsername);
       window.removeEventListener('mender:notif-permission-changed', syncNotifPermission);
       window.removeEventListener('focus', syncNotifPermission);
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [setActiveTab, setActiveChatId, firebaseUser?.uid]);
+  }, [
+    setActiveTab,
+    setActiveChatId,
+    firebaseUser?.uid,
+    usersDirectory,
+    openUserProfile,
+    openClientDialogInChats,
+    closeClientDialog,
+  ]);
 
   // Native Android (Capacitor) lifecycle, status bar, hardware back button & network listener
   useEffect(() => {
@@ -284,6 +336,8 @@ const MainMessenger: React.FC = () => {
         setCreateModalType(null);
       } else if (viewedUserProfile) {
         closeUserProfile();
+      } else if (activeTab === 'chats' && activeClientDialog) {
+        closeClientDialog();
       } else if (activeTab === 'chats' && activeChatId) {
         setActiveChatId(null);
       } else if (activeTab !== 'chats') {
@@ -334,6 +388,8 @@ const MainMessenger: React.FC = () => {
     closeUserProfile,
     activeTab,
     activeChatId,
+    activeClientDialog,
+    closeClientDialog,
     setActiveChatId,
     setActiveTab,
     checkNetworkNow,
@@ -341,7 +397,8 @@ const MainMessenger: React.FC = () => {
     refreshPageDataNow,
   ]);
 
-  const isMobileChatOpen = activeTab === 'chats' && Boolean(activeChatId && activeChat);
+  const isMobileChatOpen =
+    activeTab === 'chats' && Boolean((activeChatId && activeChat) || activeClientDialog);
 
   const mobileTabTitleMap: Record<string, string> = {
     chats: 'Mender',

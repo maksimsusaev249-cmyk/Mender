@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -27,6 +28,9 @@ import {
   AlertCircle,
   Link2,
   ExternalLink,
+  Mail,
+  Inbox,
+  Search,
 } from 'lucide-react';
 import { useCommunities } from '../../context/CommunityContext';
 import { useAuth } from '../../context/AuthContext';
@@ -40,12 +44,13 @@ import {
 import { Avatar } from '../common/Avatar';
 import { Toggle } from '../common/Toggle';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
+import { MediaLightbox } from '../common/MediaLightbox';
 
 interface CommunityPageProps {
   onBack: () => void;
 }
 
-type PageTab = 'feed' | 'announcements' | 'rules' | 'members';
+type PageTab = 'feed' | 'announcements' | 'rules' | 'members' | 'client_messages';
 type ManageSection = 'team' | 'requests' | 'settings' | 'logs' | 'mod_chat';
 
 const REACTION_EMOJIS = ['👍', '❤️', '🔥', '👏'];
@@ -101,6 +106,17 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     removeCommunityMember,
     deleteCommunity,
     reportCommunityContent,
+    canManageClientInbox,
+    clientThreads,
+    myClientThread,
+    activeClientThreadId,
+    setActiveClientThreadId,
+    activeClientMessages,
+    openClientDialogInChats,
+    sendCommunityClientMessage,
+    markCommunityClientThreadRead,
+    setCommunityClientThreadStatus,
+    updateCommunityModeratorClientAccess,
   } = useCommunities();
   const { chats, setActiveChatId, setActiveTab } = useChat();
 
@@ -122,6 +138,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
 
   const [postContent, setPostContent] = useState('');
   const [postFile, setPostFile] = useState<File | null>(null);
+  const [postLightboxUrl, setPostLightboxUrl] = useState<string | null>(null);
   const [postAsAnnouncement, setPostAsAnnouncement] = useState(false);
   const [showPollBuilder, setShowPollBuilder] = useState(false);
   const [pollQuestion, setPollQuestion] = useState('');
@@ -167,6 +184,13 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
   const [settingsError, setSettingsError] = useState<string | null>(null);
   const [deleteCommunityConfirm, setDeleteCommunityConfirm] = useState(false);
 
+  const [showClientChatModal, setShowClientChatModal] = useState(false);
+  const [clientDraft, setClientDraft] = useState('');
+  const [staffInboxReply, setStaffInboxReply] = useState('');
+  const [inboxFilter, setInboxFilter] = useState<'all' | 'unread' | 'closed'>('all');
+  const [clientChatBusy, setClientChatBusy] = useState(false);
+  const [clientSearchQuery, setClientSearchQuery] = useState('');
+
   const uid = firebaseUser?.uid || '';
 
   useEffect(() => {
@@ -188,6 +212,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     setModFeedback(null);
     setModUsernameInput('');
     setDeleteCommunityConfirm(false);
+    setShowClientChatModal(false);
+    setClientDraft('');
+    setStaffInboxReply('');
+    setInboxFilter('all');
 
     setEditName(selectedCommunity.name);
     setEditDesc(selectedCommunity.description);
@@ -279,16 +307,74 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     [selectedMembers]
   );
 
+  const staffInboxUnreadTotal = useMemo(
+    () => clientThreads.reduce((sum, t) => sum + (t.unreadByStaffCount || 0), 0),
+    [clientThreads]
+  );
+
+  const filteredClientThreads = useMemo(() => {
+    return clientThreads.filter((t) => {
+      if (inboxFilter === 'unread') return (t.unreadByStaffCount || 0) > 0;
+      if (inboxFilter === 'closed') return t.status === 'closed';
+      return true;
+    });
+  }, [clientThreads, inboxFilter]);
+
+  const searchedClientThreads = useMemo(() => {
+    return filteredClientThreads.filter((t) => {
+      if (!clientSearchQuery.trim()) return true;
+      const q = clientSearchQuery.trim().toLowerCase();
+      return (
+        t.clientName.toLowerCase().includes(q) ||
+        t.clientUsername.toLowerCase().includes(q) ||
+        (t.lastMessageText || '').toLowerCase().includes(q)
+      );
+    });
+  }, [filteredClientThreads, clientSearchQuery]);
+
+  const selectedClientThread = useMemo(
+    () => clientThreads.find((t) => t.clientId === activeClientThreadId) || null,
+    [clientThreads, activeClientThreadId]
+  );
+
   useEffect(() => {
-    if (!showManageModal) return;
+    if (!selectedCommunity) return;
+    if (showClientChatModal && uid && (myClientThread?.unreadByClientCount || 0) > 0) {
+      void markCommunityClientThreadRead(selectedCommunity.communityId, uid, 'client');
+    }
+  }, [showClientChatModal, selectedCommunity?.communityId, uid, myClientThread?.unreadByClientCount]);
+
+  useEffect(() => {
+    if (!selectedCommunity || tab !== 'client_messages' || !canManageClientInbox) return;
+    if (selectedClientThread && (selectedClientThread.unreadByStaffCount || 0) > 0) {
+      void markCommunityClientThreadRead(
+        selectedCommunity.communityId,
+        selectedClientThread.clientId,
+        'staff'
+      );
+    }
+  }, [tab, canManageClientInbox, selectedCommunity?.communityId, selectedClientThread?.clientId, selectedClientThread?.unreadByStaffCount]);
+
+  useEffect(() => {
+    if (!showManageModal && !showClientChatModal && tab !== 'client_messages') return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setShowManageModal(false);
+        if (showClientChatModal) {
+          setShowClientChatModal(false);
+        } else if (showManageModal) {
+          setShowManageModal(false);
+        } else if (tab === 'client_messages') {
+          if (activeClientThreadId) {
+            setActiveClientThreadId(null);
+          } else {
+            setTab('feed');
+          }
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showManageModal]);
+  }, [showManageModal, showClientChatModal, tab, activeClientThreadId, setActiveClientThreadId]);
 
   if (!selectedCommunity) {
     return (
@@ -634,7 +720,27 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap">
+              {uid && !canManageClientInbox && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveChatId(null);
+                    openClientDialogInChats(selectedCommunity.communityId, uid);
+                    setActiveTab('chats');
+                  }}
+                  className="px-3.5 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>Написать сообщение</span>
+                  {(myClientThread?.unreadByClientCount || 0) > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
+                      {myClientThread?.unreadByClientCount}
+                    </span>
+                  )}
+                </button>
+              )}
+
               {!isMember ? (
                 isPendingReq ? (
                   <span className="px-3.5 py-2 rounded-xl bg-[#F3F5F8] text-xs font-semibold text-[#717B8C]">
@@ -769,6 +875,32 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                 {item.label}
               </button>
             ))}
+
+            {canManageClientInbox && (
+              <button
+                type="button"
+                onClick={() => setTab('client_messages')}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                  tab === 'client_messages'
+                    ? 'bg-[#0077FF] text-white'
+                    : 'bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+                }`}
+              >
+                <Inbox className="w-3.5 h-3.5" />
+                <span>Сообщения клиентов</span>
+                {staffInboxUnreadTotal > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold ${
+                      tab === 'client_messages'
+                        ? 'bg-white text-[#0077FF]'
+                        : 'bg-[#0077FF] text-white'
+                    }`}
+                  >
+                    {staffInboxUnreadTotal}
+                  </span>
+                )}
+              </button>
+            )}
 
             {isStaff && (
               <button
@@ -1340,12 +1472,19 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                   )}
 
                   {post.mediaUrl && post.mediaType === 'image' && (
-                    <OfflineMediaImage
-                      src={post.mediaUrl}
-                      alt="Фото"
-                      loading="lazy"
-                      className="w-full max-h-96 object-cover rounded-xl border border-[#ECEFF4]"
-                    />
+                    <button
+                      type="button"
+                      onClick={() => setPostLightboxUrl(post.mediaUrl || null)}
+                      className="w-full rounded-xl overflow-hidden bg-[#F5F6F8] border border-[#ECEFF4] cursor-zoom-in block"
+                      title="Открыть фото полностью"
+                    >
+                      <OfflineMediaImage
+                        src={post.mediaUrl}
+                        alt="Фото"
+                        loading="lazy"
+                        className="w-full max-h-[480px] object-contain mx-auto"
+                      />
+                    </button>
                   )}
                   {post.mediaUrl && post.mediaType === 'video' && (
                     <OfflineMediaVideo
@@ -1630,14 +1769,17 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
         </div>
       )}
 
+      {/* Client messages now open directly in full-screen Chats section */}
+
       {/* MODAL WINDOW: MANAGE (Owner / Admin / Moderator) */}
-      {showManageModal && isStaff && (
-        <div
-          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setShowManageModal(false);
-          }}
-        >
+      {showManageModal && isStaff && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowManageModal(false);
+            }}
+          >
           <div className="w-full max-w-2xl bg-[#F7F9FC] border border-[#ECEFF4] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] sm:max-h-[88vh]">
             {/* Window Header */}
             <div className="bg-white border-b border-[#ECEFF4] px-4 py-3 flex items-center justify-between gap-3 shrink-0">
@@ -1799,7 +1941,31 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                         </div>
 
                         {m.role !== 'owner' && m.userId !== uid && (
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {m.role === 'moderator' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void runAction(
+                                    () =>
+                                      updateCommunityModeratorClientAccess(
+                                        selectedCommunity.communityId,
+                                        m.userId,
+                                        !m.canReplyClients
+                                      ),
+                                    'Не удалось обновить доступ модератора к сообщениям клиентов.'
+                                  )
+                                }
+                                className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer transition-colors ${
+                                  m.canReplyClients
+                                    ? 'bg-[#EBF3FF] text-[#0077FF] border border-[#0077FF]/30'
+                                    : 'bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+                                }`}
+                                title="Разрешить модератору читать и отвечать в «Сообщениях клиентов»"
+                              >
+                                {m.canReplyClients ? 'Клиенты: доступ ✓' : 'Клиенты: нет доступа'}
+                              </button>
+                            )}
                             <select
                               value={m.role}
                               onChange={(e) =>
@@ -2264,8 +2430,410 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
+
+      {/* Client Messaging Drawer / Modal */}
+      {showClientChatModal && uid && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) setShowClientChatModal(false);
+            }}
+          >
+          <div className="w-full max-w-lg bg-white border border-[#ECEFF4] rounded-t-3xl sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[85vh]">
+            <div className="px-4 py-3 border-b border-[#ECEFF4] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Avatar
+                  src={selectedCommunity.avatarUrl}
+                  name={selectedCommunity.name}
+                  className="w-9 h-9 rounded-xl shrink-0"
+                />
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-[#18191C] truncate">
+                    Сообщения: {selectedCommunity.name}
+                  </h3>
+                  <p className="text-[11px] text-[#717B8C] truncate">
+                    Личное обращение к администрации и модераторам сообщества
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowClientChatModal(false)}
+                className="w-8 h-8 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer"
+                aria-label="Закрыть диалог"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3.5 space-y-2 bg-[#F7F9FC] min-h-[240px] max-h-[420px]">
+              {activeClientMessages.length === 0 ? (
+                <div className="text-center text-xs text-[#717B8C] py-10">
+                  Напишите вопрос или обращение — оно попадёт в общую очередь сообщества.
+                </div>
+              ) : (
+                activeClientMessages.map((msg) => {
+                  const isMine = msg.senderRole === 'client';
+                  return (
+                    <div
+                      key={msg.messageId}
+                      className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
+                    >
+                      <div
+                        className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs shadow-xs ${
+                          isMine
+                            ? 'bg-[#0077FF] text-white'
+                            : 'bg-white border border-[#ECEFF4] text-[#18191C]'
+                        }`}
+                      >
+                        {!isMine && (
+                          <div className="text-[10px] font-semibold text-[#0077FF] mb-0.5">
+                            {msg.senderName} · {selectedCommunity.name}
+                          </div>
+                        )}
+                        <p className="whitespace-pre-wrap break-words leading-relaxed">
+                          {msg.content}
+                        </p>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!clientDraft.trim() || clientChatBusy) return;
+                setClientChatBusy(true);
+                try {
+                  await runAction(async () => {
+                    await sendCommunityClientMessage(
+                      selectedCommunity.communityId,
+                      uid,
+                      clientDraft,
+                      false
+                    );
+                    setClientDraft('');
+                  }, 'Не удалось отправить сообщение сообществу.');
+                } finally {
+                  setClientChatBusy(false);
+                }
+              }}
+              className="p-3 border-t border-[#ECEFF4] flex items-center gap-2 bg-white"
+            >
+              <input
+                type="text"
+                value={clientDraft}
+                onChange={(e) => setClientDraft(e.target.value)}
+                placeholder="Написать сообщение сообществу…"
+                className="v7-input text-xs flex-1"
+              />
+              <button
+                type="submit"
+                disabled={clientChatBusy || !clientDraft.trim()}
+                className="w-9 h-9 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer"
+              >
+                {clientChatBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Send className="w-4 h-4" />
+                )}
+              </button>
+            </form>
+          </div>
+        </div>,
+        document.body
+      )}
+
+      {/* TAB / MODAL: MOBILE & TABLET OPTIMIZED CLIENT MESSAGES INBOX */}
+      {tab === 'client_messages' && canManageClientInbox && typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[9999] bg-black/75 backdrop-blur-sm flex items-center justify-center p-0 sm:p-4 select-none"
+            onClick={(e) => {
+              if (e.target === e.currentTarget) {
+                setActiveClientThreadId(null);
+                setTab('feed');
+              }
+            }}
+          >
+            <div className="w-full h-full sm:h-[92dvh] sm:max-w-5xl bg-white sm:rounded-3xl shadow-2xl overflow-hidden flex flex-col border border-[#ECEFF4]">
+              {/* Modal Header */}
+              <div className="bg-white border-b border-[#ECEFF4] px-3.5 sm:px-5 py-3 pt-[max(0.75rem,env(safe-area-inset-top,0px))] flex items-center justify-between gap-2.5 shrink-0 z-20 shadow-2xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  {activeClientThreadId ? (
+                    <button
+                      type="button"
+                      onClick={() => setActiveClientThreadId(null)}
+                      className="sm:hidden min-h-[40px] px-3 rounded-xl bg-[#F3F5F8] active:bg-[#E2E8F0] text-[#0077FF] font-semibold text-xs flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors shadow-xs border border-[#ECEFF4]"
+                      title="Назад к очереди обращений"
+                    >
+                      <ArrowLeft className="w-4 h-4" />
+                      <span>Очередь</span>
+                    </button>
+                  ) : null}
+                  <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                    <Inbox className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-bold text-[#18191C] truncate">
+                      {activeClientThreadId && selectedClientThread
+                        ? `Диалог с ${selectedClientThread.clientName}`
+                        : `Сообщения клиентов — ${selectedCommunity.name}`}
+                    </h2>
+                    <p className="text-[11px] text-[#717B8C] truncate">
+                      {activeClientThreadId && selectedClientThread
+                        ? `@${selectedClientThread.clientUsername}`
+                        : 'Все обращения клиентов и диалоги от имени сообщества'}
+                    </p>
+                  </div>
+                </div>
+
+                {/* Big, Clear Close Cross Button (X) */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveClientThreadId(null);
+                    setTab('feed');
+                  }}
+                  className="min-h-[40px] min-w-[40px] px-2.5 rounded-2xl bg-[#F3F5F8] hover:bg-[#E9EDF3] active:bg-[#E1E6ED] text-[#18191C] hover:text-red-600 flex items-center justify-center gap-1.5 cursor-pointer transition-all shrink-0 border border-[#ECEFF4] shadow-xs"
+                  title="Закрыть окно сообщений (Esc)"
+                  aria-label="Закрыть окно сообщений"
+                >
+                  <X className="w-5 h-5" />
+                  <span className="hidden sm:inline text-xs font-semibold">Закрыть</span>
+                </button>
+              </div>
+
+              {/* Content Grid (Mobile responsive: full screen list or full screen chat) */}
+              <div className="flex-1 min-h-0 overflow-hidden flex flex-col sm:flex-row bg-[#F7F9FC]">
+                {/* Queue List (hidden on mobile if chat open) */}
+                <div
+                  className={`w-full sm:w-[320px] md:w-[380px] bg-white border-r border-[#ECEFF4] flex-col shrink-0 ${
+                    activeClientThreadId ? 'hidden sm:flex' : 'flex flex-1 sm:flex-initial'
+                  }`}
+                >
+                  <div className="p-3 border-b border-[#ECEFF4] space-y-2.5">
+                    <div className="flex items-center justify-between text-xs font-bold text-[#18191C]">
+                      <span>Очередь обращений ({clientThreads.length})</span>
+                      {staffInboxUnreadTotal > 0 && (
+                        <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px]">
+                          {staffInboxUnreadTotal} новых
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Search Bar */}
+                    <div className="relative flex items-center">
+                      <Search className="w-3.5 h-3.5 text-[#717B8C] absolute left-2.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={clientSearchQuery}
+                        onChange={(e) => setClientSearchQuery(e.target.value)}
+                        placeholder="Поиск по имени, @username или тексту…"
+                        className="w-full bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/40 rounded-xl py-1.5 pl-8 pr-7 text-xs text-[#18191C] placeholder-[#818C99] focus:outline-none"
+                      />
+                      {clientSearchQuery && (
+                        <button
+                          type="button"
+                          onClick={() => setClientSearchQuery('')}
+                          className="absolute right-2 text-[#717B8C] hover:text-[#18191C] cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-1">
+                      {[
+                        { id: 'all', label: 'Все' },
+                        { id: 'unread', label: 'Непрочитанные' },
+                        { id: 'closed', label: 'Закрытые' },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setInboxFilter(f.id as any)}
+                          className={`px-2.5 py-1 rounded-xl text-[11px] font-semibold cursor-pointer transition-colors ${
+                            inboxFilter === f.id
+                              ? 'bg-[#0077FF] text-white'
+                              : 'bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto divide-y divide-[#ECEFF4]">
+                    {searchedClientThreads.length === 0 ? (
+                      <div className="p-8 text-center text-xs text-[#717B8C]">
+                        {clientSearchQuery
+                          ? `По запросу «${clientSearchQuery}» обращений не найдено.`
+                          : inboxFilter === 'unread'
+                          ? 'Нет непрочитанных обращений.'
+                          : inboxFilter === 'closed'
+                          ? 'Закрытых обращений пока нет.'
+                          : 'Сообщений от клиентов пока нет.'}
+                      </div>
+                    ) : (
+                      searchedClientThreads.map((t) => {
+                        const isSelected = activeClientThreadId === t.clientId;
+                        return (
+                          <button
+                            key={t.clientId}
+                            type="button"
+                            onClick={() => setActiveClientThreadId(t.clientId)}
+                            className={`w-full text-left p-3.5 flex items-start gap-3 cursor-pointer transition-colors ${
+                              isSelected ? 'bg-[#EBF3FF]' : 'hover:bg-[#F7F9FC]'
+                            }`}
+                          >
+                            <Avatar
+                              src={t.clientAvatar}
+                              name={t.clientName}
+                              className="w-10 h-10 rounded-full shrink-0"
+                            />
+                            <div className="min-w-0 flex-1">
+                              <div className="flex items-center justify-between gap-1.5">
+                                <span className="text-xs font-bold text-[#18191C] truncate">
+                                  {t.clientName}
+                                </span>
+                                {(t.unreadByStaffCount || 0) > 0 && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold">
+                                    {t.unreadByStaffCount}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[11px] text-[#717B8C] truncate mt-0.5">
+                                @{t.clientUsername}
+                                {t.status === 'closed' && ' · Закрыто'}
+                              </div>
+                              <div className="text-xs text-[#18191C]/80 truncate mt-1">
+                                {t.lastMessageSenderId !== t.clientId && t.lastStaffResponderName
+                                  ? `${t.lastStaffResponderName}: `
+                                  : ''}
+                                {t.lastMessageText || 'Диалог открыт'}
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                </div>
+
+                {/* Chat Conversation View (hidden on mobile if no thread selected) */}
+                <div
+                  className={`flex-1 flex flex-col bg-[#F7F9FC] min-w-0 ${
+                    !activeClientThreadId ? 'hidden sm:flex' : 'flex flex-1'
+                  }`}
+                >
+                  {activeClientThreadId && selectedClientThread ? (
+                    <>
+                      <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-2.5 min-w-0">
+                        {activeClientMessages.length === 0 ? (
+                          <div className="h-full flex items-center justify-center text-xs text-[#717B8C]">
+                            Нет сообщений в этом диалоге.
+                          </div>
+                        ) : (
+                          activeClientMessages.map((msg) => {
+                            const isStaffMsg = msg.senderRole === 'staff';
+                            return (
+                              <div
+                                key={msg.messageId}
+                                className={`flex ${isStaffMsg ? 'justify-end' : 'justify-start'}`}
+                              >
+                                <div
+                                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-xs shadow-2xs ${
+                                    isStaffMsg
+                                      ? 'bg-[#0077FF] text-white'
+                                      : 'bg-white border border-[#ECEFF4] text-[#18191C]'
+                                  }`}
+                                >
+                                  <div
+                                    className={`text-[10px] font-semibold mb-0.5 ${
+                                      isStaffMsg ? 'text-white/80' : 'text-[#0077FF]'
+                                    }`}
+                                  >
+                                    {msg.senderName} ({isStaffMsg ? 'Представитель' : 'Клиент'})
+                                  </div>
+                                  <p className="whitespace-pre-wrap break-words leading-relaxed">
+                                    {msg.content}
+                                  </p>
+                                </div>
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+
+                      <form
+                        onSubmit={async (e) => {
+                          e.preventDefault();
+                          const text = staffInboxReply.trim();
+                          if (!text || clientChatBusy) return;
+                          setClientChatBusy(true);
+                          try {
+                            await sendCommunityClientMessage(
+                              selectedCommunity.communityId,
+                              selectedClientThread.clientId,
+                              text,
+                              true
+                            );
+                            setStaffInboxReply('');
+                          } catch (err: any) {
+                            setActionError(err?.message || 'Не удалось отправить сообщение.');
+                          } finally {
+                            setClientChatBusy(false);
+                          }
+                        }}
+                        className="p-3 bg-white border-t border-[#ECEFF4] flex items-center gap-2 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
+                      >
+                        <input
+                          type="text"
+                          value={staffInboxReply}
+                          onChange={(e) => setStaffInboxReply(e.target.value)}
+                          placeholder={`Ответить от имени «${selectedCommunity.name}»…`}
+                          className="v7-input text-xs flex-1"
+                        />
+                        <button
+                          type="submit"
+                          disabled={clientChatBusy || !staffInboxReply.trim()}
+                          className="w-10 h-10 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs"
+                        >
+                          {clientChatBusy ? (
+                            <Loader2 className="w-4 h-4 animate-spin" />
+                          ) : (
+                            <Send className="w-4 h-4" />
+                          )}
+                        </button>
+                      </form>
+                    </>
+                  ) : (
+                    <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
+                      <div className="w-12 h-12 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center">
+                        <Mail className="w-6 h-6" />
+                      </div>
+                      <h3 className="text-sm font-bold text-[#18191C]">
+                        Выберите обращение
+                      </h3>
+                      <p className="text-xs text-[#717B8C] max-w-xs leading-relaxed">
+                        Нажмите на обращение в списке слева, чтобы прочитать переписку и ответить клиенту прямо здесь.
+                      </p>
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {/* Report Modal */}
       {reportTarget && (
@@ -2310,6 +2878,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
             </div>
           </form>
         </div>
+      )}
+
+      {postLightboxUrl && (
+        <MediaLightbox
+          items={[{ url: postLightboxUrl, alt: 'Фото публикации' }]}
+          currentIndex={0}
+          onClose={() => setPostLightboxUrl(null)}
+        />
       )}
     </div>
   );

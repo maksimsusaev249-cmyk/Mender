@@ -31,6 +31,8 @@ import {
   Share2,
   RefreshCw,
   UserCheck,
+  ChevronRight,
+  EyeOff,
 } from 'lucide-react';
 import { Chat, ChatInvite, ChatJoinRequest, ChatMember, Message, UserPublic, VisibilityType } from '../../types';
 import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
@@ -91,7 +93,7 @@ interface ChatInfoDrawerProps {
     newRole: 'admin' | 'moderator' | 'member'
   ) => Promise<void>;
   onRemoveMember: (chatId: string, memberUid: string) => Promise<void>;
-  initialModal?: 'qr' | 'requests' | null;
+  initialModal?: 'qr' | 'requests' | 'members' | null;
 }
 
 export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
@@ -128,6 +130,8 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   const [deletingChat, setDeletingChat] = useState(false);
   const [showQrModal, setShowQrModal] = useState(initialModal === 'qr');
   const [showRequestsModal, setShowRequestsModal] = useState(initialModal === 'requests');
+  const [showMembersModal, setShowMembersModal] = useState(initialModal === 'members');
+  const [membersSearchQuery, setMembersSearchQuery] = useState('');
   const [directQrTarget, setDirectQrTarget] = useState<'self' | 'peer'>('self');
 
   const [inviteData, setInviteData] = useState<ChatInvite | null>(null);
@@ -152,6 +156,9 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
       ? activeChat.joinByRequest
       : activeChat.visibility === 'private'
   );
+  const [currentHideMembersList, setCurrentHideMembersList] = useState<boolean>(
+    activeChat.type === 'channel' ? true : Boolean(activeChat.hideMembersList)
+  );
   const [savingAccessSettings, setSavingAccessSettings] = useState(false);
   const [accessFeedback, setAccessFeedback] = useState<{
     type: 'ok' | 'err';
@@ -166,6 +173,42 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   const canDeleteForBoth =
     !isSystemChat &&
     (activeChat.type === 'direct' || (Boolean(myUid) && activeChat.ownerId === myUid));
+
+  const isChannelChat = activeChat.type === 'channel';
+  const isGroupChat = activeChat.type === 'group';
+  const canViewMembersList =
+    activeChat.type !== 'direct' &&
+    !isSystemChat &&
+    (canManageMembers || (isGroupChat && !currentHideMembersList));
+  const totalMembersCount = Math.max(
+    activeChat.membersCount || 1,
+    canViewMembersList ? activeChatMembers.length : 1
+  );
+  const membersMenuTitle = isChannelChat ? 'Список подписчиков' : 'Список участников';
+
+  const rolePriority: Record<string, number> = {
+    owner: 0,
+    admin: 1,
+    moderator: 2,
+    member: 3,
+  };
+  const filteredMembers = activeChatMembers
+    .filter(member => {
+      const q = membersSearchQuery.trim().toLowerCase();
+      if (!q) return true;
+      const roleTitle = (ROLE_LABELS[member.role] || member.role).toLowerCase();
+      return (
+        (member.displayName || '').toLowerCase().includes(q) ||
+        roleTitle.includes(q)
+      );
+    })
+    .slice()
+    .sort((a, b) => {
+      const pa = rolePriority[a.role] ?? 9;
+      const pb = rolePriority[b.role] ?? 9;
+      if (pa !== pb) return pa - pb;
+      return (a.displayName || '').localeCompare(b.displayName || '', 'ru');
+    });
 
   const mediaMessages = messages.filter(
     m => m.type === 'image' || m.type === 'video' || m.type === 'video_circle'
@@ -194,7 +237,37 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         ? activeChat.joinByRequest
         : activeChat.visibility === 'private'
     );
-  }, [activeChat.chatId, activeChat.visibility, activeChat.joinByRequest]);
+    setCurrentHideMembersList(
+      activeChat.type === 'channel' ? true : Boolean(activeChat.hideMembersList)
+    );
+  }, [activeChat.chatId, activeChat.type, activeChat.visibility, activeChat.joinByRequest, activeChat.hideMembersList]);
+
+  useEffect(() => {
+    if (initialModal === 'members') setShowMembersModal(true);
+    else if (initialModal === 'qr') setShowQrModal(true);
+    else if (initialModal === 'requests') setShowRequestsModal(true);
+  }, [initialModal]);
+
+  useEffect(() => {
+    const onSubModalEsc = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (showMembersModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowMembersModal(false);
+      } else if (showQrModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowQrModal(false);
+      } else if (showRequestsModal) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowRequestsModal(false);
+      }
+    };
+    window.addEventListener('keydown', onSubModalEsc, true);
+    return () => window.removeEventListener('keydown', onSubModalEsc, true);
+  }, [showMembersModal, showQrModal, showRequestsModal]);
 
   const loadInviteAndRequests = async () => {
     if (activeChat.type === 'direct' || isSystemChat) return;
@@ -353,6 +426,11 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
       if (typeof detail.joinByRequest === 'boolean') {
         setCurrentJoinByRequest(detail.joinByRequest);
       }
+      if (typeof detail.hideMembersList === 'boolean') {
+        setCurrentHideMembersList(
+          activeChat.type === 'channel' ? true : detail.hideMembersList
+        );
+      }
       if (detail.inviteCode) {
         void generateQrForCode(detail.inviteCode);
       }
@@ -389,33 +467,41 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
 
   const handleSaveAccessSettings = async (
     nextVisibility: VisibilityType,
-    nextJoinByRequest: boolean
+    nextJoinByRequest: boolean,
+    nextHideMembersList: boolean = currentHideMembersList
   ) => {
     if (savingAccessSettings || !isOwnerOrAdmin) return;
     setSavingAccessSettings(true);
     setAccessFeedback(null);
     const effectiveReq = nextVisibility === 'public' ? false : nextJoinByRequest;
+    const effectiveHideMembers = isChannelChat ? true : Boolean(nextHideMembersList);
+    const hideChanged = effectiveHideMembers !== currentHideMembersList;
     try {
       const result = await updateChatAccessSettings({
         chat: activeChat,
         visibility: nextVisibility,
         joinByRequest: effectiveReq,
+        hideMembersList: effectiveHideMembers,
         currentUid: myUid,
         members: activeChatMembers,
         hasCloudAuth,
       });
       setCurrentVisibility(result.visibility);
       setCurrentJoinByRequest(result.joinByRequest);
+      setCurrentHideMembersList(isChannelChat ? true : result.hideMembersList);
       setInviteData(result.invite);
       await generateQrForCode(result.inviteCode);
       setAccessFeedback({
         type: 'ok',
-        text:
-          result.visibility === 'public'
-            ? 'Тип доступа изменён на «Открытый»'
-            : result.joinByRequest
-            ? 'Закрытый доступ: включён приём по заявкам'
-            : 'Закрытый доступ: вход по приглашению без одобрения',
+        text: hideChanged
+          ? result.hideMembersList
+            ? 'Список участников скрыт от обычных пользователей'
+            : 'Список участников снова открыт для всех в группе'
+          : result.visibility === 'public'
+          ? 'Тип доступа изменён на «Открытый»'
+          : result.joinByRequest
+          ? 'Закрытый доступ: включён приём по заявкам'
+          : 'Закрытый доступ: вход по приглашению без одобрения',
       });
     } catch (err: any) {
       setAccessFeedback({
@@ -556,12 +642,16 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                     ? 'Беседа'
                     : 'Канал'}
                 </span>
-                {activeChat.type !== 'direct' && (
+                {activeChat.type !== 'direct' && !isSystemChat && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span className="tabular-nums">
-                      {Math.max(activeChat.membersCount || 1, activeChatMembers.length)} участников
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setShowMembersModal(true)}
+                      className="tabular-nums hover:text-[#0077FF] transition-colors cursor-pointer font-medium"
+                    >
+                      {totalMembersCount} {isChannelChat ? 'подписчиков' : 'участников'}
+                    </button>
                   </>
                 )}
               </div>
@@ -635,7 +725,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   : 'text-[#626D7A] hover:text-[#19191A]'
               }`}
             >
-              {activeChat.type === 'direct' ? 'Управление' : `Участники (${activeChatMembers.length})`}
+              Управление
             </button>
             <button
               type="button"
@@ -856,6 +946,64 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                         </div>
                       )}
 
+                      {isGroupChat && (
+                        <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                          <div className="flex items-start gap-2 min-w-0">
+                            <EyeOff className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="text-xs font-bold text-[#19191A]">
+                                  Скрыть список участников
+                                </span>
+                                {totalMembersCount >= 100 && (
+                                  <span className="px-1.5 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[10px] font-bold tabular-nums">
+                                    100+ чел.
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[10px] text-[#818C99] leading-snug">
+                                {currentHideMembersList
+                                  ? 'Включено: кто состоит в группе видят только владелец и модераторы'
+                                  : totalMembersCount >= 100
+                                  ? `В группе ${totalMembersCount} участников — можно скрыть кто сидит в беседе`
+                                  : 'Обычные участники видят список. Можно скрыть кто сидит (для групп до/от 100 чел.)'}
+                              </div>
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            role="switch"
+                            aria-checked={currentHideMembersList}
+                            disabled={savingAccessSettings}
+                            onClick={() =>
+                              handleSaveAccessSettings(
+                                currentVisibility,
+                                currentJoinByRequest,
+                                !currentHideMembersList
+                              )
+                            }
+                            className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                              currentHideMembersList ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                            }`}
+                          >
+                            <div
+                              className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                                currentHideMembersList ? 'translate-x-5' : 'translate-x-0'
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      )}
+
+                      {isChannelChat && (
+                        <div className="px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] text-[11px] text-[#626D7A] flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                          <span>
+                            Подписчики канала всегда скрыты от посторонних — список видят только владелец и модераторы.
+                          </span>
+                        </div>
+                      )}
+
                       {accessFeedback && (
                         <div
                           className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
@@ -869,10 +1017,22 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                       )}
                     </>
                   ) : (
-                    <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2">
-                      {currentVisibility === 'private'
-                        ? 'Закрытый доступ — подключение только по QR-коду или пригласительной ссылке.'
-                        : 'Открытый доступ — можно делиться пригласительной ссылкой и QR-кодом.'}
+                    <div className="space-y-2">
+                      <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2">
+                        {currentVisibility === 'private'
+                          ? 'Закрытый доступ — подключение только по QR-коду или пригласительной ссылке.'
+                          : 'Открытый доступ — можно делиться пригласительной ссылкой и QR-кодом.'}
+                      </div>
+                      {(isChannelChat || currentHideMembersList) && !canViewMembersList && (
+                        <div className="text-[11px] text-[#626D7A] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2 flex items-center gap-2">
+                          <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                          <span>
+                            {isChannelChat
+                              ? 'Список подписчиков канала скрыт — его видят только владелец и модераторы.'
+                              : 'Администрация скрыла список участников группы.'}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -940,82 +1100,41 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                 </div>
               )}
 
-              {/* Members list */}
-              {activeChat.type !== 'direct' && (
-                <div>
-                  <div className="mb-2.5 flex items-center gap-1.5 text-xs font-semibold text-[#818C99]">
-                    <Users className="w-3.5 h-3.5 text-[#0077FF]" />
-                    <span>Участники ({activeChatMembers.length})</span>
-                  </div>
-                  <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                    {activeChatMembers.map(member => (
-                      <div
-                        key={member.userId}
-                        className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2"
-                      >
-                        <div
-                          onClick={() => onOpenUserProfile(member.userId)}
-                          className="flex items-center gap-2.5 overflow-hidden cursor-pointer group"
-                        >
-                          <img
-                            src={member.avatarUrl}
-                            alt={member.displayName}
-                            className="w-8 h-8 rounded-full object-cover shrink-0"
-                          />
-                          <div className="overflow-hidden">
-                            <div className="text-xs font-semibold text-[#19191A] group-hover:text-[#0077FF] truncate">
-                              {member.displayName}
-                            </div>
-                            <div className="text-[10px] text-[#0077FF] font-medium flex items-center gap-1">
-                              {member.role === 'owner' && (
-                                <Crown className="w-3 h-3 text-amber-500 shrink-0" />
-                              )}
-                              {member.role === 'admin' && (
-                                <Shield className="w-3 h-3 text-[#0077FF] shrink-0" />
-                              )}
-                              {member.role === 'moderator' && (
-                                <ShieldCheck className="w-3 h-3 text-emerald-500 shrink-0" />
-                              )}
-                              <span>{ROLE_LABELS[member.role] || member.role}</span>
-                            </div>
-                          </div>
-                        </div>
-
-                        {canManageMembers &&
-                          member.userId !== myUid &&
-                          member.role !== 'owner' && (
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              {isOwnerOrAdmin && (
-                                <select
-                                  value={member.role}
-                                  onChange={e =>
-                                    onUpdateMemberRole(
-                                      activeChat.chatId,
-                                      member.userId,
-                                      e.target.value as 'admin' | 'moderator' | 'member'
-                                    )
-                                  }
-                                  className="bg-white border border-[#E1E3E6] rounded-lg text-[11px] text-[#19191A] px-2 py-1 focus:outline-none focus:border-[#0077FF]"
-                                >
-                                  <option value="member">Участник</option>
-                                  <option value="moderator">Модератор</option>
-                                  <option value="admin">Администратор</option>
-                                </select>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() => onRemoveMember(activeChat.chatId, member.userId)}
-                                className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer"
-                                title="Удалить из группы"
-                              >
-                                <UserMinus className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-                          )}
+              {/* Members / Subscribers Menu Item (opens dedicated list modal) */}
+              {activeChat.type !== 'direct' && !isSystemChat && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMembersSearchQuery('');
+                    setShowMembersModal(true);
+                  }}
+                  className="w-full p-3.5 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                      <Users className="w-4.5 h-4.5" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-[#19191A] truncate">
+                        {membersMenuTitle}
                       </div>
-                    ))}
+                      <div className="text-[11px] text-[#818C99] truncate">
+                        {canViewMembersList
+                          ? `Открыть список (${totalMembersCount})`
+                          : `Скрыто настройками · ${totalMembersCount} ${isChannelChat ? 'подп.' : 'уч.'}`}
+                      </div>
+                    </div>
                   </div>
-                </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {!canViewMembersList && (
+                      <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                    )}
+                    <span className="px-2 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[11px] font-bold tabular-nums">
+                      {totalMembersCount}
+                    </span>
+                    <ChevronRight className="w-4 h-4 text-[#818C99]" />
+                  </div>
+                </button>
               )}
 
               {/* Settings buttons */}
@@ -1497,6 +1616,232 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                 type="button"
                 onClick={() => setShowRequestsModal(false)}
                 className="py-2.5 px-4 rounded-xl bg-white border border-[#E1E3E6] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold cursor-pointer"
+              >
+                Закрыть
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showMembersModal && activeChat.type !== 'direct' && !isSystemChat && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={e => {
+            e.stopPropagation();
+            setShowMembersModal(false);
+          }}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+          >
+            <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                  {canViewMembersList ? (
+                    <Users className="w-4.5 h-4.5" />
+                  ) : (
+                    <Lock className="w-4.5 h-4.5 text-amber-500" />
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-sm font-bold text-[#19191A] truncate">
+                      {membersMenuTitle}
+                    </h4>
+                    <span className="px-2 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold tabular-nums shrink-0">
+                      {totalMembersCount}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#818C99] truncate">{activeChat.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMembersModal(false)}
+                className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer shrink-0"
+                title="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 flex-1 min-h-0 overflow-y-auto overscroll-contain">
+              {isGroupChat && isOwnerOrAdmin && (
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3">
+                  <div className="flex items-start gap-2 min-w-0">
+                    <EyeOff className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-[#19191A]">
+                          Скрывать кто сидит в группе
+                        </span>
+                        {totalMembersCount >= 100 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[10px] font-bold">
+                            100+ чел.
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-[#818C99]">
+                        {currentHideMembersList
+                          ? 'Обычные участники не видят список — только владелец и модераторы'
+                          : 'Список открыт всем участникам группы (можно скрыть при росте до 100+ чел.)'}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={currentHideMembersList}
+                    disabled={savingAccessSettings}
+                    onClick={() =>
+                      handleSaveAccessSettings(
+                        currentVisibility,
+                        currentJoinByRequest,
+                        !currentHideMembersList
+                      )
+                    }
+                    className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                      currentHideMembersList ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                    }`}
+                  >
+                    <div
+                      className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                        currentHideMembersList ? 'translate-x-5' : 'translate-x-0'
+                      }`}
+                    />
+                  </button>
+                </div>
+              )}
+
+              {!canViewMembersList ? (
+                <div className="p-6 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] text-center space-y-2.5">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center mx-auto">
+                    <Lock className="w-5 h-5" />
+                  </div>
+                  <div className="text-sm font-bold text-[#19191A]">
+                    {isChannelChat ? 'Список подписчиков скрыт' : 'Список участников скрыт'}
+                  </div>
+                  <p className="text-xs text-[#626D7A] leading-relaxed">
+                    {isChannelChat
+                      ? `В каналах просматривать список подписчиков могут только владелец, администраторы и модераторы. Всего подписчиков: ${totalMembersCount}.`
+                      : `Администрация группы скрыла список участников. Всего участников: ${totalMembersCount}.`}
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="relative">
+                    <Search className="w-4 h-4 text-[#818C99] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={membersSearchQuery}
+                      onChange={e => setMembersSearchQuery(e.target.value)}
+                      placeholder={
+                        isChannelChat
+                          ? 'Поиск по подписчикам или роли...'
+                          : 'Поиск по участникам или роли...'
+                      }
+                      className="w-full bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl pl-9 pr-3 py-2 text-xs text-[#19191A] placeholder:text-[#818C99] focus:outline-none focus:border-[#0077FF]"
+                    />
+                  </div>
+
+                  {isChannelChat && (
+                    <div className="px-3 py-2 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/20 text-[11px] text-[#0077FF] font-medium flex items-center gap-2">
+                      <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+                      <span>Список подписчиков виден только владельцу и модераторам канала.</span>
+                    </div>
+                  )}
+
+                  {filteredMembers.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-[#818C99] bg-[#F7F8FA] rounded-2xl border border-[#E1E3E6]">
+                      {membersSearchQuery.trim()
+                        ? 'По вашему запросу никого не найдено'
+                        : 'Список пока пуст'}
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {filteredMembers.map(member => (
+                        <div
+                          key={member.userId}
+                          className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2"
+                        >
+                          <div
+                            onClick={() => {
+                              setShowMembersModal(false);
+                              onOpenUserProfile(member.userId);
+                            }}
+                            className="flex items-center gap-2.5 overflow-hidden cursor-pointer group flex-1 min-w-0"
+                          >
+                            <img
+                              src={member.avatarUrl}
+                              alt={member.displayName}
+                              className="w-9 h-9 rounded-full object-cover shrink-0 border border-[#E1E3E6]"
+                            />
+                            <div className="overflow-hidden min-w-0">
+                              <div className="text-xs font-semibold text-[#19191A] group-hover:text-[#0077FF] truncate">
+                                {member.displayName}
+                                {member.userId === myUid ? ' (Вы)' : ''}
+                              </div>
+                              <div className="text-[10px] text-[#0077FF] font-medium flex items-center gap-1">
+                                {member.role === 'owner' && (
+                                  <Crown className="w-3 h-3 text-amber-500 shrink-0" />
+                                )}
+                                {member.role === 'admin' && (
+                                  <Shield className="w-3 h-3 text-[#0077FF] shrink-0" />
+                                )}
+                                {member.role === 'moderator' && (
+                                  <ShieldCheck className="w-3 h-3 text-emerald-500 shrink-0" />
+                                )}
+                                <span>{ROLE_LABELS[member.role] || member.role}</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          {canManageMembers &&
+                            member.userId !== myUid &&
+                            member.role !== 'owner' && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {isOwnerOrAdmin && (
+                                  <select
+                                    value={member.role}
+                                    onChange={e =>
+                                      onUpdateMemberRole(
+                                        activeChat.chatId,
+                                        member.userId,
+                                        e.target.value as 'admin' | 'moderator' | 'member'
+                                      )
+                                    }
+                                    className="bg-white border border-[#E1E3E6] rounded-lg text-[11px] text-[#19191A] px-2 py-1 focus:outline-none focus:border-[#0077FF]"
+                                  >
+                                    <option value="member">Участник</option>
+                                    <option value="moderator">Модератор</option>
+                                    <option value="admin">Администратор</option>
+                                  </select>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => onRemoveMember(activeChat.chatId, member.userId)}
+                                  className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 cursor-pointer"
+                                  title={isChannelChat ? 'Удалить из канала' : 'Удалить из группы'}
+                                >
+                                  <UserMinus className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-[#E1E3E6] flex items-center justify-end bg-[#F7F8FA] shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowMembersModal(false)}
+                className="py-2 px-4 rounded-xl bg-white border border-[#E1E3E6] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold cursor-pointer"
               >
                 Закрыть
               </button>

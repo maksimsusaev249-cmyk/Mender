@@ -40,6 +40,8 @@ import {
   CommunityPostingPolicy,
   CommunityInvitePolicy,
   CommunityPoll,
+  CommunityClientThread,
+  CommunityClientMessage,
   UserPublic,
 } from '../types';
 import {
@@ -50,6 +52,58 @@ import {
 } from '../data/communityCategories';
 import { resolveApiUrl } from '../utils/api';
 import { uploadMediaFile } from '../utils/media';
+import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
+import { playNotificationTone, NotificationToneId } from '../utils/soundEffects';
+
+export const CLIENT_DIALOG_PREFIX = 'client_comm:';
+
+export function buildClientDialogId(communityId: string, clientId: string): string {
+  return `${CLIENT_DIALOG_PREFIX}${communityId}:${clientId}`;
+}
+
+export function parseClientDialogId(
+  dialogId?: string | null
+): { communityId: string; clientId: string } | null {
+  if (!dialogId || !dialogId.startsWith(CLIENT_DIALOG_PREFIX)) return null;
+  const rest = dialogId.slice(CLIENT_DIALOG_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0) return null;
+  const communityId = rest.slice(0, sep);
+  const clientId = rest.slice(sep + 1);
+  if (!communityId || !clientId) return null;
+  return { communityId, clientId };
+}
+
+function getTimestampMs(ts?: any): number {
+  if (!ts) return 0;
+  try {
+    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+    if (typeof ts.toMillis === 'function') return ts.toMillis();
+    const parsed = new Date(ts).getTime();
+    return Number.isNaN(parsed) ? 0 : parsed;
+  } catch {
+    return 0;
+  }
+}
+
+export interface ClientDialogSummary {
+  dialogId: string;
+  communityId: string;
+  clientId: string;
+  viewerRole: 'staff' | 'client';
+  community: Community | null;
+  thread: CommunityClientThread | null;
+  title: string;
+  subtitle: string;
+  avatarUrl: string;
+  unreadCount: number;
+  status: 'open' | 'closed';
+  lastMessageText: string;
+  lastMessageSenderId: string;
+  lastStaffResponderName?: string;
+  updatedAt?: any;
+  updatedAtMs: number;
+}
 
 export interface CreateCommunityInput {
   name: string;
@@ -202,6 +256,11 @@ interface CommunityContextType {
     targetUserId: string,
     role: 'admin' | 'moderator' | 'member'
   ) => Promise<void>;
+  updateCommunityModeratorClientAccess: (
+    communityId: string,
+    targetUserId: string,
+    canReplyClients: boolean
+  ) => Promise<void>;
   removeCommunityMember: (
     communityId: string,
     targetUserId: string
@@ -210,6 +269,37 @@ interface CommunityContextType {
     targetType: 'community' | 'community_post',
     targetId: string,
     reason: string
+  ) => Promise<void>;
+  // Client messaging & shared staff inbox (CommunityPage + integrated Чаты)
+  canManageClientInbox: boolean;
+  clientThreads: CommunityClientThread[];
+  myClientThread: CommunityClientThread | null;
+  activeClientThreadId: string | null;
+  setActiveClientThreadId: (clientId: string | null) => void;
+  activeClientMessages: CommunityClientMessage[];
+  myClientAccessByCommunity: Record<string, boolean>;
+  allClientDialogs: ClientDialogSummary[];
+  totalClientUnreadCount: number;
+  activeClientDialogId: string | null;
+  activeClientDialog: ClientDialogSummary | null;
+  activeClientDialogMessages: CommunityClientMessage[];
+  openClientDialogInChats: (communityId: string, clientId: string) => void;
+  closeClientDialog: () => void;
+  sendCommunityClientMessage: (
+    communityId: string,
+    clientId: string,
+    content: string,
+    asStaff?: boolean
+  ) => Promise<void>;
+  markCommunityClientThreadRead: (
+    communityId: string,
+    clientId: string,
+    viewerRole: 'client' | 'staff'
+  ) => Promise<void>;
+  setCommunityClientThreadStatus: (
+    communityId: string,
+    clientId: string,
+    status: 'open' | 'closed'
   ) => Promise<void>;
 }
 
@@ -227,13 +317,14 @@ function isCloudVerifiedUser(user: any): boolean {
 }
 
 export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isPinVerified, needsOnboarding, subscriptions } = useAuth();
+  const { firebaseUser, profile, privateData, isPinVerified, needsOnboarding, subscriptions } = useAuth();
   const [categories, setCategories] = useState<CommunityCategory[]>(COMMUNITY_CATEGORIES);
   const [publicCommunities, setPublicCommunities] = useState<Community[]>([]);
   const [ownedCommunities, setOwnedCommunities] = useState<Community[]>([]);
   const [joinedPrivateCommunities, setJoinedPrivateCommunities] = useState<Community[]>([]);
   const [officialCommunity, setOfficialCommunity] = useState<Community | null>(null);
   const [myRolesByCommunity, setMyRolesByCommunity] = useState<Record<string, CommunityRole>>({});
+  const [myClientAccessByCommunity, setMyClientAccessByCommunity] = useState<Record<string, boolean>>({});
   const [myPendingRequestsByCommunity, setMyPendingRequestsByCommunity] = useState<
     Record<string, boolean>
   >({});
@@ -247,11 +338,57 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   const [commentsByPostId, setCommentsByPostId] = useState<
     Record<string, CommunityPostComment[]>
   >({});
+  const [clientThreads, setClientThreads] = useState<CommunityClientThread[]>([]);
+  const [myClientThread, setMyClientThread] = useState<CommunityClientThread | null>(null);
+  const [activeClientThreadId, setActiveClientThreadId] = useState<string | null>(null);
+  const [activeClientMessages, setActiveClientMessages] = useState<CommunityClientMessage[]>([]);
+
+  // Global cross-community client dialogs synced in real time for the Чаты view
+  const [knownClientThreadCommIds, setKnownClientThreadCommIds] = useState<string[]>([]);
+  const [staffThreadsByCommunity, setStaffThreadsByCommunity] = useState<
+    Record<string, CommunityClientThread[]>
+  >({});
+  const [myClientThreadsByCommunity, setMyClientThreadsByCommunity] = useState<
+    Record<string, CommunityClientThread>
+  >({});
+  const [activeClientDialogId, setActiveClientDialogId] = useState<string | null>(null);
+  const [activeClientDialogMessages, setActiveClientDialogMessages] = useState<
+    CommunityClientMessage[]
+  >([]);
 
   const [loadingCatalog, setLoadingCatalog] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const seededCategoriesRef = useRef(false);
   const resolvedDeepLinkRef = useRef(false);
+  const activeClientDialogIdRef = useRef<string | null>(null);
+  const staffBaselineInitRef = useRef<Set<string>>(new Set());
+  const clientBaselineInitRef = useRef<Set<string>>(new Set());
+  const prevUnreadByDialogRef = useRef<Map<string, number>>(new Map());
+  const notifPrefsRef = useRef<{
+    notificationsEnabled: boolean;
+    soundEnabled: boolean;
+    notificationToneId?: NotificationToneId;
+  }>({
+    notificationsEnabled: true,
+    soundEnabled: true,
+    notificationToneId: undefined,
+  });
+
+  useEffect(() => {
+    activeClientDialogIdRef.current = activeClientDialogId;
+  }, [activeClientDialogId]);
+
+  useEffect(() => {
+    notifPrefsRef.current = {
+      notificationsEnabled: privateData?.notificationsEnabled !== false,
+      soundEnabled: privateData?.soundEnabled !== false,
+      notificationToneId: privateData?.notificationToneId as NotificationToneId | undefined,
+    };
+  }, [
+    privateData?.notificationsEnabled,
+    privateData?.soundEnabled,
+    privateData?.notificationToneId,
+  ]);
 
   const authReady = Boolean(firebaseUser && isPinVerified && !needsOnboarding);
   const uid = firebaseUser?.uid || '';
@@ -371,11 +508,39 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     };
   }, [authReady, uid]);
 
-  // Sync memberships for subscribed/known communities
+  const rememberClientThreadCommunityId = useCallback(
+    (cid: string) => {
+      if (!uid || !cid) return;
+      setKnownClientThreadCommIds((prev) => (prev.includes(cid) ? prev : [cid, ...prev]));
+      try {
+        const key = `mender_client_comm_ids_${uid}`;
+        const existing = JSON.parse(localStorage.getItem(key) || '[]');
+        const arr = Array.isArray(existing) ? existing : [];
+        if (!arr.includes(cid)) {
+          arr.unshift(cid);
+          localStorage.setItem(key, JSON.stringify(arr.slice(0, 80)));
+        }
+      } catch {
+        // ignore
+      }
+    },
+    [uid]
+  );
+
+  // Sync memberships & discover active client dialogs for subscribed/known communities
   useEffect(() => {
     if (!authReady || !uid) {
       setMyRolesByCommunity({});
+      setMyClientAccessByCommunity({});
+      setKnownClientThreadCommIds([]);
+      setStaffThreadsByCommunity({});
+      setMyClientThreadsByCommunity({});
+      setActiveClientDialogId(null);
+      setActiveClientDialogMessages([]);
       setJoinedPrivateCommunities([]);
+      staffBaselineInitRef.current.clear();
+      clientBaselineInitRef.current.clear();
+      prevUnreadByDialogRef.current.clear();
       return;
     }
 
@@ -398,21 +563,47 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
           }
         }
+        const savedClientComms = localStorage.getItem(`mender_client_comm_ids_${uid}`);
+        if (savedClientComms) {
+          const parsedClient = JSON.parse(savedClientComms);
+          if (Array.isArray(parsedClient)) {
+            parsedClient.forEach((id: string) => {
+              if (typeof id === 'string') candidateIds.add(id);
+            });
+          }
+        }
       } catch {
         // ignore
       }
 
       const nextRoles: Record<string, CommunityRole> = {};
+      const nextClientAccess: Record<string, boolean> = {};
       const nextPrivate: Community[] = [];
       const nextPending: Record<string, boolean> = {};
+      const discoveredClientCommIds = new Set<string>();
+
+      ownedCommunities.forEach((c) => {
+        if (c.communityId) {
+          nextRoles[c.communityId] = 'owner';
+          nextClientAccess[c.communityId] = true;
+        }
+      });
 
       await Promise.all(
-        Array.from(candidateIds).slice(0, 60).map(async (cid) => {
+        Array.from(candidateIds).slice(0, 80).map(async (cid) => {
           try {
             const mSnap = await getDoc(doc(db, 'communities', cid, 'members', uid));
             if (mSnap.exists()) {
-              const role = (mSnap.data() as CommunityMember).role;
+              const memberData = mSnap.data() as CommunityMember;
+              const role = memberData.role;
               nextRoles[cid] = role;
+              if (
+                role === 'owner' ||
+                role === 'admin' ||
+                (role === 'moderator' && Boolean(memberData.canReplyClients))
+              ) {
+                nextClientAccess[cid] = true;
+              }
               const known =
                 publicCommunities.find((c) => c.communityId === cid) ||
                 ownedCommunities.find((c) => c.communityId === cid);
@@ -428,6 +619,25 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
                 nextPending[cid] = true;
               }
             }
+
+            if (!nextClientAccess[cid]) {
+              const clientThreadSnap = await getDoc(
+                doc(db, 'communities', cid, 'client_threads', uid)
+              ).catch(() => null);
+              if (clientThreadSnap?.exists()) {
+                discoveredClientCommIds.add(cid);
+                const known =
+                  publicCommunities.find((c) => c.communityId === cid) ||
+                  ownedCommunities.find((c) => c.communityId === cid) ||
+                  nextPrivate.find((c) => c.communityId === cid);
+                if (!known) {
+                  const cSnap = await getDoc(doc(db, 'communities', cid)).catch(() => null);
+                  if (cSnap?.exists()) {
+                    nextPrivate.push(cSnap.data() as Community);
+                  }
+                }
+              }
+            }
           } catch {
             // ignore inaccessible private docs
           }
@@ -436,8 +646,10 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
       if (!cancelled) {
         setMyRolesByCommunity(nextRoles);
+        setMyClientAccessByCommunity(nextClientAccess);
         setJoinedPrivateCommunities(nextPrivate);
         setMyPendingRequestsByCommunity((prev) => ({ ...prev, ...nextPending }));
+        discoveredClientCommIds.forEach((cid) => rememberClientThreadCommunityId(cid));
       }
     };
 
@@ -445,7 +657,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       cancelled = true;
     };
-  }, [authReady, uid, ownedCommunities, publicCommunities, subscriptions]);
+  }, [authReady, uid, ownedCommunities, publicCommunities, subscriptions, rememberClientThreadCommunityId]);
 
   const rememberCommunityId = useCallback(
     (cid: string) => {
@@ -484,11 +696,20 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const selectedRole = selectedCommunityId ? myRolesByCommunity[selectedCommunityId] : undefined;
+  const mySelectedMember = selectedMembers.find((m) => m.userId === uid);
   const isStaffSelected =
     selectedRole === 'owner' ||
     selectedRole === 'admin' ||
     selectedRole === 'moderator' ||
     (Boolean(selectedCommunity) && selectedCommunity?.ownerId === uid);
+
+  const canManageClientInbox = Boolean(
+    selectedCommunity &&
+      (selectedCommunity.ownerId === uid ||
+        selectedRole === 'owner' ||
+        selectedRole === 'admin' ||
+        (selectedRole === 'moderator' && Boolean(mySelectedMember?.canReplyClients)))
+  );
 
   // Deep link handler: ?community=@handle
   useEffect(() => {
@@ -660,6 +881,45 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       setSelectedAuditLogs([]);
     }
 
+    let unsubClientThreads: (() => void) | undefined;
+    let unsubMyClientThread: (() => void) | undefined;
+
+    if (canManageClientInbox) {
+      const threadsQ = query(
+        collection(db, 'communities', selectedCommunityId, 'client_threads'),
+        where('communityId', '==', selectedCommunityId),
+        limit(100)
+      );
+      unsubClientThreads = onSnapshot(
+        threadsQ,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as CommunityClientThread)
+            .sort((a, b) => {
+              const msA = (a.updatedAt?.seconds || 0) * 1000;
+              const msB = (b.updatedAt?.seconds || 0) * 1000;
+              return msB - msA;
+            });
+          setClientThreads(list);
+        },
+        () => {}
+      );
+    } else {
+      setClientThreads([]);
+    }
+
+    unsubMyClientThread = onSnapshot(
+      doc(db, 'communities', selectedCommunityId, 'client_threads', uid),
+      (snap) => {
+        if (snap.exists()) {
+          setMyClientThread(snap.data() as CommunityClientThread);
+        } else {
+          setMyClientThread(null);
+        }
+      },
+      () => {}
+    );
+
     const handleRefreshSelected = () => {
       void Promise.all([
         getDocs(postsQ).catch(() => null),
@@ -686,8 +946,391 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubMembers();
       unsubRequests?.();
       unsubLogs?.();
+      unsubClientThreads?.();
+      unsubMyClientThread?.();
     };
-  }, [authReady, uid, selectedCommunityId, isStaffSelected]);
+  }, [authReady, uid, selectedCommunityId, isStaffSelected, canManageClientInbox]);
+
+  useEffect(() => {
+    if (!authReady || !uid || !selectedCommunityId || !activeClientThreadId) {
+      setActiveClientMessages([]);
+      return;
+    }
+    const msgsQ = query(
+      collection(db, 'communities', selectedCommunityId, 'client_threads', activeClientThreadId, 'messages'),
+      where('communityId', '==', selectedCommunityId),
+      where('threadId', '==', activeClientThreadId),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      msgsQ,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as CommunityClientMessage)
+          .sort((a, b) => {
+            const msA = getTimestampMs(a.createdAt);
+            const msB = getTimestampMs(b.createdAt);
+            if (msA !== msB) return msA - msB;
+            return a.messageId.localeCompare(b.messageId);
+          });
+        setActiveClientMessages(list);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [authReady, uid, selectedCommunityId, activeClientThreadId]);
+
+  const communitiesById = useMemo(() => {
+    const map = new Map<string, Community>();
+    communities.forEach((c) => map.set(c.communityId, c));
+    return map;
+  }, [communities]);
+
+  const manageableCommunityIdsKey = useMemo(() => {
+    const ids = Object.entries(myClientAccessByCommunity)
+      .filter(([, allowed]) => Boolean(allowed))
+      .map(([cid]) => cid);
+    ownedCommunities.forEach((c) => {
+      if (c.communityId && !ids.includes(c.communityId)) ids.push(c.communityId);
+    });
+    return Array.from(new Set(ids)).sort().join('|');
+  }, [myClientAccessByCommunity, ownedCommunities]);
+
+  const parsedActiveDialog = useMemo(
+    () => parseClientDialogId(activeClientDialogId),
+    [activeClientDialogId]
+  );
+
+  const clientListenerCommIdsKey = useMemo(() => {
+    const manageableSet = new Set(
+      manageableCommunityIdsKey ? manageableCommunityIdsKey.split('|') : []
+    );
+    const ids = new Set<string>(knownClientThreadCommIds);
+    if (selectedCommunityId && !manageableSet.has(selectedCommunityId)) {
+      ids.add(selectedCommunityId);
+    }
+    if (
+      parsedActiveDialog &&
+      parsedActiveDialog.clientId === uid &&
+      !manageableSet.has(parsedActiveDialog.communityId)
+    ) {
+      ids.add(parsedActiveDialog.communityId);
+    }
+    return Array.from(ids).filter(Boolean).sort().join('|');
+  }, [
+    knownClientThreadCommIds,
+    selectedCommunityId,
+    parsedActiveDialog,
+    uid,
+    manageableCommunityIdsKey,
+  ]);
+
+  const notifyIncomingClientMessage = useCallback(
+    (payload: {
+      dialogId: string;
+      title: string;
+      body: string;
+    }) => {
+      const prefs = notifPrefsRef.current;
+      if (!prefs.notificationsEnabled) return;
+      const isFocusedAndOpen =
+        activeClientDialogIdRef.current === payload.dialogId &&
+        typeof document !== 'undefined' &&
+        document.visibilityState === 'visible';
+      if (isFocusedAndOpen) return;
+
+      if (prefs.soundEnabled) {
+        playNotificationTone(prefs.notificationToneId, uid);
+      }
+      void showBrowserOrNativeNotification({
+        title: payload.title,
+        body: payload.body,
+        chatId: payload.dialogId,
+        silent: !prefs.soundEnabled,
+        tag: payload.dialogId,
+      });
+    },
+    [uid]
+  );
+
+  // Global real-time listeners for all staff-manageable client queues
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setStaffThreadsByCommunity({});
+      return;
+    }
+    const commIds = manageableCommunityIdsKey ? manageableCommunityIdsKey.split('|') : [];
+    if (commIds.length === 0) {
+      setStaffThreadsByCommunity({});
+      return;
+    }
+
+    const activeSet = new Set(commIds);
+    setStaffThreadsByCommunity((prev) => {
+      const next: Record<string, CommunityClientThread[]> = {};
+      for (const cid of Object.keys(prev)) {
+        if (activeSet.has(cid)) next[cid] = prev[cid];
+      }
+      return next;
+    });
+
+    const unsubs = commIds.map((cid) => {
+      const threadsQ = query(
+        collection(db, 'communities', cid, 'client_threads'),
+        where('communityId', '==', cid),
+        limit(100)
+      );
+      return onSnapshot(
+        threadsQ,
+        (snap) => {
+          const list = snap.docs
+            .map((d) => d.data() as CommunityClientThread)
+            .sort((a, b) => getTimestampMs(b.updatedAt) - getTimestampMs(a.updatedAt));
+
+          const baselineReady = staffBaselineInitRef.current.has(cid);
+          if (!baselineReady) {
+            list.forEach((t) => {
+              const dId = buildClientDialogId(cid, t.clientId);
+              prevUnreadByDialogRef.current.set(dId, t.unreadByStaffCount || 0);
+            });
+            staffBaselineInitRef.current.add(cid);
+          } else {
+            const commName = communitiesById.get(cid)?.name || 'Сообщество';
+            list.forEach((t) => {
+              const dId = buildClientDialogId(cid, t.clientId);
+              const prevUnread = prevUnreadByDialogRef.current.get(dId) ?? 0;
+              const nextUnread = t.unreadByStaffCount || 0;
+              prevUnreadByDialogRef.current.set(dId, nextUnread);
+              if (nextUnread > prevUnread && t.lastMessageSenderId !== uid) {
+                notifyIncomingClientMessage({
+                  dialogId: dId,
+                  title: `${t.clientName || 'Клиент'} · ${commName}`,
+                  body: t.lastMessageText || 'Новое сообщение от клиента',
+                });
+              }
+            });
+          }
+
+          setStaffThreadsByCommunity((prev) => ({
+            ...prev,
+            [cid]: list,
+          }));
+        },
+        () => {}
+      );
+    });
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, uid, manageableCommunityIdsKey, communitiesById, notifyIncomingClientMessage]);
+
+  // Global real-time listeners for user's own client threads across communities
+  useEffect(() => {
+    if (!authReady || !uid) {
+      setMyClientThreadsByCommunity({});
+      return;
+    }
+    const commIds = clientListenerCommIdsKey ? clientListenerCommIdsKey.split('|') : [];
+    if (commIds.length === 0) {
+      setMyClientThreadsByCommunity({});
+      return;
+    }
+
+    const activeSet = new Set(commIds);
+    setMyClientThreadsByCommunity((prev) => {
+      const next: Record<string, CommunityClientThread> = {};
+      for (const cid of Object.keys(prev)) {
+        if (activeSet.has(cid)) next[cid] = prev[cid];
+      }
+      return next;
+    });
+
+    const unsubs = commIds.map((cid) =>
+      onSnapshot(
+        doc(db, 'communities', cid, 'client_threads', uid),
+        (snap) => {
+          const dId = buildClientDialogId(cid, uid);
+          const baselineReady = clientBaselineInitRef.current.has(cid);
+          if (snap.exists()) {
+            const thread = snap.data() as CommunityClientThread;
+            const nextUnread = thread.unreadByClientCount || 0;
+            if (!baselineReady) {
+              prevUnreadByDialogRef.current.set(dId, nextUnread);
+              clientBaselineInitRef.current.add(cid);
+            } else {
+              const prevUnread = prevUnreadByDialogRef.current.get(dId) ?? 0;
+              prevUnreadByDialogRef.current.set(dId, nextUnread);
+              if (nextUnread > prevUnread && thread.lastMessageSenderId !== uid) {
+                const commName = communitiesById.get(cid)?.name || 'Сообщество';
+                notifyIncomingClientMessage({
+                  dialogId: dId,
+                  title: `${commName}${thread.lastStaffResponderName ? ` (${thread.lastStaffResponderName})` : ''}`,
+                  body: thread.lastMessageText || 'Новый ответ сообщества',
+                });
+              }
+            }
+            setMyClientThreadsByCommunity((prev) => ({
+              ...prev,
+              [cid]: thread,
+            }));
+          } else {
+            if (!baselineReady) {
+              prevUnreadByDialogRef.current.set(dId, 0);
+              clientBaselineInitRef.current.add(cid);
+            }
+            setMyClientThreadsByCommunity((prev) => {
+              if (!prev[cid]) return prev;
+              const next = { ...prev };
+              delete next[cid];
+              return next;
+            });
+          }
+        },
+        () => {}
+      )
+    );
+
+    return () => {
+      unsubs.forEach((u) => u());
+    };
+  }, [authReady, uid, clientListenerCommIdsKey, communitiesById, notifyIncomingClientMessage]);
+
+  // Unified sorted list of all client dialogs visible inside Чаты
+  const allClientDialogs = useMemo<ClientDialogSummary[]>(() => {
+    const map = new Map<string, ClientDialogSummary>();
+
+    Object.entries(staffThreadsByCommunity).forEach(([cid, list]) => {
+      const comm = communitiesById.get(cid) || null;
+      list.forEach((thread) => {
+        const dialogId = buildClientDialogId(cid, thread.clientId);
+        const updatedAtMs = getTimestampMs(thread.updatedAt);
+        map.set(dialogId, {
+          dialogId,
+          communityId: cid,
+          clientId: thread.clientId,
+          viewerRole: 'staff',
+          community: comm,
+          thread,
+          title: thread.clientName || 'Клиент',
+          subtitle: `${thread.clientUsername ? `@${thread.clientUsername} · ` : ''}${comm?.name || 'Сообщество'}`,
+          avatarUrl: thread.clientAvatar || '',
+          unreadCount: thread.unreadByStaffCount || 0,
+          status: thread.status === 'closed' ? 'closed' : 'open',
+          lastMessageText: thread.lastMessageText || '',
+          lastMessageSenderId: thread.lastMessageSenderId || '',
+          lastStaffResponderName: thread.lastStaffResponderName,
+          updatedAt: thread.updatedAt,
+          updatedAtMs,
+        });
+      });
+    });
+
+    Object.entries(myClientThreadsByCommunity).forEach(([cid, thread]) => {
+      const dialogId = buildClientDialogId(cid, uid);
+      if (map.has(dialogId)) return;
+      const comm = communitiesById.get(cid) || null;
+      const updatedAtMs = getTimestampMs(thread.updatedAt);
+      map.set(dialogId, {
+        dialogId,
+        communityId: cid,
+        clientId: uid,
+        viewerRole: 'client',
+        community: comm,
+        thread,
+        title: comm?.name || 'Сообщество',
+        subtitle: comm?.handle ? `@${comm.handle} · Обращение` : 'Обращение в сообщество',
+        avatarUrl: comm?.avatarUrl || '',
+        unreadCount: thread.unreadByClientCount || 0,
+        status: thread.status === 'closed' ? 'closed' : 'open',
+        lastMessageText: thread.lastMessageText || '',
+        lastMessageSenderId: thread.lastMessageSenderId || '',
+        lastStaffResponderName: thread.lastStaffResponderName,
+        updatedAt: thread.updatedAt,
+        updatedAtMs,
+      });
+    });
+
+    return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+  }, [staffThreadsByCommunity, myClientThreadsByCommunity, communitiesById, uid]);
+
+  const totalClientUnreadCount = useMemo(
+    () => allClientDialogs.reduce((sum, d) => sum + (d.unreadCount || 0), 0),
+    [allClientDialogs]
+  );
+
+  const activeClientDialog = useMemo<ClientDialogSummary | null>(() => {
+    if (!activeClientDialogId || !parsedActiveDialog) return null;
+    const existing = allClientDialogs.find((d) => d.dialogId === activeClientDialogId);
+    if (existing) return existing;
+
+    const comm = communitiesById.get(parsedActiveDialog.communityId) || null;
+    const isStaffViewer =
+      Boolean(myClientAccessByCommunity[parsedActiveDialog.communityId]) ||
+      (Boolean(comm) && comm?.ownerId === uid);
+    const viewerRole: 'staff' | 'client' =
+      isStaffViewer && parsedActiveDialog.clientId !== uid ? 'staff' : 'client';
+
+    return {
+      dialogId: activeClientDialogId,
+      communityId: parsedActiveDialog.communityId,
+      clientId: parsedActiveDialog.clientId,
+      viewerRole,
+      community: comm,
+      thread: null,
+      title: viewerRole === 'staff' ? 'Клиент' : comm?.name || 'Сообщество',
+      subtitle:
+        viewerRole === 'staff'
+          ? comm?.name || 'Обращение клиента'
+          : comm?.handle
+          ? `@${comm.handle} · Новое обращение`
+          : 'Новое обращение в сообщество',
+      avatarUrl: viewerRole === 'staff' ? '' : comm?.avatarUrl || '',
+      unreadCount: 0,
+      status: 'open',
+      lastMessageText: '',
+      lastMessageSenderId: '',
+      updatedAtMs: 0,
+    };
+  }, [
+    activeClientDialogId,
+    parsedActiveDialog,
+    allClientDialogs,
+    communitiesById,
+    myClientAccessByCommunity,
+    uid,
+  ]);
+
+  // Real-time chronological messages for the open client dialog inside Чаты
+  useEffect(() => {
+    if (!authReady || !uid || !parsedActiveDialog) {
+      setActiveClientDialogMessages([]);
+      return;
+    }
+    const { communityId, clientId } = parsedActiveDialog;
+    const msgsQ = query(
+      collection(db, 'communities', communityId, 'client_threads', clientId, 'messages'),
+      where('communityId', '==', communityId),
+      where('threadId', '==', clientId),
+      limit(200)
+    );
+    const unsub = onSnapshot(
+      msgsQ,
+      (snap) => {
+        const list = snap.docs
+          .map((d) => d.data() as CommunityClientMessage)
+          .sort((a, b) => {
+            const msA = getTimestampMs(a.createdAt);
+            const msB = getTimestampMs(b.createdAt);
+            if (msA !== msB) return msA - msB;
+            return a.messageId.localeCompare(b.messageId);
+          });
+        setActiveClientDialogMessages(list);
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [authReady, uid, parsedActiveDialog?.communityId, parsedActiveDialog?.clientId]);
 
   const appendAuditLog = useCallback(
     async (communityId: string, action: string, targetId: string, details: string) => {
@@ -1641,6 +2284,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     ) => {
       await updateDoc(doc(db, 'communities', communityId, 'members', targetUserId), {
         role,
+        ...(role === 'admin' ? { canReplyClients: true } : role === 'member' ? { canReplyClients: false } : {}),
         updatedAt: serverTimestamp(),
       });
       await appendAuditLog(
@@ -1648,6 +2292,24 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         'role_changed',
         targetUserId,
         `Назначена роль: ${role}`
+      );
+    },
+    [appendAuditLog]
+  );
+
+  const updateCommunityModeratorClientAccess = useCallback(
+    async (communityId: string, targetUserId: string, canReplyClients: boolean) => {
+      await updateDoc(doc(db, 'communities', communityId, 'members', targetUserId), {
+        canReplyClients,
+        updatedAt: serverTimestamp(),
+      });
+      await appendAuditLog(
+        communityId,
+        'moderator_inbox_permission',
+        targetUserId,
+        canReplyClients
+          ? 'Разрешён доступ к разделу «Сообщения клиентов»'
+          : 'Отключён доступ к разделу «Сообщения клиентов»'
       );
     },
     [appendAuditLog]
@@ -1782,6 +2444,177 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     [firebaseUser]
   );
 
+  const sendCommunityClientMessage = useCallback(
+    async (communityId: string, clientId: string, content: string, asStaff = false) => {
+      if (!firebaseUser || !profile) {
+        throw new Error('Требуется вход в аккаунт.');
+      }
+      const cleanContent = content.trim().slice(0, 2000);
+      if (!cleanContent) return;
+
+      const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
+      const msgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      const msgRef = doc(db, 'communities', communityId, 'client_threads', clientId, 'messages', msgId);
+      const existingSnap = await getDoc(threadRef).catch(() => null);
+      const existingThread = existingSnap?.exists()
+        ? (existingSnap.data() as CommunityClientThread)
+        : null;
+
+      const batch = writeBatch(db);
+      if (!existingThread) {
+        if (asStaff) {
+          throw new Error('Обращение клиента ещё не создано.');
+        }
+        batch.set(threadRef, {
+          threadId: clientId,
+          communityId,
+          clientId,
+          clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
+          clientUsername: (profile.username || 'client').slice(0, 40),
+          clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+          status: 'open',
+          lastMessageText: cleanContent.slice(0, 1000),
+          lastMessageSenderId: firebaseUser.uid,
+          unreadByStaffCount: 1,
+          unreadByClientCount: 0,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(threadRef, {
+          status: 'open',
+          lastMessageText: cleanContent.slice(0, 1000),
+          lastMessageSenderId: firebaseUser.uid,
+          ...(asStaff
+            ? {
+                lastStaffResponderName: (profile.displayName || profile.username || 'Сотрудник').slice(0, 80),
+                unreadByStaffCount: 0,
+                unreadByClientCount: Math.min(9999, (existingThread.unreadByClientCount || 0) + 1),
+              }
+            : {
+                clientName: (profile.displayName || existingThread.clientName || 'Клиент').slice(0, 80),
+                clientUsername: (profile.username || existingThread.clientUsername || 'client').slice(0, 40),
+                clientAvatar: (profile.avatarUrl || existingThread.clientAvatar || '').slice(0, 2000),
+                unreadByStaffCount: Math.min(9999, (existingThread.unreadByStaffCount || 0) + 1),
+                unreadByClientCount: 0,
+              }),
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      batch.set(msgRef, {
+        messageId: msgId,
+        threadId: clientId,
+        communityId,
+        senderId: firebaseUser.uid,
+        senderRole: asStaff ? 'staff' : 'client',
+        senderName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
+        senderAvatar: (profile.avatarUrl || '').slice(0, 2000),
+        content: cleanContent,
+        createdAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      if (!asStaff && uid && clientId === uid) {
+        rememberClientThreadCommunityId(communityId);
+      }
+    },
+    [firebaseUser, profile, uid, rememberClientThreadCommunityId]
+  );
+
+  const markCommunityClientThreadRead = useCallback(
+    async (communityId: string, clientId: string, viewerRole: 'client' | 'staff') => {
+      if (!firebaseUser) return;
+      try {
+        const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
+        await updateDoc(
+          threadRef,
+          viewerRole === 'staff'
+            ? { unreadByStaffCount: 0, updatedAt: serverTimestamp() }
+            : { unreadByClientCount: 0, updatedAt: serverTimestamp() }
+        );
+      } catch {
+        // ignore if thread not created yet
+      }
+    },
+    [firebaseUser]
+  );
+
+  const openClientDialogInChats = useCallback(
+    (communityId: string, clientId: string) => {
+      if (!communityId || !clientId) return;
+      const dialogId = buildClientDialogId(communityId, clientId);
+      if (uid && clientId === uid) {
+        rememberClientThreadCommunityId(communityId);
+      }
+      if (!communitiesById.has(communityId)) {
+        void getDoc(doc(db, 'communities', communityId))
+          .then((snap) => {
+            if (snap.exists()) {
+              const commData = snap.data() as Community;
+              setJoinedPrivateCommunities((prev) =>
+                prev.some((c) => c.communityId === commData.communityId) ? prev : [...prev, commData]
+              );
+            }
+          })
+          .catch(() => {});
+      }
+      setActiveClientDialogId(dialogId);
+      if (selectedCommunityId === communityId) {
+        setActiveClientThreadId(clientId);
+      }
+
+      const existing = allClientDialogs.find((d) => d.dialogId === dialogId);
+      if (existing && existing.unreadCount > 0) {
+        void markCommunityClientThreadRead(communityId, clientId, existing.viewerRole);
+      }
+    },
+    [
+      uid,
+      rememberClientThreadCommunityId,
+      communitiesById,
+      selectedCommunityId,
+      allClientDialogs,
+      markCommunityClientThreadRead,
+    ]
+  );
+
+  const closeClientDialog = useCallback(() => {
+    setActiveClientDialogId(null);
+  }, []);
+
+  // Automatically clear unread counter while client dialog is actively viewed
+  useEffect(() => {
+    if (!authReady || !uid || !activeClientDialog || activeClientDialog.unreadCount <= 0) return;
+    void markCommunityClientThreadRead(
+      activeClientDialog.communityId,
+      activeClientDialog.clientId,
+      activeClientDialog.viewerRole
+    );
+  }, [
+    authReady,
+    uid,
+    activeClientDialog?.dialogId,
+    activeClientDialog?.communityId,
+    activeClientDialog?.clientId,
+    activeClientDialog?.viewerRole,
+    activeClientDialog?.unreadCount,
+    markCommunityClientThreadRead,
+  ]);
+
+  const setCommunityClientThreadStatus = useCallback(
+    async (communityId: string, clientId: string, status: 'open' | 'closed') => {
+      if (!firebaseUser) return;
+      const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
+      await updateDoc(threadRef, {
+        status,
+        unreadByStaffCount: 0,
+        updatedAt: serverTimestamp(),
+      });
+    },
+    [firebaseUser]
+  );
+
   return (
     <CommunityContext.Provider
       value={{
@@ -1825,8 +2658,26 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         unlinkChatFromCommunity,
         addCommunityMemberByUsername,
         updateCommunityMemberRole,
+        updateCommunityModeratorClientAccess,
         removeCommunityMember,
         reportCommunityContent,
+        canManageClientInbox,
+        clientThreads,
+        myClientThread,
+        activeClientThreadId,
+        setActiveClientThreadId,
+        activeClientMessages,
+        myClientAccessByCommunity,
+        allClientDialogs,
+        totalClientUnreadCount,
+        activeClientDialogId,
+        activeClientDialog,
+        activeClientDialogMessages,
+        openClientDialogInChats,
+        closeClientDialog,
+        sendCommunityClientMessage,
+        markCommunityClientThreadRead,
+        setCommunityClientThreadStatus,
       }}
     >
       {children}

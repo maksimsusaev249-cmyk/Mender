@@ -76,6 +76,7 @@ export interface UserPublic {
   privacyPhoto: PrivacyLevel;
   privacyCalls: PrivacyLevel;
   isPrivateAccount?: boolean;
+  relationshipMode?: 'friends' | 'subscribers';
   followersCount: number;
   followingCount: number;
   createdAt?: any;
@@ -129,6 +130,12 @@ export interface UserPrivate {
   darkMode: boolean;
   notificationsEnabled: boolean;
   soundEnabled: boolean;
+  callRingtoneId?: 'classic' | 'crystal' | 'pulse' | 'custom';
+  notificationToneId?: 'drop' | 'chime' | 'pop' | 'custom';
+  customCallRingtoneUrl?: string;
+  customCallRingtoneName?: string;
+  customNotificationToneUrl?: string;
+  customNotificationToneName?: string;
   twoFactorEnabled: boolean;
   qr6CodeEnabled?: boolean;
   pinFailedAttempts?: number;
@@ -276,6 +283,7 @@ export interface Chat {
   activeTransferId?: string;
   inviteCode?: string;
   joinByRequest?: boolean;
+  hideMembersList?: boolean;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;
@@ -353,6 +361,14 @@ export interface Post {
   mediaLayout?: 'carousel' | 'grid';
   likesCount: number;
   commentsCount: number;
+  repostsCount?: number;
+  repostOfPostId?: string;
+  repostAuthorName?: string;
+  repostAuthorUsername?: string;
+  repostAuthorAvatar?: string;
+  repostContent?: string;
+  repostMediaUrl?: string;
+  repostMediaType?: 'none' | 'image' | 'video';
   createdAt?: any;
   updatedAt?: any;
 }
@@ -367,6 +383,8 @@ export interface PostComment {
   content: string;
   mediaUrl?: string;
   mediaType?: CommentMediaType;
+  parentCommentId?: string;
+  replyToAuthorName?: string;
   createdAt?: any;
 }
 
@@ -697,8 +715,38 @@ export interface CommunityMember {
   username: string;
   avatarUrl: string;
   role: CommunityRole;
+  canReplyClients?: boolean;
   joinedAt?: any;
   updatedAt?: any;
+}
+
+export interface CommunityClientThread {
+  threadId: string;
+  communityId: string;
+  clientId: string;
+  clientName: string;
+  clientUsername: string;
+  clientAvatar: string;
+  status: 'open' | 'closed';
+  lastMessageText: string;
+  lastMessageSenderId: string;
+  lastStaffResponderName?: string;
+  unreadByStaffCount: number;
+  unreadByClientCount: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface CommunityClientMessage {
+  messageId: string;
+  threadId: string;
+  communityId: string;
+  senderId: string;
+  senderRole: 'client' | 'staff';
+  senderName: string;
+  senderAvatar: string;
+  content: string;
+  createdAt?: any;
 }
 
 export interface CommunityPollOption {

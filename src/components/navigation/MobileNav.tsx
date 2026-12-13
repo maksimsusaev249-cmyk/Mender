@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { useCommunities } from '../../context/CommunityContext';
 import {
   MessageSquare,
   Plus,
@@ -383,6 +384,7 @@ export function getNavPlusStyles(
 
 export const MobileNav: React.FC = () => {
   const { activeTab, setActiveTab, activeChatId, activeChat, unreadChatsCount } = useChat();
+  const { activeClientDialog, totalClientUnreadCount } = useCommunities();
   const { themeMode, privateData } = useAuth();
   const [showCreateSheet, setShowCreateSheet] = useState(false);
   const [createChatModalType, setCreateChatModalType] = useState<
@@ -390,9 +392,10 @@ export const MobileNav: React.FC = () => {
   >(null);
 
   const isDarkMode = themeMode === 'dark' || Boolean(privateData?.darkMode);
+  const combinedUnreadChatsCount = unreadChatsCount + totalClientUnreadCount;
 
-  // Hide bottom bar when an individual chat is open on mobile so message composer gets full screen
-  if (activeTab === 'chats' && activeChatId && activeChat) {
+  // Hide bottom bar when an individual chat or client dialog is open on mobile so composer gets full screen
+  if (activeTab === 'chats' && ((activeChatId && activeChat) || activeClientDialog)) {
     return null;
   }
 
@@ -500,11 +503,11 @@ export const MobileNav: React.FC = () => {
                 8.0
               </span>
             )}
-            {key === 'chats' && unreadChatsCount > 0 && (!appearance.showLabels || isDense) && (
+            {key === 'chats' && combinedUnreadChatsCount > 0 && (!appearance.showLabels || isDense) && (
               <span
                 className={`absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full ${acc.badgeBg} text-white text-[9px] font-bold leading-[15px] text-center tabular-nums`}
               >
-                {unreadChatsCount > 99 ? '99+' : unreadChatsCount}
+                {combinedUnreadChatsCount > 99 ? '99+' : combinedUnreadChatsCount}
               </span>
             )}
           </div>
@@ -514,8 +517,8 @@ export const MobileNav: React.FC = () => {
                 isDense ? 'text-[10px]' : 'text-[11px]'
               } leading-tight whitespace-nowrap tabular-nums`}
             >
-              {key === 'chats' && !isDense && unreadChatsCount > 0
-                ? `Чаты · ${unreadChatsCount}`
+              {key === 'chats' && !isDense && combinedUnreadChatsCount > 0
+                ? `Чаты · ${combinedUnreadChatsCount}`
                 : meta.label}
             </span>
           )}

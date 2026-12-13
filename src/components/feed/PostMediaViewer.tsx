@@ -1,11 +1,12 @@
-import React, { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, GalleryHorizontal } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { ChevronLeft, ChevronRight, LayoutGrid, GalleryHorizontal, Maximize2 } from 'lucide-react';
 import { Post, PostMediaItem } from '../../types';
 import {
   getSyncCachedMediaUrl,
   resolvePlayableMediaUrl,
   cacheMediaUrlForOffline,
 } from '../../utils/media';
+import { MediaLightbox, MediaLightboxItem } from '../common/MediaLightbox';
 
 interface PostMediaViewerProps {
   post: Post;
@@ -15,7 +16,8 @@ const ResolvedMediaElement: React.FC<{
   item: PostMediaItem;
   className?: string;
   isGridThumb?: boolean;
-}> = ({ item, className = '', isGridThumb = false }) => {
+  onImageClick?: (resolvedUrl: string) => void;
+}> = ({ item, className = '', isGridThumb = false, onImageClick }) => {
   const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
     getSyncCachedMediaUrl(item.url)
   );
@@ -75,7 +77,21 @@ const ResolvedMediaElement: React.FC<{
     );
   }
 
-  return <img src={resolvedUrl} alt="post media" className={className} />;
+  return (
+    <img
+      src={resolvedUrl}
+      alt="post media"
+      onClick={
+        onImageClick
+          ? e => {
+              e.stopPropagation();
+              onImageClick(resolvedUrl);
+            }
+          : undefined
+      }
+      className={className}
+    />
+  );
 };
 
 export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
@@ -90,6 +106,40 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
   const [viewMode, setViewMode] = useState<'carousel' | 'grid'>(
     post.mediaLayout || 'carousel'
   );
+  const [lightboxItems, setLightboxItems] = useState<MediaLightboxItem[] | null>(null);
+  const [lightboxIndex, setLightboxIndex] = useState(0);
+
+  const openPhotoLightbox = useCallback(
+    async (clickedIndex: number) => {
+      const imageEntries = items
+        .map((item, idx) => ({ item, idx }))
+        .filter(({ item }) => item.type !== 'video');
+      if (imageEntries.length === 0) return;
+
+      const resolvedPairs = await Promise.all(
+        imageEntries.map(async ({ item, idx }) => {
+          const url =
+            (await resolvePlayableMediaUrl(item.url).catch(() => '')) ||
+            getSyncCachedMediaUrl(item.url) ||
+            item.url;
+          return { idx, url };
+        })
+      );
+
+      const validPairs = resolvedPairs.filter(p => Boolean(p.url));
+      if (validPairs.length === 0) return;
+
+      const targetPos = validPairs.findIndex(p => p.idx === clickedIndex);
+      setLightboxItems(
+        validPairs.map((p, i) => ({
+          url: p.url,
+          alt: `Фото ${i + 1}`,
+        }))
+      );
+      setLightboxIndex(targetPos >= 0 ? targetPos : 0);
+    },
+    [items]
+  );
 
   if (items.length === 0) return null;
 
@@ -97,16 +147,41 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
   if (items.length === 1) {
     const single = items[0];
     return (
-      <div className="w-full rounded-xl overflow-hidden bg-[#F5F6F8] border border-[#E1E3E6]">
-        <ResolvedMediaElement
-          item={single}
-          className={
-            single.type === 'video'
-              ? 'w-full max-h-96 object-contain bg-black'
-              : 'w-full max-h-96 object-cover'
-          }
-        />
-      </div>
+      <>
+        <div className="relative w-full rounded-xl overflow-hidden bg-[#F5F6F8] border border-[#E1E3E6] group">
+          <ResolvedMediaElement
+            item={single}
+            onImageClick={
+              single.type === 'video' ? undefined : () => void openPhotoLightbox(0)
+            }
+            className={
+              single.type === 'video'
+                ? 'w-full max-h-96 object-contain bg-black'
+                : 'w-full max-h-[520px] object-contain bg-[#F5F6F8] cursor-zoom-in'
+            }
+          />
+          {single.type !== 'video' && (
+            <button
+              type="button"
+              onClick={() => void openPhotoLightbox(0)}
+              className="absolute top-2.5 right-2.5 w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+              title="Открыть полностью"
+              aria-label="Открыть фото полностью"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
+        </div>
+
+        {lightboxItems && (
+          <MediaLightbox
+            items={lightboxItems}
+            currentIndex={lightboxIndex}
+            onChangeIndex={setLightboxIndex}
+            onClose={() => setLightboxItems(null)}
+          />
+        )}
+      </>
     );
   }
 
@@ -163,13 +238,30 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
           <div className="w-full h-80 sm:h-96 flex items-center justify-center bg-[#EDEFEF]">
             <ResolvedMediaElement
               item={activeItem}
+              onImageClick={
+                activeItem.type === 'video'
+                  ? undefined
+                  : () => void openPhotoLightbox(safeIndex)
+              }
               className={
                 activeItem.type === 'video'
                   ? 'w-full h-full object-contain bg-black'
-                  : 'w-full h-full object-cover'
+                  : 'w-full h-full object-contain bg-[#EDEFEF] cursor-zoom-in'
               }
             />
           </div>
+
+          {activeItem.type !== 'video' && (
+            <button
+              type="button"
+              onClick={() => void openPhotoLightbox(safeIndex)}
+              className="absolute top-3 left-3 w-8 h-8 rounded-full bg-black/55 hover:bg-black/75 text-white flex items-center justify-center cursor-pointer transition-colors"
+              title="Открыть полностью"
+              aria-label="Открыть фото полностью"
+            >
+              <Maximize2 className="w-4 h-4" />
+            </button>
+          )}
 
           {/* Счётчик слайда */}
           <div className="absolute top-3 right-3 px-2.5 py-1 rounded-full bg-black/65 backdrop-blur-xs text-[11px] font-medium text-white">
@@ -222,11 +314,19 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
             <div
               key={idx}
               onClick={() => {
-                setCurrentIndex(idx);
-                setViewMode('carousel');
+                if (item.type === 'video') {
+                  setCurrentIndex(idx);
+                  setViewMode('carousel');
+                } else {
+                  void openPhotoLightbox(idx);
+                }
               }}
               className="relative aspect-square bg-[#F5F6F8] border border-[#E1E3E6] rounded-lg overflow-hidden cursor-pointer group"
-              title="Нажмите, чтобы открыть в карусели"
+              title={
+                item.type === 'video'
+                  ? 'Нажмите, чтобы открыть видео'
+                  : 'Нажмите, чтобы открыть фото полностью'
+              }
             >
               <ResolvedMediaElement
                 item={item}
@@ -239,6 +339,15 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
             </div>
           ))}
         </div>
+      )}
+
+      {lightboxItems && (
+        <MediaLightbox
+          items={lightboxItems}
+          currentIndex={lightboxIndex}
+          onChangeIndex={setLightboxIndex}
+          onClose={() => setLightboxItems(null)}
+        />
       )}
     </div>
   );

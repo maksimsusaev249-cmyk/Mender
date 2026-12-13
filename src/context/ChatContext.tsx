@@ -34,6 +34,7 @@ import {
   Post,
   PostMediaItem,
   PostComment,
+  CommentMediaType,
   UserPublic,
   UserMembership,
   CallSession,
@@ -69,6 +70,13 @@ import {
 } from '../utils/offlineSync';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
 import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
+import {
+  CallRingtoneId,
+  NotificationToneId,
+  playNotificationTone,
+  startIncomingCallRingtone,
+  stopIncomingCallRingtone,
+} from '../utils/soundEffects';
 import { getActiveApiOrigin, resolveApiUrl } from '../utils/api';
 import {
   getSecurityPreview,
@@ -156,7 +164,7 @@ function extractTimestampMs(ts: any, idWithTimestamp?: string): number {
       return Number(match[1]);
     }
   }
-  return Date.now();
+  return 0;
 }
 
 function subscribeWithRecovery<T>(
@@ -389,14 +397,26 @@ interface ChatContextType {
     visibility?: VisibilityType;
     mediaFile?: File | null;
     mediaFiles?: File[];
+    preUploadedMedia?: PostMediaItem[];
     mediaLayout?: 'carousel' | 'grid';
     folderId?: string | null;
+    repostOf?: Post | null;
   }) => Promise<void>;
   editPost: (postId: string, newContent: string) => Promise<void>;
   deletePost: (postId: string) => Promise<void>;
   toggleLikePost: (post: Post) => Promise<void>;
   loadCommentsForPost: (postId: string, postVisibility: VisibilityType) => void;
-  addCommentToPost: (post: Post, content: string) => Promise<void>;
+  addCommentToPost: (
+    post: Post,
+    content: string,
+    options?: {
+      parentCommentId?: string;
+      replyToAuthorName?: string;
+      mediaUrl?: string;
+      mediaType?: CommentMediaType;
+      mediaFile?: File | null;
+    }
+  ) => Promise<void>;
   editComment: (post: Post, comment: PostComment, newContent: string) => Promise<void>;
   deleteComment: (post: Post, comment: PostComment) => Promise<void>;
   toggleLikeComment: (commentId: string) => void;
@@ -546,7 +566,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const isFlushingOutboxRef = useRef<boolean>(false);
   const syncOutboxTriggerRef = useRef<(() => Promise<void>) | null>(null);
-  const notifiedMsgKeysRef = useRef<Set<string>>(new Set());
+  const notifiedChatStateRef = useRef<
+    Record<string, { msgMs: number; signature: string }>
+  >({});
+  const notifBaselineUidRef = useRef<string | null>(null);
+  const sessionStartTimeMsRef = useRef<number>(Date.now());
   const isCheckingNetworkRef = useRef<boolean>(false);
   const isRefreshingPageRef = useRef<boolean>(false);
   const lastAutoRefreshMsRef = useRef<number>(0);
@@ -1505,6 +1529,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       readAtMsByChatRef.current = {};
       readAtBaselineInitRef.current = false;
       lastSeenIncomingMsgMsRef.current = {};
+      notifiedChatStateRef.current = {};
+      notifBaselineUidRef.current = null;
       setUnreadCountByChat({});
       return;
     }
@@ -1522,7 +1548,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {}
     );
     readAtBaselineInitRef.current = hasSavedReadMap;
-    lastSeenIncomingMsgMsRef.current = {};
+    lastSeenIncomingMsgMsRef.current = readUidScopedStorageJson<Record<string, number>>(
+      'mender_chat_last_seen_ms',
+      uid,
+      {}
+    );
+    notifiedChatStateRef.current = readUidScopedStorageJson<
+      Record<string, { msgMs: number; signature: string }>
+    >('mender_notified_chats_state', uid, {});
+    notifBaselineUidRef.current = null;
     setUnreadCountByChat(
       readUidScopedStorageJson<Record<string, number>>('mender_chat_unread_counts', uid, {})
     );
@@ -1544,6 +1578,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastSeenIncomingMsgMsRef.current[chatId] || 0,
           chatUpdatedMs
         );
+        writeUidScopedStorageJson('mender_chat_last_seen_ms', uid, lastSeenIncomingMsgMsRef.current);
       }
       writeUidScopedStorageJson('mender_chat_read_at', uid, readAtMsByChatRef.current);
 
@@ -1576,24 +1611,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // First time baseline initialization for existing chats: seed readAtMs so historical chats start with 0 badge
     if (!readAtBaselineInitRef.current) {
       const seededReadMap: Record<string, number> = { ...readAtMsByChatRef.current };
+      const seededSeenMap: Record<string, number> = { ...lastSeenIncomingMsgMsRef.current };
       const nowMs = Date.now();
       for (const c of chats) {
         const msgMs = c.updatedAt ? extractTimestampMs(c.updatedAt, c.chatId) : 0;
         seededReadMap[c.chatId] = Math.max(seededReadMap[c.chatId] || 0, msgMs, nowMs);
         if (msgMs > 0) {
-          lastSeenIncomingMsgMsRef.current[c.chatId] = Math.max(
-            lastSeenIncomingMsgMsRef.current[c.chatId] || 0,
-            msgMs
-          );
+          seededSeenMap[c.chatId] = Math.max(seededSeenMap[c.chatId] || 0, msgMs);
         }
       }
       readAtMsByChatRef.current = seededReadMap;
+      lastSeenIncomingMsgMsRef.current = seededSeenMap;
       readAtBaselineInitRef.current = true;
       writeUidScopedStorageJson('mender_chat_read_at', uid, seededReadMap);
+      writeUidScopedStorageJson('mender_chat_last_seen_ms', uid, seededSeenMap);
       return;
     }
 
     let readMapDirty = false;
+    let seenMapDirty = false;
     const increments: Record<string, number> = {};
 
     for (const c of chats) {
@@ -1607,11 +1643,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
           readMapDirty = true;
         }
-        if (msgMs > 0) {
-          lastSeenIncomingMsgMsRef.current[c.chatId] = Math.max(
-            lastSeenIncomingMsgMsRef.current[c.chatId] || 0,
-            msgMs
-          );
+        if (msgMs > (lastSeenIncomingMsgMsRef.current[c.chatId] || 0)) {
+          lastSeenIncomingMsgMsRef.current[c.chatId] = msgMs;
+          seenMapDirty = true;
         }
         continue;
       }
@@ -1621,14 +1655,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
           readMapDirty = true;
         }
+        if (msgMs > (lastSeenIncomingMsgMsRef.current[c.chatId] || 0)) {
+          lastSeenIncomingMsgMsRef.current[c.chatId] = msgMs;
+          seenMapDirty = true;
+        }
         continue;
       }
 
       const prevReadMs = readAtMsByChatRef.current[c.chatId] || 0;
+      const hasPrevSeen = c.chatId in lastSeenIncomingMsgMsRef.current;
       const prevSeenMs = lastSeenIncomingMsgMsRef.current[c.chatId] || 0;
+
+      // If this chat appeared for the first time in lastSeen map with an already-existing message before session load,
+      // record it as seen so F5 reloads never re-increment unread badges.
+      if (!hasPrevSeen && msgMs <= sessionStartTimeMsRef.current) {
+        lastSeenIncomingMsgMsRef.current[c.chatId] = msgMs;
+        seenMapDirty = true;
+        continue;
+      }
 
       if (msgMs > prevReadMs && msgMs > prevSeenMs) {
         lastSeenIncomingMsgMsRef.current[c.chatId] = msgMs;
+        seenMapDirty = true;
         if (!c.isArchived) {
           increments[c.chatId] = (increments[c.chatId] || 0) + 1;
         }
@@ -1637,6 +1685,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (readMapDirty) {
       writeUidScopedStorageJson('mender_chat_read_at', uid, readAtMsByChatRef.current);
+    }
+    if (seenMapDirty) {
+      writeUidScopedStorageJson('mender_chat_last_seen_ms', uid, lastSeenIncomingMsgMsRef.current);
     }
 
     const incKeys = Object.keys(increments);
@@ -1655,7 +1706,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const unreadChatsCount = React.useMemo(() => {
     let total = 0;
     for (const c of chats) {
-      if (c.isArchived) continue;
+      if (c.isArchived || c.isMuted) continue;
       total += unreadCountByChat[c.chatId] || 0;
     }
     return total;
@@ -1679,6 +1730,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSecChatPreview({
           text: String(detail.previewText),
           updatedAtSec: Number(detail.updatedAtSec || Math.floor(Date.now() / 1000)),
+        });
+      }
+      if (detail.chatId) {
+        setChatPrefs(prev => {
+          const cur = prev[detail.chatId];
+          if (!cur || (!cur.isHidden && !cur.clearedAtMs)) return prev;
+          const updated = {
+            ...prev,
+            [detail.chatId]: { ...cur, isHidden: false, clearedAtMs: 0 },
+          };
+          try {
+            localStorage.setItem(`mender_chat_prefs_${uid}`, JSON.stringify(updated));
+          } catch {
+            // ignore
+          }
+          return updated;
         });
       }
       if (detail.message && activeChatId === detail.chatId) {
@@ -2023,34 +2090,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const isSystemSecChat = chatId.startsWith('chat_system_security_');
     const isSystemChannelsChat = chatId.startsWith('chat_system_channels_');
     let isCurrentEffect = true;
-    let localCachedSecMsgs: Message[] = [];
+    const secLocalMap = new Map<string, Message>();
+    let cachedSecLoaded = !isSystemSecChat;
+    let sentMsgs: Message[] = [];
+    let receivedMsgs: Message[] = [];
+    let cloudSnapshotReceived = false;
 
-    loadOfflineSnapshot<Message[]>(`chat_messages_${uid}_${chatId}`).then(cachedMsgs => {
-      if (isCurrentEffect) {
-        localCachedSecMsgs = cachedMsgs && cachedMsgs.length > 0 ? cachedMsgs : [];
-        setRawMessages(localCachedSecMsgs);
-      }
-    });
-
-    if (!hasCloudAuth || chatId.startsWith('local_')) {
-      setActiveChatMembers([
-        {
-          chatId,
-          userId: uid,
-          role: 'owner',
-          displayName: profile.displayName,
-          avatarUrl: profile.avatarUrl,
-        },
-      ]);
-      return () => {
-        isCurrentEffect = false;
-      };
-    }
-
-    const persistAndCacheMessages = (list: Message[]) => {
+    const persistAndCacheMessages = (list: Message[], allowPersist = true) => {
       if (!isCurrentEffect) return;
       setRawMessages(list);
-      if (list.length > 0) {
+      if (allowPersist && list.length > 0) {
         void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(list.slice(-150)));
         if (typeof navigator === 'undefined' || navigator.onLine) {
           list.slice(-30).forEach(m => {
@@ -2070,8 +2119,96 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    let unsubMembers: (() => void) | null = null;
-    if (isSystemSecChat || isSystemChannelsChat) {
+    const mergePrivateMsgs = () => {
+      const map = new Map<string, Message>();
+      if (isSystemSecChat) {
+        secLocalMap.forEach((m, id) => map.set(id, m));
+      }
+      [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
+      let sorted = Array.from(map.values()).sort(
+        (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
+      );
+      if (isSystemChannelsChat && sorted.length === 0) {
+        sorted = [
+          {
+            messageId: `msg_chbot_welcome_${uid}`,
+            chatId,
+            senderId: 'mender_channels_bot',
+            senderName: 'Управление каналами и группами',
+            senderAvatar: '/icon.svg',
+            recipientId: uid,
+            chatVisibility: 'private',
+            type: 'text',
+            content: `👋 Привет! Я официальный бот «Управление каналами и группами» в Mender.
+
+Я помогаю:
+👑 Передавать права владельца каналов и групп другим администраторам при вашем выходе.
+📨 Принимать предложения стать владельцем с кнопками «Принять» и «Отказаться».
+👥 Контролировать заявки на вступление и приватные ссылки.
+
+Чтобы передать права владельца:
+1. Откройте нужный канал или группу.
+2. Нажмите «Информация» ➔ «Покинуть».
+3. Выберите «Покинуть и передать права» и укажите администратора.`,
+            mediaUrl: '',
+            duration: 0,
+            status: 'delivered',
+            likesCount: 0,
+            createdAt: { seconds: 1700000000 },
+            updatedAt: { seconds: 1700000000 },
+          },
+        ];
+      }
+      persistAndCacheMessages(sorted, cachedSecLoaded);
+    };
+
+    const onSecEffectMessage = (e: Event) => {
+      if (!isSystemSecChat || !isCurrentEffect) return;
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || detail.uid !== uid || detail.chatId !== chatId || !detail.message) return;
+      const incomingMsg = detail.message as Message;
+      secLocalMap.set(incomingMsg.messageId, incomingMsg);
+      if (cloudSnapshotReceived || !hasCloudAuth) {
+        mergePrivateMsgs();
+      }
+    };
+
+    const onSecEffectCleared = (e: Event) => {
+      if (!isSystemSecChat || !isCurrentEffect) return;
+      const detail = (e as CustomEvent)?.detail;
+      if (!detail || detail.uid !== uid || detail.chatId !== chatId) return;
+      secLocalMap.clear();
+      setRawMessages([]);
+    };
+
+    if (isSystemSecChat && typeof window !== 'undefined') {
+      window.addEventListener('mender:security-message', onSecEffectMessage);
+      window.addEventListener('mender:security-cleared', onSecEffectCleared);
+    }
+
+    loadOfflineSnapshot<Message[]>(`chat_messages_${uid}_${chatId}`).then(cachedMsgs => {
+      if (!isCurrentEffect) return;
+      if (cachedMsgs && cachedMsgs.length > 0) {
+        cachedMsgs.forEach(m => {
+          if (!secLocalMap.has(m.messageId)) {
+            secLocalMap.set(m.messageId, m);
+          }
+        });
+      }
+      cachedSecLoaded = true;
+      if (isSystemSecChat) {
+        mergePrivateMsgs();
+      } else {
+        const initialList = Array.from(secLocalMap.values()).sort(
+          (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
+        );
+        if (!cloudSnapshotReceived || initialList.length > 0) {
+          setRawMessages(initialList);
+        }
+      }
+    });
+
+    if (!hasCloudAuth || chatId.startsWith('local_')) {
       setActiveChatMembers([
         {
           chatId,
@@ -2081,7 +2218,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           avatarUrl: profile.avatarUrl,
         },
       ]);
-    } else {
+      return () => {
+        isCurrentEffect = false;
+        if (isSystemSecChat && typeof window !== 'undefined') {
+          window.removeEventListener('mender:security-message', onSecEffectMessage);
+          window.removeEventListener('mender:security-cleared', onSecEffectCleared);
+        }
+      };
+    }
+
+    let unsubMembers: (() => void) | null = null;
+    let unsubOwnMember: (() => void) | null = null;
+    const attachFullMembersQuery = () => {
+      if (unsubMembers) return;
       const membersQuery = query(
         collection(db, 'chats', chatId, 'members'),
         where('chatId', '==', chatId),
@@ -2092,11 +2241,58 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           onSnapshot(
             membersQuery,
             snap => {
+              if (!isCurrentEffect) return;
               setActiveChatMembers(snap.docs.map(d => d.data() as ChatMember));
             },
             onErr
           ),
         err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/members`)
+      );
+    };
+
+    const isRestrictedMembersView =
+      activeChat.type === 'channel' ||
+      (activeChat.type === 'group' && Boolean(activeChat.hideMembersList));
+
+    if (isSystemSecChat || isSystemChannelsChat) {
+      setActiveChatMembers([
+        {
+          chatId,
+          userId: uid,
+          role: 'owner',
+          displayName: profile.displayName,
+          avatarUrl: profile.avatarUrl,
+        },
+      ]);
+    } else if (!isRestrictedMembersView || activeChat.ownerId === uid) {
+      attachFullMembersQuery();
+    } else {
+      const ownMemberRef = doc(db, 'chats', chatId, 'members', uid);
+      unsubOwnMember = subscribeWithRecovery(
+        onErr =>
+          onSnapshot(
+            ownMemberRef,
+            ownSnap => {
+              if (!isCurrentEffect) return;
+              const ownMember = ownSnap.exists() ? (ownSnap.data() as ChatMember) : null;
+              const isStaff =
+                activeChat.ownerId === uid ||
+                ownMember?.role === 'owner' ||
+                ownMember?.role === 'admin' ||
+                ownMember?.role === 'moderator';
+              if (isStaff) {
+                attachFullMembersQuery();
+              } else {
+                if (unsubMembers) {
+                  unsubMembers();
+                  unsubMembers = null;
+                }
+                setActiveChatMembers(ownMember ? [ownMember] : []);
+              }
+            },
+            onErr
+          ),
+        err => handleFirestoreError(err, OperationType.GET, `chats/${chatId}/members/${uid}`)
       );
     }
 
@@ -2114,6 +2310,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           onSnapshot(
             pubMsgQuery,
             snap => {
+              cloudSnapshotReceived = true;
               const list = snap.docs
                 .map(d => d.data() as Message)
                 .sort((a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId));
@@ -2124,52 +2321,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         err => handleFirestoreError(err, OperationType.LIST, `chats/${chatId}/messages`)
       );
     } else {
-      let sentMsgs: Message[] = [];
-      let receivedMsgs: Message[] = [];
-
-      const mergePrivateMsgs = () => {
-        const map = new Map<string, Message>();
-        if (isSystemSecChat) {
-          localCachedSecMsgs.forEach(m => map.set(m.messageId, m));
-        }
-        [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
-        let sorted = Array.from(map.values()).sort(
-          (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
-        );
-        if (isSystemChannelsChat && sorted.length === 0) {
-          sorted = [
-            {
-              messageId: `msg_chbot_welcome_${uid}`,
-              chatId,
-              senderId: 'mender_channels_bot',
-              senderName: 'Управление каналами и группами',
-              senderAvatar: '/icon.svg',
-              recipientId: uid,
-              chatVisibility: 'private',
-              type: 'text',
-              content: `👋 Привет! Я официальный бот «Управление каналами и группами» в Mender.
-
-Я помогаю:
-👑 Передавать права владельца каналов и групп другим администраторам при вашем выходе.
-📨 Принимать предложения стать владельцем с кнопками «Принять» и «Отказаться».
-👥 Контролировать заявки на вступление и приватные ссылки.
-
-Чтобы передать права владельца:
-1. Откройте нужный канал или группу.
-2. Нажмите «Информация» ➔ «Покинуть».
-3. Выберите «Покинуть и передать права» и укажите администратора.`,
-              mediaUrl: '',
-              duration: 0,
-              status: 'delivered',
-              likesCount: 0,
-              createdAt: { seconds: Math.floor(Date.now() / 1000) },
-              updatedAt: { seconds: Math.floor(Date.now() / 1000) },
-            },
-          ];
-        }
-        persistAndCacheMessages(sorted);
-      };
-
       const sentQuery = query(
         collection(db, 'chats', chatId, 'messages'),
         where('chatId', '==', chatId),
@@ -2187,6 +2338,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             onSnapshot(
               sentQuery,
               snap => {
+                cloudSnapshotReceived = true;
                 sentMsgs = snap.docs.map(d => d.data() as Message);
                 mergePrivateMsgs();
               },
@@ -2201,6 +2353,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           onSnapshot(
             recQuery,
             snap => {
+              cloudSnapshotReceived = true;
               receivedMsgs = snap.docs.map(d => d.data() as Message);
               mergePrivateMsgs();
             },
@@ -2216,11 +2369,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       isCurrentEffect = false;
+      if (isSystemSecChat && typeof window !== 'undefined') {
+        window.removeEventListener('mender:security-message', onSecEffectMessage);
+        window.removeEventListener('mender:security-cleared', onSecEffectCleared);
+      }
+      if (unsubOwnMember) unsubOwnMember();
       if (unsubMembers) unsubMembers();
       if (unsubMessages1) unsubMessages1();
       if (unsubMessages2) unsubMessages2();
     };
-  }, [activeChat?.chatId, activeChat?.visibility, firebaseUser, profile, hasCloudAuth]);
+  }, [
+    activeChat?.chatId,
+    activeChat?.type,
+    activeChat?.visibility,
+    activeChat?.hideMembersList,
+    activeChat?.ownerId,
+    firebaseUser,
+    profile,
+    hasCloudAuth,
+  ]);
 
   // Automatically mark unread incoming messages as 'read' when the user actively views a chat
   useEffect(() => {
@@ -3642,6 +3809,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...c,
         ...(detail.visibility !== undefined ? { visibility: detail.visibility } : {}),
         ...(detail.joinByRequest !== undefined ? { joinByRequest: detail.joinByRequest } : {}),
+        ...(detail.hideMembersList !== undefined ? { hideMembersList: Boolean(detail.hideMembersList) } : {}),
         ...(detail.inviteCode !== undefined ? { inviteCode: detail.inviteCode } : {}),
         ...(typeof detail.membersCount === 'number' ? { membersCount: detail.membersCount } : {}),
         ...(detail.name !== undefined ? { name: detail.name } : {}),
@@ -3746,35 +3914,143 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return () => window.clearInterval(timer);
   }, [isOnline, firebaseUser?.uid, profile, hasCloudAuth, pendingOutbox.length, syncOfflineOutboxNow]);
 
-  // Trigger browser or native Windows desktop notifications for new incoming messages when window is in background or another chat
+  // Trigger browser/native notifications and custom notification sound ONLY for genuinely new unmuted incoming events
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid || !isOnline) return;
-    if (privateData?.notificationsEnabled === false) return;
+    if (!uid || !isOnline || chats.length === 0) return;
+
+    const isInitialBaseline = notifBaselineUidRef.current !== uid;
+    if (isInitialBaseline) {
+      notifBaselineUidRef.current = uid;
+    }
+
     const desktop = getMenderDesktop();
     const hasBrowserPermission =
       typeof window !== 'undefined' &&
       'Notification' in window &&
       window.Notification.permission === 'granted';
-    if (!desktop?.showNativeNotification && !hasBrowserPermission) return;
+    const canShowPopup =
+      privateData?.notificationsEnabled !== false &&
+      Boolean(desktop?.showNativeNotification || hasBrowserPermission);
+    const canPlaySound =
+      privateData?.notificationsEnabled !== false && privateData?.soundEnabled !== false;
+
+    let stateDirty = false;
+
     for (const c of chats) {
-      if (!c.lastMessageSenderId || c.lastMessageSenderId === uid || c.isMuted) continue;
-      if (c.chatId.startsWith('chat_system_security_')) continue;
       const msgMs = extractTimestampMs(c.updatedAt, c.chatId);
-      if (Date.now() - msgMs > 25000) continue;
-      const notifyKey = `${c.chatId}_${c.lastMessageSenderId}_${msgMs}`;
-      if (notifiedMsgKeysRef.current.has(notifyKey)) continue;
-      notifiedMsgKeysRef.current.add(notifyKey);
-      if (document.hidden || c.chatId !== activeChatId) {
-        void showBrowserOrNativeNotification({
-          title: c.name,
-          body: c.lastMessageText || 'Новое сообщение',
-          chatId: c.chatId,
-          silent: privateData?.soundEnabled === false,
-        });
+      if (msgMs <= 0 || !c.lastMessageSenderId) continue;
+
+      const signature = `${c.lastMessageSenderId}::${(c.lastMessageText || '').trim().slice(0, 140)}`;
+      const prev = notifiedChatStateRef.current[c.chatId];
+
+      // Never notify for our own messages, already-processed signatures, or historical items during initial F5 load
+      if (c.lastMessageSenderId === uid) {
+        if (!prev || msgMs > prev.msgMs || signature !== prev.signature) {
+          notifiedChatStateRef.current[c.chatId] = { msgMs, signature };
+          stateDirty = true;
+        }
+        continue;
+      }
+
+      // First snapshot after F5/reload: baseline historical messages without notifying, even for system bots
+      if (isInitialBaseline && (!prev || msgMs <= sessionStartTimeMsRef.current)) {
+        if (!prev || msgMs > prev.msgMs || signature !== prev.signature) {
+          notifiedChatStateRef.current[c.chatId] = { msgMs, signature };
+          stateDirty = true;
+        }
+        continue;
+      }
+
+      // Deduplicate repeated onSnapshot emits (e.g. serverTimestamp latency compensation or cache+live emit)
+      if (prev && (signature === prev.signature || msgMs <= prev.msgMs)) {
+        if (msgMs > prev.msgMs && signature === prev.signature) {
+          notifiedChatStateRef.current[c.chatId] = { msgMs, signature };
+          stateDirty = true;
+        }
+        continue;
+      }
+
+      // Also skip stale historical records older than session start unless they weren't seen before and are truly recent
+      if (!prev && msgMs < sessionStartTimeMsRef.current - 5000) {
+        notifiedChatStateRef.current[c.chatId] = { msgMs, signature };
+        stateDirty = true;
+        continue;
+      }
+
+      notifiedChatStateRef.current[c.chatId] = { msgMs, signature };
+      stateDirty = true;
+
+      // Strictly respect muted chats (channels, groups, bots, and personal DMs)
+      if (c.isMuted || c.isArchived) {
+        continue;
+      }
+
+      const isBackgroundOrOtherChat = document.hidden || c.chatId !== activeChatId;
+      if (isBackgroundOrOtherChat) {
+        if (canPlaySound) {
+          playNotificationTone(privateData?.notificationToneId as NotificationToneId | undefined, uid);
+        }
+        if (canShowPopup) {
+          void showBrowserOrNativeNotification({
+            title: c.name,
+            body: c.lastMessageText || 'Новое сообщение',
+            chatId: c.chatId,
+            tag: `${c.chatId}_${msgMs}`,
+            silent: !canPlaySound,
+          });
+        }
       }
     }
-  }, [chats, firebaseUser?.uid, isOnline, activeChatId, privateData?.notificationsEnabled, privateData?.soundEnabled]);
+
+    if (stateDirty) {
+      writeUidScopedStorageJson('mender_notified_chats_state', uid, notifiedChatStateRef.current);
+    }
+  }, [
+    chats,
+    firebaseUser?.uid,
+    isOnline,
+    activeChatId,
+    privateData?.notificationsEnabled,
+    privateData?.soundEnabled,
+    privateData?.notificationToneId,
+  ]);
+
+  // Play selected incoming call ringtone while ringing (respecting sound settings & muted DMs)
+  useEffect(() => {
+    if (!incomingCall || activeCall) {
+      stopIncomingCallRingtone();
+      return;
+    }
+    if (privateData?.notificationsEnabled === false || privateData?.soundEnabled === false) {
+      stopIncomingCallRingtone();
+      return;
+    }
+    const directChatWithCaller = chats.find(
+      c =>
+        c.type === 'direct' &&
+        (c.peerUserId === incomingCall.callerId || c.ownerId === incomingCall.callerId)
+    );
+    if (directChatWithCaller?.isMuted) {
+      stopIncomingCallRingtone();
+      return;
+    }
+    startIncomingCallRingtone(
+      privateData?.callRingtoneId as CallRingtoneId | undefined,
+      firebaseUser?.uid
+    );
+    return () => {
+      stopIncomingCallRingtone();
+    };
+  }, [
+    incomingCall?.callId,
+    activeCall?.callId,
+    privateData?.notificationsEnabled,
+    privateData?.soundEnabled,
+    privateData?.callRingtoneId,
+    chats,
+    firebaseUser?.uid,
+  ]);
 
   const sendMessage = async (params: {
     content: string;
@@ -3973,13 +4249,18 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : `${finalMsgType}_${createdAtMs}.webm`);
     const attachedSize = params.mediaSize ?? params.mediaBlobOrFile?.size;
 
+    const isGifAttachment =
+      Boolean(params.mediaBlobOrFile?.type === 'image/gif') || /\.gif$/i.test(attachedName);
+
     let localPreviewUrl = params.mediaUrl || '';
     let precomputedImageDataUrl =
       params.mediaUrl && params.mediaUrl.startsWith('data:') ? params.mediaUrl : '';
     if (!hasMediaItems && params.mediaBlobOrFile && !localPreviewUrl) {
       const fallbackMime =
         msgType === 'image'
-          ? 'image/jpeg'
+          ? isGifAttachment
+            ? 'image/gif'
+            : 'image/jpeg'
           : msgType === 'sticker'
           ? 'image/webp'
           : msgType === 'voice'
@@ -3992,7 +4273,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         params.mediaBlobOrFile,
         fallbackMime
       );
-      if (msgType === 'image' && params.mediaBlobOrFile.size > 0) {
+      if (msgType === 'image' && !isGifAttachment && params.mediaBlobOrFile.size > 0) {
         const previewDataUrl = await compressImageToDataUrl(
           params.mediaBlobOrFile,
           1080,
@@ -4011,13 +4292,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       ? await Promise.all(
           filesToUpload.map(async (item, idx) => {
             const fname = item.file.name || (item.type === 'video' ? `video_${idx}.mp4` : `photo_${idx}.jpg`);
-            const fallbackMime = item.type === 'video' ? 'video/mp4' : 'image/jpeg';
+            const itemIsGif = item.file.type === 'image/gif' || /\.gif$/i.test(fname);
+            const fallbackMime =
+              item.type === 'video' ? 'video/mp4' : itemIsGif ? 'image/gif' : 'image/jpeg';
             let preview = await saveLocalMediaBlobForOffline(
               `${messageId}_${idx}`,
               item.file,
               fallbackMime
             );
-            if (item.type === 'image' && item.file.size > 0 && filesToUpload.length <= 4) {
+            if (item.type === 'image' && !itemIsGif && item.file.size > 0 && filesToUpload.length <= 4) {
               const thumb = await compressImageToDataUrl(
                 item.file,
                 720,
@@ -4099,7 +4382,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 size: m.size,
               }))
             : undefined,
-        mediaName: finalMsgType === 'file' ? attachedName.slice(0, 255) : undefined,
+        mediaName: finalMsgType === 'file' || isGifAttachment ? attachedName.slice(0, 255) : undefined,
         mediaSize: finalMsgType === 'file' && typeof attachedSize === 'number' ? Math.round(attachedSize) : undefined,
         duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
         status: 'sent',
@@ -4225,7 +4508,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (computedMediaItems && computedMediaItems.length > 0) {
           newMsg.mediaItems = computedMediaItems;
         }
-        if (attachedName && finalMsgType === 'file') {
+        if (attachedName && (finalMsgType === 'file' || isGifAttachment)) {
           newMsg.mediaName = attachedName.slice(0, 255);
         }
         if (typeof attachedSize === 'number' && attachedSize >= 0 && finalMsgType === 'file') {
@@ -4874,8 +5157,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     visibility?: VisibilityType;
     mediaFile?: File | null;
     mediaFiles?: File[];
+    preUploadedMedia?: PostMediaItem[];
     mediaLayout?: 'carousel' | 'grid';
     folderId?: string | null;
+    repostOf?: Post | null;
   }) => {
     if (!firebaseUser || !profile) return;
     const myUid = firebaseUser.uid;
@@ -4888,12 +5173,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? [params.mediaFile]
         : [];
 
-    const maxCharsPerFile =
-      filesToUpload.length > 1
-        ? Math.floor(680000 / filesToUpload.length)
-        : 340000;
+    const preUploaded: PostMediaItem[] = (params.preUploadedMedia || [])
+      .filter(m => Boolean(m?.url))
+      .slice(0, 9);
 
-    const uploadedItems: PostMediaItem[] = await Promise.all(
+    const maxCharsPerFile =
+      filesToUpload.length + preUploaded.length > 1
+        ? Math.floor(680000 / Math.max(1, filesToUpload.length + preUploaded.length))
+        : 380000;
+
+    const uploadedFileItems: PostMediaItem[] = await Promise.all(
       filesToUpload.map(async (file): Promise<PostMediaItem> => {
         const url = await uploadMediaFile(
           file,
@@ -4910,6 +5199,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       })
     );
 
+    const uploadedItems: PostMediaItem[] = [...uploadedFileItems, ...preUploaded].slice(0, 9);
+
     const primaryUrl =
       uploadedItems.length === 1 ? uploadedItems[0].url : '';
     const primaryType: 'none' | 'image' | 'video' =
@@ -4917,8 +5208,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const layout: 'carousel' | 'grid' = params.mediaLayout || 'carousel';
 
     const cleanContent = params.content.trim().slice(0, 3000);
-    if (!cleanContent && uploadedItems.length === 0) return;
+    const repostSource = params.repostOf || null;
+    if (!cleanContent && uploadedItems.length === 0 && !repostSource) return;
 
+    const repostRootId = repostSource?.repostOfPostId || repostSource?.postId;
     const newPostObj: Post = {
       postId,
       authorId: myUid,
@@ -4933,21 +5226,61 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       mediaLayout: layout,
       likesCount: 0,
       commentsCount: 0,
+      repostsCount: 0,
+      ...(repostSource && repostRootId
+        ? {
+            repostOfPostId: sanitizeId(repostRootId),
+            repostAuthorName: (repostSource.repostAuthorName || repostSource.authorName || 'Пользователь').slice(0, 80),
+            repostAuthorUsername: (repostSource.repostAuthorUsername || repostSource.authorUsername || 'user').slice(0, 40),
+            repostAuthorAvatar: (repostSource.repostAuthorAvatar || repostSource.authorAvatar || '').slice(0, 2000),
+            repostContent: (repostSource.repostContent ?? repostSource.content ?? '').slice(0, 3000),
+            repostMediaUrl: (
+              repostSource.repostMediaUrl ||
+              repostSource.mediaUrl ||
+              repostSource.mediaItems?.[0]?.url ||
+              ''
+            ).slice(0, 900000),
+            repostMediaType:
+              repostSource.repostMediaType ||
+              (repostSource.mediaType && repostSource.mediaType !== 'none'
+                ? repostSource.mediaType
+                : repostSource.mediaItems?.[0]?.type || 'none'),
+          }
+        : {}),
       createdAt: { seconds: Math.floor(Date.now() / 1000) },
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
 
     // Immediately prepend to feed state so feed updates with zero delay
-    setPosts(prev => [newPostObj, ...prev.filter(p => p.postId !== postId)]);
+    setPosts(prev => {
+      const updatedPrev = repostSource
+        ? prev.map(p =>
+            p.postId === repostSource.postId || (repostRootId && p.postId === repostRootId)
+              ? { ...p, repostsCount: (p.repostsCount || 0) + 1 }
+              : p
+          )
+        : prev;
+      return [newPostObj, ...updatedPrev.filter(p => p.postId !== postId)];
+    });
 
     if (!hasCloudAuth) return;
 
     try {
-      await setDoc(doc(db, 'posts', postId), {
-        ...newPostObj,
+      const batch = writeBatch(db);
+      const { createdAt: _c, updatedAt: _u, ...restFields } = newPostObj;
+      batch.set(doc(db, 'posts', postId), {
+        ...restFields,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      if (repostSource && repostSource.visibility === 'public') {
+        const targetPost = posts.find(p => p.postId === repostSource.postId) || repostSource;
+        batch.update(doc(db, 'posts', repostSource.postId), {
+          repostsCount: (targetPost.repostsCount || 0) + 1,
+          updatedAt: serverTimestamp(),
+        });
+      }
+      await batch.commit();
 
       if (params.folderId) {
         const targetFolder = myProfileFolders.find(f => f.folderId === params.folderId);
@@ -5099,8 +5432,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [firebaseUser, hasCloudAuth]
   );
 
-  const addCommentToPost = async (post: Post, content: string) => {
-    if (!firebaseUser || !profile || !content.trim()) return;
+  const addCommentToPost = async (
+    post: Post,
+    content: string,
+    options?: {
+      parentCommentId?: string;
+      replyToAuthorName?: string;
+      mediaUrl?: string;
+      mediaType?: CommentMediaType;
+      mediaFile?: File | null;
+    }
+  ) => {
+    if (!firebaseUser || !profile) return;
+    const cleanText = content.trim().slice(0, 1000);
+    let resolvedMediaUrl = (options?.mediaUrl || '').trim();
+    let resolvedMediaType: CommentMediaType = options?.mediaType || 'none';
+
+    if (options?.mediaFile) {
+      resolvedMediaUrl = await uploadMediaFile(
+        options.mediaFile,
+        firebaseUser.uid,
+        'posts',
+        options.mediaFile.name || 'comment.gif',
+        680000
+      );
+      if (resolvedMediaType === 'none') {
+        resolvedMediaType =
+          options.mediaFile.type === 'image/gif' || /\.gif$/i.test(options.mediaFile.name)
+            ? 'gif'
+            : 'image';
+      }
+    }
+
+    if (!cleanText && !resolvedMediaUrl) return;
+
     const myUid = firebaseUser.uid;
     const commentId = sanitizeId(`com_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     const newComment: PostComment = {
@@ -5110,7 +5475,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authorName: profile.displayName.slice(0, 80),
       authorAvatar: profile.avatarUrl.slice(0, 2000),
       postVisibility: post.visibility,
-      content: content.trim().slice(0, 1000),
+      content: cleanText,
+      ...(resolvedMediaUrl
+        ? {
+            mediaUrl: resolvedMediaUrl.slice(0, 800000),
+            mediaType: resolvedMediaType === 'none' ? 'sticker' : resolvedMediaType,
+          }
+        : {}),
+      ...(options?.parentCommentId
+        ? {
+            parentCommentId: sanitizeId(options.parentCommentId),
+            replyToAuthorName: (options.replyToAuthorName || '').slice(0, 80),
+          }
+        : {}),
       createdAt: { seconds: Math.floor(Date.now() / 1000) },
     };
 
@@ -5127,8 +5504,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       const batch = writeBatch(db);
+      const { createdAt: _c, ...restComment } = newComment;
       batch.set(doc(db, 'posts', post.postId, 'comments', commentId), {
-        ...newComment,
+        ...restComment,
         createdAt: serverTimestamp(),
       });
       batch.update(doc(db, 'posts', post.postId), {

@@ -178,6 +178,7 @@ export function emitChatUpdatedEvent(detail: {
   chatId: string;
   visibility?: VisibilityType;
   joinByRequest?: boolean;
+  hideMembersList?: boolean;
   inviteCode?: string;
   membersCount?: number;
   name?: string;
@@ -612,12 +613,27 @@ export async function updateChatAccessSettings(params: {
   chat: Chat;
   visibility: VisibilityType;
   joinByRequest: boolean;
+  hideMembersList?: boolean;
   currentUid?: string;
   members?: ChatMember[];
   hasCloudAuth: boolean;
-}): Promise<{ visibility: VisibilityType; joinByRequest: boolean; inviteCode: string; invite: ChatInvite }> {
+}): Promise<{
+  visibility: VisibilityType;
+  joinByRequest: boolean;
+  hideMembersList: boolean;
+  inviteCode: string;
+  invite: ChatInvite;
+}> {
   const { chat, visibility, currentUid, members = [], hasCloudAuth } = params;
   const effectiveJoinByRequest = visibility === 'public' ? false : Boolean(params.joinByRequest);
+  const effectiveHideMembersList =
+    typeof params.hideMembersList === 'boolean'
+      ? chat.type === 'channel'
+        ? true
+        : params.hideMembersList
+      : chat.type === 'channel'
+      ? true
+      : Boolean(chat.hideMembersList);
 
   try {
     const idToken = await auth.currentUser?.getIdToken?.();
@@ -632,6 +648,7 @@ export async function updateChatAccessSettings(params: {
           chatId: chat.chatId,
           visibility,
           joinByRequest: effectiveJoinByRequest,
+          hideMembersList: effectiveHideMembersList,
         }),
       });
       const data = await res.json().catch(() => ({}));
@@ -643,11 +660,13 @@ export async function updateChatAccessSettings(params: {
           chatId: chat.chatId,
           visibility: data.chat.visibility,
           joinByRequest: data.chat.joinByRequest,
+          hideMembersList: Boolean(data.chat.hideMembersList),
           inviteCode: data.chat.inviteCode,
         });
         return {
           visibility: data.chat.visibility,
           joinByRequest: data.chat.joinByRequest,
+          hideMembersList: Boolean(data.chat.hideMembersList),
           inviteCode: data.chat.inviteCode,
           invite: data.invite,
         };
@@ -675,6 +694,7 @@ export async function updateChatAccessSettings(params: {
     await updateDoc(doc(db, 'chats', chat.chatId), {
       visibility,
       joinByRequest: effectiveJoinByRequest,
+      hideMembersList: effectiveHideMembersList,
       inviteCode,
       updatedAt: serverTimestamp(),
     });
@@ -730,12 +750,14 @@ export async function updateChatAccessSettings(params: {
     chatId: chat.chatId,
     visibility,
     joinByRequest: effectiveJoinByRequest,
+    hideMembersList: effectiveHideMembersList,
     inviteCode,
   });
 
   return {
     visibility,
     joinByRequest: effectiveJoinByRequest,
+    hideMembersList: effectiveHideMembersList,
     inviteCode,
     invite: localInvite,
   };

@@ -22,7 +22,7 @@ import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { FriendRequest, UserPublic } from '../../types';
 
-type PeopleFilter = 'all' | 'friends' | 'incoming' | 'outgoing' | 'online' | 'subscriptions';
+type PeopleFilter = 'all' | 'friends' | 'followers' | 'incoming' | 'outgoing' | 'online' | 'subscriptions';
 
 export const PeopleView: React.FC = () => {
   const {
@@ -49,6 +49,7 @@ export const PeopleView: React.FC = () => {
     isSubscribed,
     toggleSubscription,
     incomingFriendRequests,
+    incomingFollowers,
     outgoingFriendRequests,
     friendsUids,
     getFriendStatus,
@@ -65,6 +66,31 @@ export const PeopleView: React.FC = () => {
   const [showFiltersModal, setShowFiltersModal] = useState(false);
   const [busyUid, setBusyUid] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [relationshipMode, setRelationshipMode] = useState<'friends' | 'subscribers'>(() => {
+    try {
+      return localStorage.getItem('mender_relationship_mode') === 'subscribers'
+        ? 'subscribers'
+        : 'friends';
+    } catch {
+      return 'friends';
+    }
+  });
+
+  useEffect(() => {
+    const syncMode = () => {
+      try {
+        setRelationshipMode(
+          localStorage.getItem('mender_relationship_mode') === 'subscribers'
+            ? 'subscribers'
+            : 'friends'
+        );
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener('mender:relationship-mode-changed', syncMode);
+    return () => window.removeEventListener('mender:relationship-mode-changed', syncMode);
+  }, []);
 
   const normalizedQuery = queryText.trim().toLowerCase();
   const friendsSet = useMemo(() => new Set(friendsUids), [friendsUids]);
@@ -98,12 +124,20 @@ export const PeopleView: React.FC = () => {
     return {
       all: allPeople.length,
       friends,
+      followers: incomingFollowers.length,
       incoming: incomingFriendRequests.length,
       outgoing: outgoingFriendRequests.length,
       online,
       subscriptions,
     };
-  }, [allPeople, friendsSet, incomingFriendRequests.length, outgoingFriendRequests.length, isSubscribed]);
+  }, [
+    allPeople,
+    friendsSet,
+    incomingFollowers.length,
+    incomingFriendRequests.length,
+    outgoingFriendRequests.length,
+    isSubscribed,
+  ]);
 
   const filteredIncoming = useMemo(() => {
     return incomingFriendRequests.filter(req => {
@@ -114,6 +148,16 @@ export const PeopleView: React.FC = () => {
       );
     });
   }, [incomingFriendRequests, normalizedQuery]);
+
+  const filteredFollowers = useMemo(() => {
+    return incomingFollowers.filter(req => {
+      if (!normalizedQuery) return true;
+      return (
+        req.fromName.toLowerCase().includes(normalizedQuery) ||
+        req.fromUsername.toLowerCase().includes(normalizedQuery)
+      );
+    });
+  }, [incomingFollowers, normalizedQuery]);
 
   const filteredOutgoing = useMemo(() => {
     return outgoingFriendRequests.filter(req => {
@@ -177,6 +221,8 @@ export const PeopleView: React.FC = () => {
   const activeFilterName =
     filter === 'friends'
       ? 'Друзья'
+      : filter === 'followers'
+      ? 'Подписчики'
       : filter === 'incoming'
       ? 'Входящие заявки'
       : filter === 'outgoing'
@@ -187,13 +233,17 @@ export const PeopleView: React.FC = () => {
       ? 'Подписки'
       : 'Все';
 
-  const renderFriendRequestRow = (req: FriendRequest, direction: 'incoming' | 'outgoing') => {
-    const peerUid = direction === 'incoming' ? req.fromUid : req.toUid;
-    const peerName = direction === 'incoming' ? req.fromName : req.toName;
-    const peerUsername = direction === 'incoming' ? req.fromUsername : req.toUsername;
-    const peerAvatar = direction === 'incoming' ? req.fromAvatar : req.toAvatar;
+  const renderFriendRequestRow = (
+    req: FriendRequest,
+    direction: 'incoming' | 'outgoing' | 'follower'
+  ) => {
+    const peerUid = direction === 'outgoing' ? req.toUid : req.fromUid;
+    const peerName = direction === 'outgoing' ? req.toName : req.fromName;
+    const peerUsername = direction === 'outgoing' ? req.toUsername : req.fromUsername;
+    const peerAvatar = direction === 'outgoing' ? req.toAvatar : req.fromAvatar;
     const peerDirObj = usersDirectory.find(u => u.uid === peerUid);
     const isBusy = busyUid === peerUid;
+    const isAlreadyDeclined = req.status === 'declined';
 
     return (
       <div
@@ -224,14 +274,18 @@ export const PeopleView: React.FC = () => {
             <div className="text-xs text-[#818C99] truncate mt-0.5">
               @{peerDirObj?.username || peerUsername} ·{' '}
               <span className="text-[#0077FF] font-medium">
-                {direction === 'incoming' ? 'Хочет добавить вас в друзья' : 'Заявка отправлена'}
+                {direction === 'outgoing'
+                  ? 'Заявка отправлена'
+                  : isAlreadyDeclined
+                  ? 'Подписчик'
+                  : 'Подписан · хочет в друзья'}
               </span>
             </div>
           </div>
         </div>
 
         <div className="flex items-center gap-2">
-          {direction === 'incoming' ? (
+          {direction === 'incoming' || direction === 'follower' ? (
             <>
               <button
                 type="button"
@@ -245,11 +299,20 @@ export const PeopleView: React.FC = () => {
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => runFriendAction(peerUid, () => declineFriendRequest(req))}
+                onClick={() =>
+                  runFriendAction(peerUid, () =>
+                    declineFriendRequest(req, isAlreadyDeclined)
+                  )
+                }
                 className="min-h-[38px] px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#FFEAEA] hover:text-[#E64646] disabled:opacity-60 text-[#656565] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                title={
+                  isAlreadyDeclined
+                    ? 'Удалить из подписчиков'
+                    : 'Отклонить заявку и оставить в подписчиках'
+                }
               >
                 <UserX className="w-4 h-4 shrink-0" />
-                <span>Отклонить</span>
+                <span>{isAlreadyDeclined ? 'Убрать' : 'Отклонить'}</span>
               </button>
             </>
           ) : (
@@ -345,6 +408,32 @@ export const PeopleView: React.FC = () => {
             </button>
           </div>
 
+          {/* Quick Tabs Row */}
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 scrollbar-none">
+            {[
+              { id: 'all', label: `Все (${counts.all})` },
+              { id: 'friends', label: `Друзья (${counts.friends})` },
+              { id: 'followers', label: `Подписчики (${counts.followers})` },
+              { id: 'incoming', label: `Заявки (${counts.incoming})` },
+              { id: 'outgoing', label: `Исходящие (${counts.outgoing})` },
+              { id: 'online', label: `В сети (${counts.online})` },
+              { id: 'subscriptions', label: `Мои подписки (${counts.subscriptions})` },
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setFilter(tab.id as PeopleFilter)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors border ${
+                  filter === tab.id
+                    ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-2xs'
+                    : 'bg-[#F0F2F5] hover:bg-[#E4E6EB] border-transparent text-[#505965]'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
           {/* Active Filters Pill Bar */}
           {hasActiveFilters && (
             <div className="flex items-center gap-2 pt-1 flex-wrap text-xs">
@@ -401,8 +490,24 @@ export const PeopleView: React.FC = () => {
           </div>
         )}
 
-        {/* Incoming Requests View */}
-        {filter === 'incoming' ? (
+        {/* Followers View */}
+        {filter === 'followers' ? (
+          filteredFollowers.length === 0 ? (
+            <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-2.5 shadow-xs">
+              <div className="w-12 h-12 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                <Users className="w-6 h-6" />
+              </div>
+              <div className="text-sm font-bold text-[#19191A]">Пока нет подписчиков</div>
+              <p className="text-xs text-[#818C99]">
+                Пользователи, которые подписались на вас или отправили заявку, появятся здесь — вы сможете в любой момент принять их в друзья.
+              </p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {filteredFollowers.map(req => renderFriendRequestRow(req, 'follower'))}
+            </div>
+          )
+        ) : filter === 'incoming' ? (
           filteredIncoming.length === 0 ? (
             <div className="bg-white border border-[#E1E3E6] rounded-2xl p-8 text-center space-y-2.5 shadow-xs">
               <div className="w-12 h-12 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
@@ -591,41 +696,43 @@ export const PeopleView: React.FC = () => {
                         <Check className="w-3.5 h-3.5 shrink-0" />
                         <span>Принять</span>
                       </button>
-                    ) : friendStatus === 'outgoing_pending' ? (
+                    ) : friendStatus === 'outgoing_pending' || friendStatus === 'declined' ? (
                       <button
                         type="button"
                         disabled={isBusy}
                         onClick={() => runFriendAction(person.uid, () => cancelFriendRequest(person.uid))}
                         className="min-h-[36px] px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-[#656565] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap border border-[#E1E3E6]"
-                        title="Заявка отправлена — нажмите, чтобы отменить"
+                        title="Нажмите, чтобы отменить заявку / отписаться"
                       >
                         <Clock className="w-3.5 h-3.5 shrink-0" />
-                        <span>Заявка</span>
+                        <span>
+                          {(person.relationshipMode || relationshipMode) === 'subscribers'
+                            ? 'Вы подписаны'
+                            : 'Заявка'}
+                        </span>
                       </button>
                     ) : (
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => runFriendAction(person.uid, () => sendFriendRequest(person))}
+                        onClick={() =>
+                          runFriendAction(person.uid, async () => {
+                            await sendFriendRequest(person);
+                            if (!subscribed) {
+                              await toggleSubscription(person.uid, 'user');
+                            }
+                          })
+                        }
                         className="min-h-[36px] px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EBF3FF] hover:text-[#0077FF] text-[#19191A] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap border border-[#E1E3E6]"
                       >
                         <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                        <span>В друзья</span>
+                        <span>
+                          {(person.relationshipMode || relationshipMode) === 'subscribers'
+                            ? 'Подписаться'
+                            : 'В друзья'}
+                        </span>
                       </button>
                     )}
-
-                    <button
-                      type="button"
-                      onClick={() => toggleSubscription(person.uid, 'user')}
-                      className={`min-h-[36px] min-w-[36px] px-2.5 py-2 rounded-xl text-xs font-semibold flex items-center justify-center cursor-pointer transition-colors border ${
-                        subscribed
-                          ? 'bg-[#EBF3FF] text-[#0077FF] border-[#B8D9FF] hover:bg-[#DCEBFF]'
-                          : 'bg-[#F0F2F5] border-[#E1E3E6] hover:bg-[#E4E6EB] text-[#656565]'
-                      }`}
-                      title={subscribed ? 'Вы подписаны (отписаться)' : 'Подписаться на новости'}
-                    >
-                      <Check className="w-4 h-4" />
-                    </button>
 
                     <button
                       type="button"
@@ -684,6 +791,7 @@ export const PeopleView: React.FC = () => {
                   {[
                     { id: 'all', label: `Все (${counts.all})` },
                     { id: 'friends', label: `Друзья (${counts.friends})` },
+                    { id: 'followers', label: `Подписчики (${counts.followers})` },
                     { id: 'incoming', label: `Входящие (${counts.incoming})` },
                     { id: 'outgoing', label: `Исходящие (${counts.outgoing})` },
                     { id: 'online', label: `В сети (${counts.online})` },

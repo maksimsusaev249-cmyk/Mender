@@ -2,6 +2,7 @@ import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react'
 import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { useCommunities, ClientDialogSummary } from '../../context/CommunityContext';
 import {
   Search,
   Users,
@@ -33,6 +34,7 @@ import {
   Check,
   LogOut,
   QrCode,
+  Building2,
 } from 'lucide-react';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatFolderModal } from './ChatFolderModal';
@@ -76,6 +78,13 @@ export const ChatList: React.FC = () => {
     refreshPageDataNow,
   } = useChat();
   const { profile, isUserBlocked } = useAuth();
+  const {
+    allClientDialogs,
+    totalClientUnreadCount,
+    activeClientDialog,
+    openClientDialogInChats,
+    closeClientDialog,
+  } = useCommunities();
 
   const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
     refreshPageDataNow({ force: true })
@@ -85,7 +94,7 @@ export const ChatList: React.FC = () => {
     void refreshPageDataNow();
   }, [refreshPageDataNow]);
 
-  const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel'>('all');
+  const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel' | 'clients'>('all');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<ChatFolder | null>(null);
@@ -287,7 +296,7 @@ export const ChatList: React.FC = () => {
   );
 
   const unreadByTab = useMemo(() => {
-    const counts = { all: 0, direct: 0, group: 0, channel: 0 };
+    const counts = { all: totalClientUnreadCount, direct: 0, group: 0, channel: 0, clients: totalClientUnreadCount };
     for (const chat of activeUnblockedChats) {
       const u = unreadCountByChat[chat.chatId] || 0;
       if (u <= 0) continue;
@@ -297,7 +306,7 @@ export const ChatList: React.FC = () => {
       else if (chat.type === 'channel') counts.channel += u;
     }
     return counts;
-  }, [activeUnblockedChats, unreadCountByChat]);
+  }, [activeUnblockedChats, unreadCountByChat, totalClientUnreadCount]);
 
   const activeFolder = useMemo(
     () => (activeFolderId ? chatFolders.find(f => f.folderId === activeFolderId) || null : null),
@@ -312,6 +321,9 @@ export const ChatList: React.FC = () => {
   };
 
   const filteredChats = useMemo(() => {
+    if (!showArchiveView && !activeFolder && filter === 'clients') {
+      return [];
+    }
     const sourceList = showArchiveView ? archivedUnblockedChats : activeUnblockedChats;
     return sourceList.filter(chat => {
       if (!showArchiveView && activeFolder) {
@@ -334,6 +346,41 @@ export const ChatList: React.FC = () => {
     normalizedQuery,
   ]);
 
+  const visibleClientDialogs = useMemo<ClientDialogSummary[]>(() => {
+    if (showArchiveView || activeFolder) return [];
+    if (filter !== 'all' && filter !== 'clients') return [];
+
+    const list = [...allClientDialogs];
+    if (
+      activeClientDialog &&
+      !list.some((d) => d.dialogId === activeClientDialog.dialogId)
+    ) {
+      list.unshift(activeClientDialog);
+    }
+
+    if (!normalizedQuery) return list;
+    return list.filter((d) => {
+      const hay = [
+        d.title,
+        d.subtitle,
+        d.lastMessageText,
+        d.community?.name || '',
+        d.community?.handle || '',
+        d.thread?.clientUsername || '',
+      ]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(normalizedQuery);
+    });
+  }, [
+    showArchiveView,
+    activeFolder,
+    filter,
+    allClientDialogs,
+    activeClientDialog,
+    normalizedQuery,
+  ]);
+
   const pinnedChats = useMemo(
     () => filteredChats.filter(c => c.isPinned),
     [filteredChats]
@@ -342,6 +389,37 @@ export const ChatList: React.FC = () => {
     () => filteredChats.filter(c => !c.isPinned),
     [filteredChats]
   );
+
+  const mergedRegularFeed = useMemo(() => {
+    const getChatMs = (ts?: any) => {
+      if (!ts) return 0;
+      try {
+        if (typeof ts.seconds === 'number') return ts.seconds * 1000;
+        if (typeof ts.toMillis === 'function') return ts.toMillis();
+        const parsed = new Date(ts).getTime();
+        return Number.isNaN(parsed) ? 0 : parsed;
+      } catch {
+        return 0;
+      }
+    };
+    const items: Array<
+      | { kind: 'chat'; sortMs: number; chat: Chat }
+      | { kind: 'client'; sortMs: number; dialog: ClientDialogSummary }
+    > = [
+      ...regularChats.map((chat) => ({
+        kind: 'chat' as const,
+        sortMs: getChatMs(chat.updatedAt),
+        chat,
+      })),
+      ...visibleClientDialogs.map((dialog) => ({
+        kind: 'client' as const,
+        sortMs: dialog.updatedAtMs || Date.now(),
+        dialog,
+      })),
+    ];
+    items.sort((a, b) => b.sortMs - a.sortMs);
+    return items;
+  }, [regularChats, visibleClientDialogs]);
 
   const otherRegisteredUsers = useMemo(() => {
     const seenUsernames = new Set<string>();
@@ -439,6 +517,7 @@ export const ChatList: React.FC = () => {
       <div
         key={chat.chatId}
         onClick={() => {
+          closeClientDialog();
           setActiveChatId(chat.chatId);
           markChatAsRead(chat.chatId);
         }}
@@ -452,6 +531,7 @@ export const ChatList: React.FC = () => {
         onKeyDown={e => {
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault();
+            closeClientDialog();
             setActiveChatId(chat.chatId);
             markChatAsRead(chat.chatId);
           }
@@ -585,6 +665,103 @@ export const ChatList: React.FC = () => {
     );
   };
 
+  const renderClientDialogRow = (dialog: ClientDialogSummary) => {
+    const isActive = !activeChatId && activeClientDialog?.dialogId === dialog.dialogId;
+    const isStaff = dialog.viewerRole === 'staff';
+    const isSentByMe = Boolean(profile?.uid && dialog.lastMessageSenderId === profile.uid);
+    const communityTitle = dialog.community?.name || 'Сообщество';
+
+    return (
+      <div
+        key={dialog.dialogId}
+        onClick={() => {
+          setActiveChatId(null);
+          openClientDialogInChats(dialog.communityId, dialog.clientId);
+        }}
+        role="button"
+        tabIndex={0}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' || e.key === ' ') {
+            e.preventDefault();
+            setActiveChatId(null);
+            openClientDialogInChats(dialog.communityId, dialog.clientId);
+          }
+        }}
+        className={`group mx-1.5 sm:mx-2 my-0.5 rounded-2xl px-3 sm:px-2.5 py-2.5 min-h-[64px] sm:min-h-[60px] min-w-0 flex items-center gap-2.5 sm:gap-3 transition-colors cursor-pointer ${
+          isActive
+            ? 'bg-[#EBF3FF]/85 dark:bg-[#0077FF]/16 text-[#18191C] dark:text-[#F2F4F8]'
+            : 'hover:bg-[#F3F5F8] dark:hover:bg-[#22252A]'
+        }`}
+      >
+        <div className="relative shrink-0">
+          <Avatar
+            src={dialog.avatarUrl}
+            name={dialog.title}
+            className="w-11.5 h-11.5 sm:w-10.5 sm:h-10.5 rounded-full"
+          />
+          <span
+            className={`absolute -bottom-0.5 -right-0.5 w-4 h-4 rounded-full text-white flex items-center justify-center ring-2 ring-white dark:ring-[#191B1F] ${
+              isStaff ? 'bg-[#0077FF]' : 'bg-[#10B981]'
+            }`}
+          >
+            <Building2 className="w-2.5 h-2.5" />
+          </span>
+        </div>
+
+        <div className="flex-1 min-w-0">
+          <div className="flex items-center justify-between gap-2 mb-0.5">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <h4
+                className={`text-[14.5px] sm:text-[13.5px] font-semibold truncate ${
+                  isActive ? 'text-[#0077FF]' : 'text-[#18191C]'
+                }`}
+              >
+                {dialog.title}
+              </h4>
+              <span
+                className={`px-1.5 py-0.2 rounded-md text-[9.5px] font-bold shrink-0 ${
+                  dialog.status === 'closed'
+                    ? 'bg-[#F3F5F8] text-[#717B8C]'
+                    : isStaff
+                    ? 'bg-[#EBF3FF] text-[#0077FF]'
+                    : 'bg-emerald-50 text-emerald-700'
+                }`}
+              >
+                {dialog.status === 'closed' ? 'Закрыто' : isStaff ? 'Клиент' : 'Сообщество'}
+              </span>
+            </div>
+
+            <span className="text-[11px] text-[#717B8C] tabular-nums shrink-0">
+              {formatChatTime(dialog.updatedAt)}
+            </span>
+          </div>
+
+          <div className="flex items-center justify-between gap-2 min-w-0">
+            <div className="flex items-center gap-1 min-w-0 text-[13px] sm:text-xs text-[#626D7A]">
+              {isSentByMe ? (
+                <span className="text-[#0077FF] font-medium shrink-0">Вы:</span>
+              ) : isStaff && dialog.lastMessageSenderId !== dialog.clientId && dialog.lastStaffResponderName ? (
+                <span className="text-[#0077FF] font-medium shrink-0">
+                  {dialog.lastStaffResponderName}:
+                </span>
+              ) : null}
+              <p className="truncate">
+                {dialog.lastMessageText ||
+                  (isStaff ? `Обращение в «${communityTitle}»` : `Написать в «${communityTitle}»`)}
+              </p>
+            </div>
+
+            {dialog.unreadCount > 0 && (
+              <span className="min-w-[20px] h-[20px] px-1.5 rounded-full bg-[#0077FF] text-white text-[11px] font-bold leading-[20px] text-center tabular-nums shrink-0">
+                {dialog.unreadCount > 99 ? '99+' : dialog.unreadCount}
+              </span>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="w-full min-w-0 overflow-hidden bg-white flex flex-col h-full shrink-0 select-none text-[#18191C] transition-colors duration-200">
       {/* Header & Controls */}
@@ -606,7 +783,10 @@ export const ChatList: React.FC = () => {
                 {showArchiveView ? 'Архив' : 'Чаты'}
               </h2>
               <span className="text-xs text-[#717B8C] font-medium tabular-nums">
-                · {showArchiveView ? archivedUnblockedChats.length : activeUnblockedChats.length}
+                ·{' '}
+                {showArchiveView
+                  ? archivedUnblockedChats.length
+                  : activeUnblockedChats.length + allClientDialogs.length}
               </span>
             </div>
           </div>
@@ -615,7 +795,10 @@ export const ChatList: React.FC = () => {
             {profile?.uid && (
               <button
                 type="button"
-                onClick={() => setActiveChatId(`chat_system_security_${profile.uid}`)}
+                onClick={() => {
+                  closeClientDialog();
+                  setActiveChatId(`chat_system_security_${profile.uid}`);
+                }}
                 className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title="Mender Безопасность"
               >
@@ -709,6 +892,7 @@ export const ChatList: React.FC = () => {
                   { id: 'direct', label: 'Личные' },
                   { id: 'group', label: 'Беседы' },
                   { id: 'channel', label: 'Каналы' },
+                  { id: 'clients', label: 'Клиенты' },
                 ] as const
               ).map(tab => {
                 const isActive = !activeFolderId && filter === tab.id;
@@ -883,11 +1067,13 @@ export const ChatList: React.FC = () => {
           </button>
         )}
 
-        {filteredChats.length === 0 && matchedUsers.length === 0 ? (
+        {filteredChats.length === 0 && visibleClientDialogs.length === 0 && matchedUsers.length === 0 ? (
           <div className="p-5 text-center space-y-3">
             <p className="text-xs text-[#818C99] leading-relaxed">
               {showArchiveView
                 ? 'В архиве пока нет чатов.'
+                : filter === 'clients'
+                ? 'Пока нет диалогов с клиентами или сообществами.'
                 : normalizedQuery
                 ? `По запросу «${localQuery.trim()}» локальных чатов не найдено.`
                 : 'В этой категории пока нет диалогов.'}
@@ -911,7 +1097,7 @@ export const ChatList: React.FC = () => {
                   <Search className="w-4 h-4 shrink-0" />
                   <span>Искать во всём Mender</span>
                 </button>
-              ) : (
+              ) : filter === 'clients' ? null : (
                 <button
                   type="button"
                   onClick={() =>
@@ -936,14 +1122,18 @@ export const ChatList: React.FC = () => {
               </div>
             )}
 
-            {regularChats.length > 0 && (
+            {mergedRegularFeed.length > 0 && (
               <div>
                 {pinnedChats.length > 0 && (
                   <div className="px-4 pt-2 pb-1 text-[11px] font-semibold text-[#818C99]">
                     Все сообщения
                   </div>
                 )}
-                {regularChats.map(renderChatRow)}
+                {mergedRegularFeed.map((item) =>
+                  item.kind === 'chat'
+                    ? renderChatRow(item.chat)
+                    : renderClientDialogRow(item.dialog)
+                )}
               </div>
             )}
 
@@ -958,6 +1148,7 @@ export const ChatList: React.FC = () => {
                     key={person.uid}
                     type="button"
                     onClick={() => {
+                      closeClientDialog();
                       startDirectChatWithUser(person);
                       setLocalQuery('');
                     }}

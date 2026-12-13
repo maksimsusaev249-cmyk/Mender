@@ -53,7 +53,20 @@ import {
   RotateCcw,
   SlidersHorizontal,
   Plus,
+  Play,
+  Phone,
+  Music,
 } from 'lucide-react';
+import {
+  CALL_RINGTONES,
+  NOTIFICATION_TONES,
+  CallRingtoneId,
+  NotificationToneId,
+  playNotificationTone,
+  previewCallRingtone,
+  getSavedCallRingtone,
+  getSavedNotificationTone,
+} from '../../utils/soundEffects';
 import { ToggleRow } from '../common/Toggle';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
@@ -486,8 +499,63 @@ export const SettingsView: React.FC = () => {
   };
 
   const avatarInputRef = useRef<HTMLInputElement>(null);
+  const bannerInputRef = useRef<HTMLInputElement>(null);
   const postFileInputRef = useRef<HTMLInputElement>(null);
   const customThemeFileInputRef = useRef<HTMLInputElement>(null);
+  const [uploadingBanner, setUploadingBanner] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [profileEditMenu, setProfileEditMenu] = useState<
+    'basic' | 'banner' | 'avatar' | 'relationship'
+  >('basic');
+  const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [relationshipMode, setRelationshipMode] = useState<'friends' | 'subscribers'>(() => {
+    try {
+      if (profile?.relationshipMode === 'subscribers') return 'subscribers';
+      return localStorage.getItem('mender_relationship_mode') === 'subscribers'
+        ? 'subscribers'
+        : 'friends';
+    } catch {
+      return 'friends';
+    }
+  });
+
+  useEffect(() => {
+    if (profile?.relationshipMode) {
+      setRelationshipMode(profile.relationshipMode);
+    }
+  }, [profile?.relationshipMode]);
+
+  const handleBannerUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !profile) return;
+    if (!file.type.startsWith('image/')) {
+      setBannerError('Выберите файл изображения (JPG, PNG, WebP).');
+      return;
+    }
+    setBannerError(null);
+    setUploadingBanner(true);
+    try {
+      await updatePublicProfile({ bannerFile: file });
+    } catch (err: any) {
+      setBannerError(err?.message || 'Не удалось загрузить баннер.');
+    } finally {
+      setUploadingBanner(false);
+    }
+  };
+
+  const handleRemoveBanner = async () => {
+    if (!profile) return;
+    setBannerError(null);
+    setUploadingBanner(true);
+    try {
+      await updatePublicProfile({ bannerUrl: '' });
+    } catch (err: any) {
+      setBannerError(err?.message || 'Не удалось удалить баннер.');
+    } finally {
+      setUploadingBanner(false);
+    }
+  };
 
   const handleCustomThemeImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -802,6 +870,13 @@ export const SettingsView: React.FC = () => {
           onChange={handleAvatarUpload}
           className="hidden"
         />
+        <input
+          ref={bannerInputRef}
+          type="file"
+          accept="image/*"
+          onChange={handleBannerUpload}
+          className="hidden"
+        />
 
         {/* =====================================================================
             ЭКРАН 1: ГЛАВНЫЙ СПИСОК В ПРОФИЛЕ (section === 'menu')
@@ -945,29 +1020,84 @@ export const SettingsView: React.FC = () => {
         ===================================================================== */}
         {section === 'profile' && (
           <div className="space-y-4">
-            {/* Шапка страницы в стиле ВК */}
-            <div className="bg-white border border-[#E1E3E6] rounded-xl p-5 shadow-xs space-y-4">
+            {/* Шапка страницы в стиле ВК с баннером и открытием фото */}
+            <div className="bg-white border border-[#E1E3E6] rounded-xl overflow-hidden shadow-xs">
+              {profile?.bannerUrl ? (
+                <div
+                  onClick={() =>
+                    setPhotoLightbox({
+                      url: profile.bannerUrl!,
+                      title: `Баннер профиля · ${profile.displayName}`,
+                    })
+                  }
+                  className="relative h-32 sm:h-40 w-full bg-[#DCE5F2] cursor-zoom-in group overflow-hidden"
+                  title="Нажмите, чтобы открыть баннер полностью"
+                >
+                  <img
+                    src={profile.bannerUrl}
+                    alt="Баннер профиля"
+                    className="w-full h-full object-cover group-hover:scale-[1.02] transition-transform duration-300"
+                  />
+                  <button
+                    type="button"
+                    onClick={e => {
+                      e.stopPropagation();
+                      bannerInputRef.current?.click();
+                    }}
+                    className="absolute top-2.5 right-2.5 px-2.5 py-1 rounded-lg bg-black/55 hover:bg-black/75 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer backdrop-blur-xs"
+                  >
+                    <Camera className="w-3.5 h-3.5" />
+                    <span>Сменить баннер</span>
+                  </button>
+                </div>
+              ) : null}
+
+              <div className="p-5 space-y-4">
               <div className="flex flex-col sm:flex-row items-center sm:items-start justify-between gap-4">
                 <div className="flex flex-col sm:flex-row items-center sm:items-start gap-4 min-w-0">
-                  <div
-                    onClick={() => avatarInputRef.current?.click()}
-                    className="relative w-20 h-20 rounded-full bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-pointer group"
-                    title="Нажмите, чтобы сменить фото профиля"
-                  >
-                    {profile?.avatarUrl && (
-                      <img
-                        src={profile.avatarUrl}
-                        alt={profile?.displayName}
-                        className="w-full h-full object-cover"
-                      />
-                    )}
-                    <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
-                      {uploadingAvatar ? (
-                        <Loader2 className="w-5 h-5 animate-spin" />
-                      ) : (
-                        <Camera className="w-5 h-5" />
+                  <div className={`relative shrink-0 ${profile?.bannerUrl ? '-mt-12 sm:-mt-12' : ''}`}>
+                    <div
+                      onClick={() => {
+                        if (profile?.avatarUrl) {
+                          setPhotoLightbox({
+                            url: profile.avatarUrl,
+                            title: `${profile.displayName} (@${profile.username})`,
+                          });
+                        } else {
+                          avatarInputRef.current?.click();
+                        }
+                      }}
+                      className={`w-20 h-20 rounded-full bg-[#EDEFEF] overflow-hidden cursor-zoom-in ${
+                        profile?.bannerUrl
+                          ? 'ring-4 ring-white border border-[#E1E3E6]'
+                          : 'border border-[#E1E3E6]'
+                      }`}
+                      title={
+                        profile?.avatarUrl
+                          ? 'Нажмите, чтобы открыть фото полностью'
+                          : 'Нажмите, чтобы загрузить фото профиля'
+                      }
+                    >
+                      {profile?.avatarUrl && (
+                        <img
+                          src={profile.avatarUrl}
+                          alt={profile?.displayName}
+                          className="w-full h-full object-cover"
+                        />
                       )}
                     </div>
+                    <button
+                      type="button"
+                      onClick={() => avatarInputRef.current?.click()}
+                      className="absolute bottom-0 right-0 w-7 h-7 rounded-full bg-[#0077FF] hover:bg-[#0066EA] text-white flex items-center justify-center ring-2 ring-white cursor-pointer shadow-xs"
+                      title="Сменить фото профиля"
+                    >
+                      {uploadingAvatar ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5" />
+                      )}
+                    </button>
                   </div>
 
                   <div className="text-center sm:text-left min-w-0">
@@ -1060,6 +1190,7 @@ export const SettingsView: React.FC = () => {
                     </button>
                   </div>
                 </div>
+              </div>
               </div>
             </div>
 
@@ -1868,109 +1999,364 @@ export const SettingsView: React.FC = () => {
                       </div>
                     )}
 
-                    <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                      <div
-                        onClick={() => avatarInputRef.current?.click()}
-                        className="relative w-16 h-16 rounded-2xl bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-pointer group"
-                      >
-                        {profile?.avatarUrl && (
-                          <img
-                            src={profile.avatarUrl}
-                            alt={profile.displayName}
-                            className="w-full h-full object-cover"
-                          />
-                        )}
-                        <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
-                          <Camera className="w-5 h-5" />
-                        </div>
-                      </div>
-
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <div className="text-sm font-bold text-[#19191A] truncate">
-                            {profile?.displayName || 'Пользователь'}
-                          </div>
-                          {profile?.isPrivateAccount && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
-                              <Lock className="w-3 h-3" />
-                              <span>Личный аккаунт</span>
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
-                        <button
-                          type="button"
-                          onClick={() => avatarInputRef.current?.click()}
-                          className="mt-2 px-3 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#0077FF] cursor-pointer"
-                        >
-                          Сменить фотографию
-                        </button>
-                      </div>
+                    {/* Меню выбора раздела редактирования профиля */}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { id: 'basic', label: 'Данные профиля', icon: User },
+                        { id: 'banner', label: 'Баннер профиля', icon: ImageIcon },
+                        { id: 'avatar', label: 'Аватар и фото', icon: Camera },
+                        { id: 'relationship', label: 'Друзья / Подписки', icon: SlidersHorizontal },
+                      ].map(tab => {
+                        const Icon = tab.icon;
+                        const active = profileEditMenu === tab.id;
+                        return (
+                          <button
+                            key={tab.id}
+                            type="button"
+                            onClick={() =>
+                              setProfileEditMenu(
+                                tab.id as 'basic' | 'banner' | 'avatar' | 'relationship'
+                              )
+                            }
+                            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                              active
+                                ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF] shadow-2xs'
+                                : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#5C6470] hover:border-[#0077FF]/40'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate">{tab.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
 
-                    <form onSubmit={handleSaveProfile} className="space-y-3.5">
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                          <label className="text-xs font-semibold text-[#5C6470]">
-                            Отображаемое имя
-                          </label>
-                          <input
-                            type="text"
-                            value={displayName}
-                            onChange={e => setDisplayName(e.target.value)}
-                            placeholder="Ваше имя"
-                            className="v7-input"
-                          />
-                        </div>
-                        <div className="space-y-1">
-                          <label className="text-xs font-semibold text-[#5C6470]">
-                            Имя пользователя (@username)
-                          </label>
-                          <input
-                            type="text"
-                            value={username}
-                            onChange={e => setUsername(e.target.value)}
-                            placeholder="@mender_user"
-                            className="v7-input"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-1">
-                        <label className="text-xs font-semibold text-[#5C6470]">
-                          О себе (статус или описание профиля)
-                        </label>
-                        <input
-                          type="text"
-                          value={bio}
-                          onChange={e => setBio(e.target.value)}
-                          placeholder="Расскажите коротко о себе..."
-                          className="v7-input"
-                        />
-                      </div>
-
-                      {savedSuccess && (
-                        <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2 flex items-center gap-1.5">
-                          <Check className="w-4 h-4" />
-                          <span>Данные профиля успешно сохранены!</span>
-                        </div>
-                      )}
-
-                      <div className="pt-1 flex flex-wrap gap-2">
-                        <button type="submit" className="v7-btn sm:w-auto px-5">
-                          <Save className="w-4 h-4 shrink-0" />
-                          <span>Сохранить изменения</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSection('profile')}
-                          className="v7-btn-secondary sm:w-auto px-4"
+                    {profileEditMenu === 'avatar' && (
+                      <div className="flex items-center gap-4 p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                        <div
+                          onClick={() => {
+                            if (profile?.avatarUrl) {
+                              setPhotoLightbox({
+                                url: profile.avatarUrl,
+                                title: `${profile.displayName} (@${profile.username})`,
+                              });
+                            } else {
+                              avatarInputRef.current?.click();
+                            }
+                          }}
+                          className="relative w-16 h-16 rounded-2xl bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-zoom-in group"
+                          title={profile?.avatarUrl ? 'Открыть фото полностью' : 'Загрузить фото'}
                         >
-                          <User className="w-4 h-4 text-[#0077FF] shrink-0" />
-                          <span>Открыть мою страницу</span>
-                        </button>
+                          {profile?.avatarUrl && (
+                            <img
+                              src={profile.avatarUrl}
+                              alt={profile.displayName}
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+                        </div>
+
+                        <div className="min-w-0 flex-1 space-y-2">
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <div className="text-sm font-bold text-[#19191A] truncate">
+                              {profile?.displayName || 'Пользователь'}
+                            </div>
+                            {profile?.isPrivateAccount && (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
+                                <Lock className="w-3 h-3" />
+                                <span>Личный аккаунт</span>
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => avatarInputRef.current?.click()}
+                              disabled={uploadingAvatar}
+                              className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                            >
+                              {uploadingAvatar ? 'Загрузка…' : 'Загрузить / Заменить фото'}
+                            </button>
+                            {profile?.avatarUrl && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setPhotoLightbox({
+                                    url: profile.avatarUrl,
+                                    title: `${profile.displayName} (@${profile.username})`,
+                                  })
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#19191A] cursor-pointer"
+                              >
+                                Открыть полностью
+                              </button>
+                            )}
+                          </div>
+                        </div>
                       </div>
-                    </form>
+                    )}
+
+                    {profileEditMenu === 'banner' && (
+                      <div className="rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] overflow-hidden">
+                        {/* Живой предпросмотр баннера с аватаром */}
+                        <div className="relative h-36 sm:h-44 w-full bg-gradient-to-br from-[#0077FF]/20 via-[#DCEBFF] to-[#EDF4FF] flex items-center justify-center overflow-hidden">
+                          {profile?.bannerUrl ? (
+                            <img
+                              src={profile.bannerUrl}
+                              alt="Предпросмотр баннера"
+                              onClick={() =>
+                                setPhotoLightbox({
+                                  url: profile.bannerUrl!,
+                                  title: `Баннер профиля · ${profile.displayName}`,
+                                })
+                              }
+                              className="w-full h-full object-cover cursor-zoom-in"
+                            />
+                          ) : (
+                            <div className="text-center text-xs text-[#5C6470] px-4">
+                              <ImageIcon className="w-7 h-7 mx-auto mb-1 text-[#0077FF]/70" />
+                              <div className="font-semibold">Баннер ещё не установлен</div>
+                              <div className="text-[11px] text-[#818C99]">
+                                Рекомендуемый размер — горизонтальное изображение 16:9
+                              </div>
+                            </div>
+                          )}
+                          <div className="absolute bottom-3 left-4 flex items-center gap-2.5 bg-white/90 backdrop-blur-sm px-3 py-1.5 rounded-xl shadow-xs">
+                            <div className="w-8 h-8 rounded-full bg-[#EDEFEF] overflow-hidden shrink-0">
+                              {profile?.avatarUrl && (
+                                <img
+                                  src={profile.avatarUrl}
+                                  alt={profile.displayName}
+                                  className="w-full h-full object-cover"
+                                />
+                              )}
+                            </div>
+                            <span className="text-xs font-bold text-[#19191A]">
+                              {profile?.displayName}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="p-4 flex flex-wrap items-center justify-between gap-2.5 bg-white border-t border-[#E1E3E6]">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={uploadingBanner}
+                              onClick={() => bannerInputRef.current?.click()}
+                              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                            >
+                              {uploadingBanner ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Upload className="w-3.5 h-3.5" />
+                              )}
+                              <span>
+                                {profile?.bannerUrl ? 'Заменить баннер' : 'Загрузить баннер'}
+                              </span>
+                            </button>
+                            {profile?.bannerUrl && (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={uploadingBanner}
+                                  onClick={() =>
+                                    setPhotoLightbox({
+                                      url: profile.bannerUrl!,
+                                      title: `Баннер профиля · ${profile.displayName}`,
+                                    })
+                                  }
+                                  className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#19191A] cursor-pointer"
+                                >
+                                  Предпросмотр
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={uploadingBanner}
+                                  onClick={() => void handleRemoveBanner()}
+                                  className="px-3 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Удалить</span>
+                                </button>
+                              </>
+                            )}
+                          </div>
+                          {bannerError && (
+                            <span className="text-xs font-medium text-[#E64646]">{bannerError}</span>
+                          )}
+                        </div>
+                      </div>
+                    )}
+
+                    {profileEditMenu === 'relationship' && (
+                      <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                        <div>
+                          <div className="text-xs font-bold text-[#19191A]">
+                            Основная кнопка взаимодействия в профиле
+                          </div>
+                          <p className="text-[11px] text-[#818C99] mt-0.5">
+                            Выберите единый вариант кнопки на вашей странице и в списке людей — без дублирующихся кнопок. Все входящие можно принять в разделе «Подписчики».
+                          </p>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {[
+                            {
+                              id: 'friends' as const,
+                              title: 'Добавить в друзья',
+                              desc: 'Классический режим заявок в друзья',
+                            },
+                            {
+                              id: 'subscribers' as const,
+                              title: 'Подписаться',
+                              desc: 'Люди подписываются на вас, а вы принимаете их в разделе «Подписчики»',
+                            },
+                          ].map(opt => {
+                            const selected = relationshipMode === opt.id;
+                            return (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() => {
+                                  setRelationshipMode(opt.id);
+                                  void updatePublicProfile({ relationshipMode: opt.id });
+                                }}
+                                className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
+                                  selected
+                                    ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                                    : 'bg-white border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/40'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between text-xs font-bold">
+                                  <span>{opt.title}</span>
+                                  {selected && <Check className="w-4 h-4 shrink-0" />}
+                                </div>
+                                <div className="text-[11px] text-[#656565] mt-1 leading-snug">
+                                  {opt.desc}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                    {profileEditMenu === 'basic' && (
+                      <>
+                        <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <div
+                            onClick={() => avatarInputRef.current?.click()}
+                            className="relative w-16 h-16 rounded-2xl bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-pointer group"
+                          >
+                            {profile?.avatarUrl && (
+                              <img
+                                src={profile.avatarUrl}
+                                alt={profile.displayName}
+                                className="w-full h-full object-cover"
+                              />
+                            )}
+                            <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                              <Camera className="w-5 h-5" />
+                            </div>
+                          </div>
+
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <div className="text-sm font-bold text-[#19191A] truncate">
+                                {profile?.displayName || 'Пользователь'}
+                              </div>
+                              {profile?.isPrivateAccount && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
+                                  <Lock className="w-3 h-3" />
+                                  <span>Личный аккаунт</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
+                            <div className="flex flex-wrap gap-2 mt-2">
+                              <button
+                                type="button"
+                                onClick={() => avatarInputRef.current?.click()}
+                                className="px-3 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#0077FF] cursor-pointer"
+                              >
+                                Сменить фото
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setProfileEditMenu('banner')}
+                                className="px-3 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#19191A] cursor-pointer"
+                              >
+                                Баннер профиля
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+
+                        <form onSubmit={handleSaveProfile} className="space-y-3.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-[#5C6470]">
+                                Отображаемое имя
+                              </label>
+                              <input
+                                type="text"
+                                value={displayName}
+                                onChange={e => setDisplayName(e.target.value)}
+                                placeholder="Ваше имя"
+                                className="v7-input"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <label className="text-xs font-semibold text-[#5C6470]">
+                                Имя пользователя (@username)
+                              </label>
+                              <input
+                                type="text"
+                                value={username}
+                                onChange={e => setUsername(e.target.value)}
+                                placeholder="@mender_user"
+                                className="v7-input"
+                              />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <label className="text-xs font-semibold text-[#5C6470]">
+                              О себе (статус или описание профиля)
+                            </label>
+                            <input
+                              type="text"
+                              value={bio}
+                              onChange={e => setBio(e.target.value)}
+                              placeholder="Расскажите коротко о себе..."
+                              className="v7-input"
+                            />
+                          </div>
+
+                          {savedSuccess && (
+                            <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2 flex items-center gap-1.5">
+                              <Check className="w-4 h-4" />
+                              <span>Данные профиля успешно сохранены!</span>
+                            </div>
+                          )}
+
+                          <div className="pt-1 flex flex-wrap gap-2">
+                            <button type="submit" className="v7-btn sm:w-auto px-5">
+                              <Save className="w-4 h-4 shrink-0" />
+                              <span>Сохранить изменения</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSection('profile')}
+                              className="v7-btn-secondary sm:w-auto px-4"
+                            >
+                              <User className="w-4 h-4 text-[#0077FF] shrink-0" />
+                              <span>Открыть мою страницу</span>
+                            </button>
+                          </div>
+                        </form>
+                      </>
+                    )}
 
                     {/* Опасная зона: Удаление аккаунта */}
                     <div className="pt-4 border-t border-[#ECEFF4]">
@@ -3755,6 +4141,125 @@ export const SettingsView: React.FC = () => {
                           className="py-3"
                         />
 
+                        {/* Независимый выбор: 3 мелодии звонка + 3 сигнала уведомлений */}
+                        <div className="py-3 space-y-4">
+                          {/* 1. Мелодии звонка */}
+                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                            <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
+                              <Phone className="w-4 h-4 text-[#0077FF]" />
+                              <span>Мелодия входящего звонка</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              {CALL_RINGTONES.map(opt => {
+                                const currentRingtone =
+                                  (privateData?.callRingtoneId as CallRingtoneId | undefined) ||
+                                  getSavedCallRingtone(profile?.uid);
+                                const selected = currentRingtone === opt.id;
+                                return (
+                                  <div
+                                    key={opt.id}
+                                    onClick={() =>
+                                      void updatePrivatePreferences({ callRingtoneId: opt.id })
+                                    }
+                                    role="button"
+                                    tabIndex={0}
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        void updatePrivatePreferences({ callRingtoneId: opt.id });
+                                      }
+                                    }}
+                                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
+                                      selected
+                                        ? 'bg-[#EBF3FF] border-[#0077FF]'
+                                        : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
+                                    }`}
+                                  >
+                                    <div>
+                                      <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
+                                        <span className="truncate">{opt.name}</span>
+                                        {selected && <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
+                                      </div>
+                                      <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
+                                        {opt.description}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        previewCallRingtone(opt.id);
+                                      }}
+                                      className="w-full py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                                    >
+                                      <Play className="w-3 h-3" />
+                                      <span>Прослушать</span>
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          {/* 2. Сигналы уведомлений */}
+                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                            <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
+                              <Music className="w-4 h-4 text-[#0077FF]" />
+                              <span>Сигнал уведомлений и сообщений</span>
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              {NOTIFICATION_TONES.map(opt => {
+                                const currentNotifTone =
+                                  (privateData?.notificationToneId as NotificationToneId | undefined) ||
+                                  getSavedNotificationTone(profile?.uid);
+                                const selected = currentNotifTone === opt.id;
+                                return (
+                                  <div
+                                    key={opt.id}
+                                    onClick={() =>
+                                      void updatePrivatePreferences({ notificationToneId: opt.id })
+                                    }
+                                    role="button"
+                                    tabIndex={0}
+                                    onKeyDown={e => {
+                                      if (e.key === 'Enter' || e.key === ' ') {
+                                        e.preventDefault();
+                                        void updatePrivatePreferences({ notificationToneId: opt.id });
+                                      }
+                                    }}
+                                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
+                                      selected
+                                        ? 'bg-[#EBF3FF] border-[#0077FF]'
+                                        : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
+                                    }`}
+                                  >
+                                    <div>
+                                      <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
+                                        <span className="truncate">{opt.name}</span>
+                                        {selected && <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
+                                      </div>
+                                      <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
+                                        {opt.description}
+                                      </div>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={e => {
+                                        e.stopPropagation();
+                                        playNotificationTone(opt.id, profile?.uid);
+                                      }}
+                                      className="w-full py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                                    >
+                                      <Play className="w-3 h-3" />
+                                      <span>Прослушать</span>
+                                    </button>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        </div>
+
                         <div className="flex items-center justify-between py-3 gap-3">
                           <div>
                             <div className="font-semibold text-xs sm:text-sm text-[#19191A]">
@@ -4306,6 +4811,31 @@ export const SettingsView: React.FC = () => {
           window.setTimeout(() => setChatFolderNotice(null), 2200);
         }}
       />
+
+      {photoLightbox && (
+        <div
+          className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"
+          onClick={() => setPhotoLightbox(null)}
+        >
+          <div className="w-full max-w-4xl flex items-center justify-between text-white pb-3">
+            <span className="text-sm font-semibold truncate">{photoLightbox.title}</span>
+            <button
+              type="button"
+              onClick={() => setPhotoLightbox(null)}
+              className="w-9 h-9 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+              title="Закрыть"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <img
+            src={photoLightbox.url}
+            alt={photoLightbox.title}
+            onClick={e => e.stopPropagation()}
+            className="max-w-full max-h-[82vh] rounded-2xl object-contain shadow-2xl"
+          />
+        </div>
+      )}
     </div>
   );
 };
