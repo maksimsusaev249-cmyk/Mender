@@ -53,6 +53,8 @@ import {
   Subscription,
   FriendRequest,
   PrivacyLevel,
+  FriendsPrivacyLevel,
+  UserConnection,
   UserStatus,
   UserSessionDoc,
   RecoveryCodeRecord,
@@ -89,6 +91,14 @@ import {
 } from '../utils/securityNotifications';
 import { resolveApiUrl, getActiveApiOrigin } from '../utils/api';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
+import {
+  getBackendMode,
+  markFirebaseLatency,
+  markFirebaseFailure,
+  isFirebaseDegradedError,
+  relayWriteBatch,
+  relayReadCollection,
+} from '../utils/serverFailover';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
@@ -319,6 +329,7 @@ interface AuthContextType {
   setLiquidGlassEnabled: (enabled: boolean) => void;
   blocks: UserBlock[];
   subscriptions: Subscription[];
+  connections: UserConnection[];
   friendRequests: FriendRequest[];
   incomingFriendRequests: FriendRequest[];
   incomingFollowers: FriendRequest[];
@@ -327,9 +338,18 @@ interface AuthContextType {
   getFriendStatus: (targetUid: string) => 'none' | 'friends' | 'incoming_pending' | 'outgoing_pending' | 'declined';
   sendFriendRequest: (targetUser: UserPublic) => Promise<void>;
   acceptFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
+  subscribeBackAndBefriend: (targetOrRequest: FriendRequest | UserPublic | string) => Promise<void>;
   declineFriendRequest: (requestOrUid: FriendRequest | string, removeCompletely?: boolean) => Promise<void>;
   cancelFriendRequest: (requestOrUid: FriendRequest | string) => Promise<void>;
   removeFriend: (friendUid: string) => Promise<void>;
+  fetchUserConnections: (targetUser: UserPublic) => Promise<{
+    friends: UserConnection[];
+    followers: UserConnection[];
+    hiddenByPrivacy: boolean;
+    privacy: FriendsPrivacyLevel;
+    viewerIsFriend: boolean;
+    viewerIsFollower: boolean;
+  }>;
   isAuthReady: boolean;
   isCloudSession: boolean;
   isRelayLocalSession: boolean;
@@ -440,6 +460,7 @@ interface AuthContextType {
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
+    privacyFriends?: FriendsPrivacyLevel;
     isPrivateAccount?: boolean;
     relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
@@ -528,6 +549,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
   const [blocks, setBlocks] = useState<UserBlock[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
+  const [connections, setConnections] = useState<UserConnection[]>([]);
   const [friendRequests, setFriendRequests] = useState<FriendRequest[]>([]);
   const [userSessions, setUserSessions] = useState<UserSessionDoc[]>([]);
   const [currentSessionId, setCurrentSessionId] = useState<string>(() => {
@@ -1078,11 +1100,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       start();
     };
 
-    // Hydrate cached offline friend requests immediately
+    // Hydrate cached offline friend requests & connections immediately
     try {
       const cachedFr = localStorage.getItem(`mender_offline_friend_requests_${uid}`);
       if (cachedFr) {
         setFriendRequests(JSON.parse(cachedFr) as FriendRequest[]);
+      }
+      const cachedConn = localStorage.getItem(`mender_offline_connections_${uid}`);
+      if (cachedConn) {
+        setConnections(JSON.parse(cachedConn) as UserConnection[]);
       }
     } catch {
       // ignore
@@ -1279,6 +1305,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ),
       OperationType.LIST,
       'friend_requests (incoming)'
+    );
+
+    const connectionsQuery = query(collection(db, 'users', uid, 'connections'));
+    subscribeWithRecovery(
+      onErr =>
+        onSnapshot(
+          connectionsQuery,
+          snap => {
+            const list = snap.docs.map(d => d.data() as UserConnection);
+            setConnections(list);
+            try {
+              localStorage.setItem(`mender_offline_connections_${uid}`, JSON.stringify(list));
+            } catch {
+              // ignore
+            }
+          },
+          onErr
+        ),
+      OperationType.LIST,
+      `users/${uid}/connections`
     );
 
     // Register / update current session in Firestore immediately before watching sessions
@@ -2109,6 +2155,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           privacyLastSeen: 'everyone',
           privacyPhoto: 'everyone',
           privacyCalls: 'everyone',
+          privacyFriends: 'everyone',
           followersCount: 0,
           followingCount: 0,
           createdAt: nowTs,
@@ -2262,6 +2309,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyLastSeen: 'everyone',
         privacyPhoto: 'everyone',
         privacyCalls: 'everyone',
+        privacyFriends: 'everyone',
         followersCount: 0,
         followingCount: 0,
         createdAt: nowTs,
@@ -2466,6 +2514,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             privacyLastSeen: 'everyone',
             privacyPhoto: 'everyone',
             privacyCalls: 'everyone',
+            privacyFriends: 'everyone',
             followersCount: 0,
             followingCount: 0,
             createdAt: nowTs,
@@ -2757,6 +2806,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyLastSeen: 'everyone',
       privacyPhoto: 'everyone',
       privacyCalls: 'everyone',
+      privacyFriends: 'everyone',
       followersCount: 0,
       followingCount: 0,
       createdAt: nowTs,
@@ -3805,6 +3855,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyLastSeen: 'everyone',
         privacyPhoto: 'everyone',
         privacyCalls: 'everyone',
+        privacyFriends: 'everyone',
         followersCount: 0,
         followingCount: 0,
         createdAt: { seconds: Math.floor(nowMs / 1000) },
@@ -4616,6 +4667,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privacyLastSeen?: PrivacyLevel;
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
+    privacyFriends?: FriendsPrivacyLevel;
     isPrivateAccount?: boolean;
     relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
@@ -4654,6 +4706,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? 'subscribers'
         : 'friends');
 
+    const nextPrivacyFriends: FriendsPrivacyLevel =
+      updates.privacyFriends ?? profile.privacyFriends ?? 'everyone';
+
     const nextProfile: UserPublic = {
       ...profile,
       displayName: (updates.displayName ?? profile.displayName).trim().slice(0, 80),
@@ -4665,6 +4720,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyLastSeen: updates.privacyLastSeen ?? profile.privacyLastSeen,
       privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
       privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
+      privacyFriends: nextPrivacyFriends,
       isPrivateAccount: updates.isPrivateAccount ?? Boolean(profile.isPrivateAccount),
       relationshipMode: nextRelationshipMode,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
@@ -4711,6 +4767,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyLastSeen: nextProfile.privacyLastSeen,
         privacyPhoto: nextProfile.privacyPhoto,
         privacyCalls: nextProfile.privacyCalls,
+        privacyFriends: nextPrivacyFriends,
         isPrivateAccount: Boolean(nextProfile.isPrivateAccount),
         relationshipMode: nextRelationshipMode,
         updatedAt: serverTimestamp(),
@@ -4856,6 +4913,165 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [subscriptions]
   );
 
+  const syncConnectionDocs = useCallback(
+    async (
+      peerInfo: {
+        uid: string;
+        displayName?: string;
+        username?: string;
+        avatarUrl?: string;
+      },
+      myRelation: 'friend' | 'follower' | 'following' | null,
+      peerRelation: 'friend' | 'follower' | 'following' | null
+    ) => {
+      if (!firebaseUser || !profile) return;
+      const myUid = firebaseUser.uid;
+      const peerUid = sanitizeId(peerInfo.uid);
+      if (!peerUid || peerUid === myUid) return;
+
+      const peerName = (peerInfo.displayName || peerInfo.username || 'Пользователь').slice(0, 80);
+      const peerUsername = (peerInfo.username || 'user').slice(0, 40);
+      const peerAvatar = (peerInfo.avatarUrl || '').slice(0, 2000);
+
+      setConnections(prev => {
+        const filtered = prev.filter(c => c.peerUid !== peerUid);
+        const next = myRelation
+          ? [
+              ...filtered,
+              {
+                uid: myUid,
+                peerUid,
+                relation: myRelation,
+                displayName: peerName,
+                username: peerUsername,
+                avatarUrl: peerAvatar,
+                updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+              },
+            ]
+          : filtered;
+        try {
+          localStorage.setItem(`mender_offline_connections_${myUid}`, JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+
+      if (!isCloudAuthUser(myUid)) return;
+
+      const myConnPayload = {
+        uid: myUid,
+        peerUid,
+        relation: myRelation,
+        displayName: peerName,
+        username: peerUsername,
+        avatarUrl: peerAvatar,
+      };
+      const peerConnPayload = {
+        uid: peerUid,
+        peerUid: myUid,
+        relation: peerRelation,
+        displayName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
+        username: (profile.username || 'user').slice(0, 40),
+        avatarUrl: (profile.avatarUrl || '').slice(0, 2000),
+      };
+
+      const sendConnectionsViaRelay = async () => {
+        const ops: Array<{ op: 'set' | 'delete'; path: string; data?: Record<string, any> }> = [
+          myRelation
+            ? {
+                op: 'set',
+                path: `users/${myUid}/connections/${peerUid}`,
+                data: { ...myConnPayload, updatedAt: '__SERVER_TIMESTAMP__' },
+              }
+            : { op: 'delete', path: `users/${myUid}/connections/${peerUid}` },
+          peerRelation
+            ? {
+                op: 'set',
+                path: `users/${peerUid}/connections/${myUid}`,
+                data: { ...peerConnPayload, updatedAt: '__SERVER_TIMESTAMP__' },
+              }
+            : { op: 'delete', path: `users/${peerUid}/connections/${myUid}` },
+        ];
+        await relayWriteBatch(ops).catch(() => false);
+      };
+
+      if (getBackendMode() === 'server_failover') {
+        await sendConnectionsViaRelay();
+        return;
+      }
+
+      const startTs = Date.now();
+      let needRelay = false;
+
+      try {
+        const myConnRef = doc(db, 'users', myUid, 'connections', peerUid);
+        if (myRelation) {
+          await Promise.race([
+            setDoc(myConnRef, { ...myConnPayload, updatedAt: serverTimestamp() }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2400)),
+          ]);
+        } else {
+          await deleteDoc(myConnRef).catch(() => {});
+        }
+        markFirebaseLatency(Date.now() - startTs);
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          markFirebaseFailure('syncConnectionDocs');
+          needRelay = true;
+        }
+      }
+
+      try {
+        const peerConnRef = doc(db, 'users', peerUid, 'connections', myUid);
+        if (peerRelation) {
+          await Promise.race([
+            setDoc(peerConnRef, { ...peerConnPayload, updatedAt: serverTimestamp() }),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 2400)),
+          ]);
+        } else {
+          await deleteDoc(peerConnRef).catch(() => {});
+        }
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          markFirebaseFailure('syncConnectionDocsPeer');
+          needRelay = true;
+        }
+      }
+
+      if (needRelay) {
+        await sendConnectionsViaRelay();
+      }
+    },
+    [firebaseUser, profile]
+  );
+
+  // Backfill own connections subcollection from existing friendRequests on startup
+  useEffect(() => {
+    const myUid = firebaseUser?.uid;
+    if (!myUid || !profile || !isCloudAuthUser(myUid) || friendRequests.length === 0) return;
+
+    const existingMap = new Map(connections.map(c => [c.peerUid, c.relation]));
+    friendRequests.forEach(req => {
+      const peerUid = req.fromUid === myUid ? req.toUid : req.fromUid;
+      const peerName = req.fromUid === myUid ? req.toName : req.fromName;
+      const peerUsername = req.fromUid === myUid ? req.toUsername : req.fromUsername;
+      const peerAvatar = req.fromUid === myUid ? req.toAvatar : req.fromAvatar;
+      let desired: 'friend' | 'follower' | 'following' | null = null;
+      if (req.status === 'accepted') desired = 'friend';
+      else if (req.toUid === myUid) desired = 'follower';
+      else if (req.fromUid === myUid) desired = 'following';
+
+      if (desired && existingMap.get(peerUid) !== desired) {
+        void syncConnectionDocs(
+          { uid: peerUid, displayName: peerName, username: peerUsername, avatarUrl: peerAvatar },
+          desired,
+          desired === 'friend' ? 'friend' : desired === 'follower' ? 'following' : 'follower'
+        );
+      }
+    });
+  }, [firebaseUser?.uid, profile, friendRequests, connections, syncConnectionDocs]);
+
   const toggleSubscription = async (targetId: string, targetType: 'user' | 'channel') => {
     if (!firebaseUser || !profile) return;
     const uid = firebaseUser.uid;
@@ -4871,6 +5087,54 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           ...prev,
           { subscriberId: uid, targetId: cleanTarget, targetType },
         ]);
+      }
+      if (targetType === 'user') {
+        const pair = [uid, cleanTarget].sort();
+        const requestId = sanitizeId(`fr_${pair[0].slice(0, 48)}_${pair[1].slice(0, 48)}`);
+        const existingReq = friendRequests.find(
+          r =>
+            r.requestId === requestId ||
+            (r.fromUid === uid && r.toUid === cleanTarget) ||
+            (r.fromUid === cleanTarget && r.toUid === uid)
+        );
+        if (!existingSub) {
+          if (existingReq && existingReq.toUid === uid && existingReq.status !== 'accepted') {
+            setFriendRequests(prev =>
+              prev.map(r => (r.requestId === existingReq.requestId ? { ...r, status: 'accepted' } : r))
+            );
+            void syncConnectionDocs(
+              {
+                uid: cleanTarget,
+                displayName: existingReq.fromName,
+                username: existingReq.fromUsername,
+                avatarUrl: existingReq.fromAvatar,
+              },
+              'friend',
+              'friend'
+            );
+          } else if (!existingReq) {
+            const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+            const newReq: FriendRequest = {
+              requestId,
+              fromUid: uid,
+              toUid: cleanTarget,
+              fromName: profile.displayName || profile.username || 'Пользователь',
+              fromUsername: profile.username || 'user',
+              fromAvatar: profile.avatarUrl || '',
+              toName: cleanTarget,
+              toUsername: cleanTarget,
+              toAvatar: '',
+              status: 'pending',
+              createdAt: nowTs,
+              updatedAt: nowTs,
+            };
+            setFriendRequests(prev => [...prev, newReq]);
+            void syncConnectionDocs({ uid: cleanTarget }, 'following', 'follower');
+          }
+        } else if (existingReq && existingReq.fromUid === uid && existingReq.status === 'pending') {
+          setFriendRequests(prev => prev.filter(r => r.requestId !== existingReq.requestId));
+          void syncConnectionDocs({ uid: cleanTarget }, null, null);
+        }
       }
       return;
     }
@@ -4900,13 +5164,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       await batch.commit();
 
-      // Update target user's followersCount & send real notification if targetType === 'user'
+      // Update target user's followersCount, send notification & sync mutual friend/follower relationship
       if (targetType === 'user' && cleanTarget !== uid) {
+        let targetData: UserPublic | null = null;
         try {
           const targetRef = doc(db, 'users', cleanTarget);
           const targetSnap = await getDoc(targetRef);
           if (targetSnap.exists()) {
-            const targetData = targetSnap.data() as UserPublic;
+            targetData = targetSnap.data() as UserPublic;
             const currentFollowers = Math.max(0, targetData.followersCount || 0);
             const nextFollowers = existingSub
               ? Math.max(0, currentFollowers - 1)
@@ -4936,6 +5201,88 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         } catch {
           // non-critical if target doc doesn't exist
+        }
+
+        // Sync friend_requests & connections so mutual subscription -> automatic Friends
+        try {
+          const pair = [uid, cleanTarget].sort();
+          const requestId = sanitizeId(`fr_${pair[0].slice(0, 48)}_${pair[1].slice(0, 48)}`);
+          const frRef = doc(db, 'friend_requests', requestId);
+          let existingReq = friendRequests.find(
+            r =>
+              r.requestId === requestId ||
+              (r.fromUid === uid && r.toUid === cleanTarget) ||
+              (r.fromUid === cleanTarget && r.toUid === uid)
+          );
+          if (!existingReq) {
+            const frSnap = await getDoc(frRef).catch(() => null);
+            if (frSnap && frSnap.exists()) {
+              existingReq = frSnap.data() as FriendRequest;
+            }
+          }
+
+          const peerMeta = {
+            uid: cleanTarget,
+            displayName: targetData?.displayName || existingReq?.fromName || existingReq?.toName || 'Пользователь',
+            username: targetData?.username || existingReq?.fromUsername || existingReq?.toUsername || 'user',
+            avatarUrl: targetData?.avatarUrl || existingReq?.fromAvatar || existingReq?.toAvatar || '',
+          };
+
+          if (!existingSub) {
+            if (existingReq && existingReq.toUid === uid && existingReq.status !== 'accepted') {
+              await updateDoc(doc(db, 'friend_requests', existingReq.requestId), {
+                status: 'accepted',
+                updatedAt: serverTimestamp(),
+              });
+              setFriendRequests(prev => {
+                const next = prev.map(r =>
+                  r.requestId === existingReq!.requestId ? { ...r, status: 'accepted' as const } : r
+                );
+                try {
+                  localStorage.setItem(`mender_offline_friend_requests_${uid}`, JSON.stringify(next));
+                } catch {
+                  // ignore
+                }
+                return next;
+              });
+              await syncConnectionDocs(peerMeta, 'friend', 'friend');
+            } else if (existingReq && existingReq.fromUid === uid && existingReq.status === 'declined') {
+              await updateDoc(doc(db, 'friend_requests', existingReq.requestId), {
+                status: 'pending',
+                updatedAt: serverTimestamp(),
+              });
+              await syncConnectionDocs(peerMeta, 'following', 'follower');
+            } else if (!existingReq) {
+              const nowTs = { seconds: Math.floor(Date.now() / 1000) };
+              const reqDoc: FriendRequest = {
+                requestId,
+                fromUid: uid,
+                toUid: cleanTarget,
+                fromName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
+                fromUsername: (profile.username || 'user').slice(0, 40),
+                fromAvatar: (profile.avatarUrl || '').slice(0, 2000),
+                toName: peerMeta.displayName.slice(0, 80),
+                toUsername: peerMeta.username.slice(0, 40),
+                toAvatar: peerMeta.avatarUrl.slice(0, 2000),
+                status: 'pending',
+                createdAt: nowTs,
+                updatedAt: nowTs,
+              };
+              await setDoc(frRef, {
+                ...reqDoc,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+              setFriendRequests(prev => [...prev.filter(r => r.requestId !== requestId), reqDoc]);
+              await syncConnectionDocs(peerMeta, 'following', 'follower');
+            }
+          } else if (existingReq && existingReq.fromUid === uid && existingReq.status !== 'accepted') {
+            await deleteDoc(doc(db, 'friend_requests', existingReq.requestId)).catch(() => {});
+            setFriendRequests(prev => prev.filter(r => r.requestId !== existingReq!.requestId));
+            await syncConnectionDocs(peerMeta, null, null);
+          }
+        } catch {
+          // non-critical sync failure
         }
       }
     } catch (err) {
@@ -5029,7 +5376,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
     if (existing?.status === 'accepted') return;
     if (existing?.status === 'pending' && existing.fromUid === myUid) return;
-    if (existing?.status === 'pending' && existing.toUid === myUid) {
+    if (existing && existing.toUid === myUid && (existing.status === 'pending' || existing.status === 'declined')) {
       await acceptFriendRequest(existing);
       return;
     }
@@ -5059,6 +5406,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return next;
     });
+    void syncConnectionDocs(targetUser, 'following', 'follower');
 
     if (!isCloudAuthUser(myUid)) return;
     try {
@@ -5076,10 +5424,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const acceptFriendRequest = async (requestOrUid: FriendRequest | string) => {
-    if (!firebaseUser) return;
+    if (!firebaseUser || !profile) return;
     const req = findFriendRequestByTarget(requestOrUid);
     if (!req) return;
     const myUid = firebaseUser.uid;
+    const peerUid = req.fromUid === myUid ? req.toUid : req.fromUid;
+    const peerName = req.fromUid === myUid ? req.toName : req.fromName;
+    const peerUsername = req.fromUid === myUid ? req.toUsername : req.fromUsername;
+    const peerAvatar = req.fromUid === myUid ? req.toAvatar : req.fromAvatar;
+
     setFriendRequests(prev => {
       const next = prev.map(r => (r.requestId === req.requestId ? { ...r, status: 'accepted' as const } : r));
       try {
@@ -5089,14 +5442,83 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return next;
     });
-    if (!isCloudAuthUser(myUid)) return;
+    void syncConnectionDocs(
+      { uid: peerUid, displayName: peerName, username: peerUsername, avatarUrl: peerAvatar },
+      'friend',
+      'friend'
+    );
+
+    if (!isCloudAuthUser(myUid)) {
+      if (!subscriptions.some(s => s.targetId === peerUid)) {
+        setSubscriptions(prev => [
+          ...prev,
+          { subscriberId: myUid, targetId: peerUid, targetType: 'user' },
+        ]);
+      }
+      return;
+    }
+
     try {
       await updateDoc(doc(db, 'friend_requests', req.requestId), {
         status: 'accepted',
         updatedAt: serverTimestamp(),
       });
+
+      // Ensure mutual subscription record exists when becoming friends
+      if (!subscriptions.some(s => s.targetId === peerUid)) {
+        try {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', myUid, 'subscriptions', peerUid), {
+            subscriberId: myUid,
+            targetId: peerUid,
+            targetType: 'user',
+            createdAt: serverTimestamp(),
+          });
+          batch.update(doc(db, 'users', myUid), {
+            followingCount: (profile.followingCount || 0) + 1,
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+
+          const targetSnap = await getDoc(doc(db, 'users', peerUid)).catch(() => null);
+          if (targetSnap && targetSnap.exists()) {
+            const targetData = targetSnap.data() as UserPublic;
+            await updateDoc(doc(db, 'users', peerUid), {
+              followersCount: Math.max(0, targetData.followersCount || 0) + 1,
+              updatedAt: serverTimestamp(),
+            }).catch(() => {});
+          }
+        } catch {
+          // non-fatal
+        }
+      }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `friend_requests/${req.requestId}`);
+    }
+  };
+
+  const subscribeBackAndBefriend = async (targetOrRequest: FriendRequest | UserPublic | string) => {
+    if (!firebaseUser || !profile) return;
+    if (typeof targetOrRequest === 'string') {
+      const req = findFriendRequestByTarget(targetOrRequest);
+      if (req && req.toUid === firebaseUser.uid) {
+        await acceptFriendRequest(req);
+      } else {
+        await toggleSubscription(targetOrRequest, 'user');
+      }
+      return;
+    }
+    if ('requestId' in targetOrRequest) {
+      await acceptFriendRequest(targetOrRequest);
+      return;
+    }
+    const existing = findFriendRequestByTarget(targetOrRequest.uid);
+    if (existing && existing.toUid === firebaseUser.uid && existing.status !== 'accepted') {
+      await acceptFriendRequest(existing);
+    } else if (!subscriptions.some(s => s.targetId === targetOrRequest.uid)) {
+      await toggleSubscription(targetOrRequest.uid, 'user');
+    } else {
+      await sendFriendRequest(targetOrRequest);
     }
   };
 
@@ -5108,6 +5530,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const req = findFriendRequestByTarget(requestOrUid);
     if (!req) return;
     const myUid = firebaseUser.uid;
+    const peerUid = req.fromUid === myUid ? req.toUid : req.fromUid;
+    const peerName = req.fromUid === myUid ? req.toName : req.fromName;
+    const peerUsername = req.fromUid === myUid ? req.toUsername : req.fromUsername;
+    const peerAvatar = req.fromUid === myUid ? req.toAvatar : req.fromAvatar;
     const keepAsFollower = !removeCompletely && req.toUid === myUid && req.status === 'pending';
 
     setFriendRequests(prev => {
@@ -5121,6 +5547,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       return next;
     });
+    void syncConnectionDocs(
+      { uid: peerUid, displayName: peerName, username: peerUsername, avatarUrl: peerAvatar },
+      keepAsFollower ? 'follower' : null,
+      keepAsFollower ? 'following' : null
+    );
+
     if (!isCloudAuthUser(myUid)) return;
     try {
       if (keepAsFollower) {
@@ -5141,12 +5573,168 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const cancelFriendRequest = async (requestOrUid: FriendRequest | string) => {
+    if (firebaseUser) {
+      const uidTarget =
+        typeof requestOrUid === 'string'
+          ? requestOrUid
+          : requestOrUid.fromUid === firebaseUser.uid
+          ? requestOrUid.toUid
+          : requestOrUid.fromUid;
+      if (subscriptions.some(s => s.targetId === uidTarget)) {
+        await toggleSubscription(uidTarget, 'user').catch(() => {});
+      }
+    }
     await declineFriendRequest(requestOrUid, true);
   };
 
   const removeFriend = async (friendUid: string) => {
     await declineFriendRequest(friendUid, true);
   };
+
+  const fetchUserConnections = useCallback(
+    async (
+      targetUser: UserPublic
+    ): Promise<{
+      friends: UserConnection[];
+      followers: UserConnection[];
+      hiddenByPrivacy: boolean;
+      privacy: FriendsPrivacyLevel;
+      viewerIsFriend: boolean;
+      viewerIsFollower: boolean;
+    }> => {
+      const viewerUid = firebaseUser?.uid;
+      const privacy: FriendsPrivacyLevel = targetUser.privacyFriends || 'everyone';
+      const isOwner = Boolean(viewerUid && viewerUid === targetUser.uid);
+
+      if (isOwner) {
+        const friendsMap = new Map<string, UserConnection>();
+        const followersMap = new Map<string, UserConnection>();
+        connections.forEach(c => {
+          if (c.relation === 'friend') friendsMap.set(c.peerUid, c);
+          else if (c.relation === 'follower') followersMap.set(c.peerUid, c);
+        });
+        friendRequests.forEach(r => {
+          const peerUid = r.fromUid === targetUser.uid ? r.toUid : r.fromUid;
+          const peerName = r.fromUid === targetUser.uid ? r.toName : r.fromName;
+          const peerUsername = r.fromUid === targetUser.uid ? r.toUsername : r.fromUsername;
+          const peerAvatar = r.fromUid === targetUser.uid ? r.toAvatar : r.fromAvatar;
+          if (r.status === 'accepted' && !friendsMap.has(peerUid)) {
+            friendsMap.set(peerUid, {
+              uid: targetUser.uid,
+              peerUid,
+              relation: 'friend',
+              displayName: peerName,
+              username: peerUsername,
+              avatarUrl: peerAvatar,
+            });
+          } else if (
+            r.toUid === targetUser.uid &&
+            (r.status === 'pending' || r.status === 'declined') &&
+            !followersMap.has(peerUid)
+          ) {
+            followersMap.set(peerUid, {
+              uid: targetUser.uid,
+              peerUid,
+              relation: 'follower',
+              displayName: peerName,
+              username: peerUsername,
+              avatarUrl: peerAvatar,
+            });
+          }
+        });
+        return {
+          friends: Array.from(friendsMap.values()),
+          followers: Array.from(followersMap.values()),
+          hiddenByPrivacy: false,
+          privacy,
+          viewerIsFriend: false,
+          viewerIsFollower: false,
+        };
+      }
+
+      const fStatus = getFriendStatus(targetUser.uid);
+      const viewerIsFriend = fStatus === 'friends';
+      const viewerIsFollower =
+        viewerIsFriend ||
+        subscriptions.some(s => s.targetId === targetUser.uid) ||
+        fStatus === 'outgoing_pending' ||
+        fStatus === 'declined';
+
+      const canView =
+        privacy === 'everyone' ||
+        (privacy === 'friends' && viewerIsFriend) ||
+        (privacy === 'friends_and_followers' && (viewerIsFriend || viewerIsFollower));
+
+      if (!canView || !viewerUid || !isCloudAuthUser(viewerUid)) {
+        return {
+          friends: [],
+          followers: [],
+          hiddenByPrivacy: !canView,
+          privacy,
+          viewerIsFriend,
+          viewerIsFollower,
+        };
+      }
+
+      if (getBackendMode() === 'server_failover') {
+        const relayDocs = await relayReadCollection<UserConnection>(
+          `users/${targetUser.uid}/connections`,
+          250
+        );
+        return {
+          friends: relayDocs.filter(c => c.relation === 'friend'),
+          followers: relayDocs.filter(c => c.relation === 'follower'),
+          hiddenByPrivacy: false,
+          privacy,
+          viewerIsFriend,
+          viewerIsFollower,
+        };
+      }
+
+      const startTs = Date.now();
+      try {
+        const snap = await Promise.race([
+          getDocs(collection(db, 'users', targetUser.uid, 'connections')),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 2400)),
+        ]);
+        markFirebaseLatency(Date.now() - startTs);
+        const all = snap.docs.map(d => d.data() as UserConnection);
+        return {
+          friends: all.filter(c => c.relation === 'friend'),
+          followers: all.filter(c => c.relation === 'follower'),
+          hiddenByPrivacy: false,
+          privacy,
+          viewerIsFriend,
+          viewerIsFollower,
+        };
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          markFirebaseFailure('fetchUserConnections');
+          const relayDocs = await relayReadCollection<UserConnection>(
+            `users/${targetUser.uid}/connections`,
+            250
+          );
+          return {
+            friends: relayDocs.filter(c => c.relation === 'friend'),
+            followers: relayDocs.filter(c => c.relation === 'follower'),
+            hiddenByPrivacy: false,
+            privacy,
+            viewerIsFriend,
+            viewerIsFollower,
+          };
+        }
+        return {
+          friends: [],
+          followers: [],
+          hiddenByPrivacy: true,
+          privacy,
+          viewerIsFriend,
+          viewerIsFollower,
+        };
+      }
+    },
+    [firebaseUser?.uid, connections, friendRequests, getFriendStatus, subscriptions]
+  );
 
   const resendVerificationEmail = async () => {
     if (!auth.currentUser) return;
@@ -5503,6 +6091,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       `mender_offline_profile_${uid}`,
       `mender_offline_private_${uid}`,
       `mender_offline_friend_requests_${uid}`,
+      `mender_offline_connections_${uid}`,
       `mender_chat_prefs_${uid}`,
       getPinVerifiedStorageKey(uid),
       getPinAttemptsStorageKey(uid),
@@ -5524,6 +6113,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPrivateData(null);
     setBlocks([]);
     setSubscriptions([]);
+    setConnections([]);
     setFriendRequests([]);
     setUserSessions([]);
     setIsPinVerified(false);
@@ -5569,6 +6159,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setLiquidGlassEnabled,
         blocks,
         subscriptions,
+        connections,
         friendRequests,
         incomingFriendRequests,
         incomingFollowers,
@@ -5577,9 +6168,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         getFriendStatus,
         sendFriendRequest,
         acceptFriendRequest,
+        subscribeBackAndBefriend,
         declineFriendRequest,
         cancelFriendRequest,
         removeFriend,
+        fetchUserConnections,
         isAuthReady,
         isCloudSession,
         isRelayLocalSession,

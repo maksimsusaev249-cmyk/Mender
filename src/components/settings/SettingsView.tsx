@@ -56,6 +56,9 @@ import {
   Play,
   Phone,
   Music,
+  Users,
+  UserPlus,
+  UserCheck,
 } from 'lucide-react';
 import {
   CALL_RINGTONES,
@@ -68,6 +71,7 @@ import {
   getSavedNotificationTone,
 } from '../../utils/soundEffects';
 import { ToggleRow } from '../common/Toggle';
+import { Avatar } from '../common/Avatar';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
   isElectronApp,
@@ -90,7 +94,7 @@ import { ChatFolderModal } from '../chats/ChatFolderModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
-import { PrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
+import { PrivacyLevel, FriendsPrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
 import {
   NAV_ITEM_META,
   parseNavAppearance,
@@ -158,6 +162,12 @@ export const SettingsView: React.FC = () => {
     currentSessionId,
     terminateSession,
     terminateAllOtherSessions,
+    friendsUids,
+    incomingFollowers,
+    connections,
+    subscribeBackAndBefriend,
+    declineFriendRequest,
+    removeFriend,
   } = useAuth();
   const {
     usersDirectory,
@@ -508,6 +518,7 @@ export const SettingsView: React.FC = () => {
     'basic' | 'banner' | 'avatar' | 'relationship'
   >('basic');
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [selfConnectionsModalTab, setSelfConnectionsModalTab] = useState<'friends' | 'followers' | null>(null);
   const [relationshipMode, setRelationshipMode] = useState<'friends' | 'subscribers'>(() => {
     try {
       if (profile?.relationshipMode === 'subscribers') return 'subscribers';
@@ -1121,6 +1132,22 @@ export const SettingsView: React.FC = () => {
 
                     {/* Счётчики профиля */}
                     <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 mt-3 pt-2 border-t border-[#F2F3F5] text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setSelfConnectionsModalTab('friends')}
+                        className="flex items-center gap-1 text-[#818C99] hover:text-[#0077FF] cursor-pointer"
+                      >
+                        <span className="font-bold text-[#19191A]">{friendsUids.length}</span>
+                        <span>друзей</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelfConnectionsModalTab('followers')}
+                        className="flex items-center gap-1 text-[#818C99] hover:text-[#0077FF] cursor-pointer"
+                      >
+                        <span className="font-bold text-[#19191A]">{incomingFollowers.length}</span>
+                        <span>подписчиков</span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => setProfileTab('my_posts')}
@@ -4307,6 +4334,31 @@ export const SettingsView: React.FC = () => {
                             <option value="nobody">Никто</option>
                           </select>
                         </div>
+
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between py-3 gap-3">
+                          <div>
+                            <div className="font-semibold text-xs sm:text-sm text-[#19191A]">
+                              Кто видит моих друзей и подписчиков
+                            </div>
+                            <div className="text-[11px] text-[#818C99]">
+                              Вы можете скрыть список друзей и подписчиков от посторонних
+                            </div>
+                          </div>
+                          <select
+                            value={profile?.privacyFriends || 'everyone'}
+                            onChange={e =>
+                              updatePublicProfile({
+                                privacyFriends: e.target.value as FriendsPrivacyLevel,
+                              })
+                            }
+                            className="bg-[#F2F3F5] border border-[#DCE1E6] rounded-xl text-xs font-semibold text-[#19191A] px-3 py-2 focus:outline-none focus:border-[#0077FF]"
+                          >
+                            <option value="everyone">Все</option>
+                            <option value="friends">Только друзья</option>
+                            <option value="friends_and_followers">Друзья и подписчики</option>
+                            <option value="nobody">Никто (скрыть от всех)</option>
+                          </select>
+                        </div>
                       </div>
                     </div>
 
@@ -4811,6 +4863,196 @@ export const SettingsView: React.FC = () => {
           window.setTimeout(() => setChatFolderNotice(null), 2200);
         }}
       />
+
+      {selfConnectionsModalTab !== null && (
+        <div
+          className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setSelfConnectionsModalTab(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[82vh]"
+          >
+            <div className="px-4 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between bg-[#F7F8FA]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#0077FF] shrink-0" />
+                <span className="text-sm font-bold text-[#19191A] truncate">
+                  Мои друзья и подписчики
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelfConnectionsModalTab(null)}
+                className="p-1.5 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 pt-3 pb-2 border-b border-[#F2F3F5] flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelfConnectionsModalTab('friends')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  selfConnectionsModalTab === 'friends'
+                    ? 'bg-[#0077FF] text-white'
+                    : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7E8]'
+                }`}
+              >
+                Друзья ({friendsUids.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelfConnectionsModalTab('followers')}
+                className={`flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                  selfConnectionsModalTab === 'followers'
+                    ? 'bg-[#0077FF] text-white'
+                    : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7E8]'
+                }`}
+              >
+                Подписчики ({incomingFollowers.length})
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-3 space-y-2">
+              {selfConnectionsModalTab === 'friends' ? (
+                friendsUids.length === 0 ? (
+                  <div className="py-8 text-center text-xs text-[#818C99]">
+                    У вас пока нет добавленных друзей.
+                  </div>
+                ) : (
+                  friendsUids.map(fUid => {
+                    const dirUser = usersDirectory.find(u => u.uid === fUid);
+                    const conn = connections.find(c => c.peerUid === fUid);
+                    const displayName = dirUser?.displayName || conn?.displayName || 'Пользователь';
+                    const username = dirUser?.username || conn?.username || 'user';
+                    const avatarUrl = dirUser?.avatarUrl || conn?.avatarUrl || '';
+                    return (
+                      <div
+                        key={fUid}
+                        className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelfConnectionsModalTab(null);
+                            openUserProfile(dirUser || fUid);
+                          }}
+                          className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                        >
+                          <Avatar
+                            src={avatarUrl}
+                            name={displayName}
+                            className="w-10 h-10 rounded-full shrink-0 border border-[#E1E3E6]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-[#19191A] group-hover:text-[#0077FF] truncate">
+                              {displayName}
+                            </div>
+                            <div className="text-[11px] text-[#818C99] truncate">
+                              @{username}
+                            </div>
+                          </div>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void removeFriend(fUid)}
+                          className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-[#FFEAEA] border border-[#E1E3E6] hover:border-[#FFCCCC] text-[11px] font-semibold text-[#656565] hover:text-[#E64646] cursor-pointer shrink-0"
+                        >
+                          Удалить
+                        </button>
+                      </div>
+                    );
+                  })
+                )
+              ) : incomingFollowers.length === 0 ? (
+                <div className="py-8 text-center text-xs text-[#818C99]">
+                  У вас пока нет подписчиков.
+                </div>
+              ) : (
+                incomingFollowers.map(req => {
+                  const dirUser = usersDirectory.find(u => u.uid === req.fromUid);
+                  const displayName = dirUser?.displayName || req.fromName;
+                  const username = dirUser?.username || req.fromUsername;
+                  const avatarUrl = dirUser?.avatarUrl || req.fromAvatar;
+                  return (
+                    <div
+                      key={req.requestId}
+                      className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelfConnectionsModalTab(null);
+                          openUserProfile(dirUser || req.fromUid);
+                        }}
+                        className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer group"
+                      >
+                        <Avatar
+                          src={avatarUrl}
+                          name={displayName}
+                          className="w-10 h-10 rounded-full shrink-0 border border-[#E1E3E6]"
+                        />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-bold text-[#19191A] group-hover:text-[#0077FF] truncate">
+                            {displayName}
+                          </div>
+                          <div className="text-[11px] text-[#818C99] truncate">
+                            @{username}
+                          </div>
+                        </div>
+                      </button>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void subscribeBackAndBefriend(req)}
+                          className="px-2.5 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-semibold cursor-pointer"
+                        >
+                          Стать другом
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void declineFriendRequest(req, true)}
+                          className="p-1.5 rounded-lg bg-white hover:bg-[#FFEAEA] border border-[#E1E3E6] text-[#818C99] hover:text-[#E64646] cursor-pointer"
+                          title="Убрать из подписчиков"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div className="px-4 py-3 border-t border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2 text-[11px]">
+              <span className="text-[#818C99]">
+                Видимость:{' '}
+                <strong className="text-[#19191A]">
+                  {profile?.privacyFriends === 'friends'
+                    ? 'Только друзья'
+                    : profile?.privacyFriends === 'friends_and_followers'
+                    ? 'Друзья и подписчики'
+                    : profile?.privacyFriends === 'nobody'
+                    ? 'Скрыто от всех'
+                    : 'Все'}
+                </strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelfConnectionsModalTab(null);
+                  setSection('settings');
+                  setSettingsSubTab('privacy');
+                }}
+                className="font-semibold text-[#0077FF] hover:underline cursor-pointer shrink-0"
+              >
+                Настроить приватность
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {photoLightbox && (
         <div

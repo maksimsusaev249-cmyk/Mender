@@ -90,6 +90,15 @@ import {
   saveLocalInviteRecord,
   updateChatAccessSettings,
 } from '../utils/chatInvites';
+import {
+  getBackendMode,
+  subscribeBackendMode,
+  markFirebaseLatency,
+  markFirebaseFailure,
+  isFirebaseDegradedError,
+  relayWriteBatch,
+  relayReadCollection,
+} from '../utils/serverFailover';
 
 function readUidScopedStorageJson<T>(baseKey: string, uid: string | undefined, fallback: T): T {
   try {
@@ -2367,8 +2376,47 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     }
 
+    let relayPollTimer: number | null = null;
+    const pollRelayMessages = async () => {
+      if (!isCurrentEffect || isSystemSecChat || isSystemChannelsChat) return;
+      const relayMsgs = await relayReadCollection<Message>(`chats/${chatId}/messages`, 150);
+      if (!isCurrentEffect || relayMsgs.length === 0) return;
+      setRawMessages(prev => {
+        const merged = new Map<string, Message>();
+        prev.forEach(m => merged.set(m.messageId, m));
+        relayMsgs.forEach(m => {
+          if (m?.messageId) merged.set(m.messageId, m);
+        });
+        const sorted = Array.from(merged.values()).sort(
+          (a, b) =>
+            extractTimestampMs(a.createdAt, a.messageId) -
+            extractTimestampMs(b.createdAt, b.messageId)
+        );
+        void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(sorted.slice(-150)));
+        return sorted;
+      });
+    };
+
+    const syncRelayPolling = (mode: 'firebase' | 'server_failover') => {
+      if (mode === 'server_failover' && !isSystemSecChat && !isSystemChannelsChat) {
+        void pollRelayMessages();
+        if (relayPollTimer === null) {
+          relayPollTimer = window.setInterval(() => {
+            void pollRelayMessages();
+          }, 2200);
+        }
+      } else if (relayPollTimer !== null) {
+        window.clearInterval(relayPollTimer);
+        relayPollTimer = null;
+      }
+    };
+    syncRelayPolling(getBackendMode());
+    const unsubRelayMode = subscribeBackendMode(syncRelayPolling);
+
     return () => {
       isCurrentEffect = false;
+      unsubRelayMode();
+      if (relayPollTimer !== null) window.clearInterval(relayPollTimer);
       if (isSystemSecChat && typeof window !== 'undefined') {
         window.removeEventListener('mender:security-message', onSecEffectMessage);
         window.removeEventListener('mender:security-cleared', onSecEffectCleared);
@@ -4485,9 +4533,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
-      const buildCommitBatch = () => {
-        const batch = writeBatch(db);
-        const msgRef = doc(db, 'chats', chatId, 'messages', messageId);
+      const buildMsgRecord = (forRelay = false) => {
+        const tsVal = forRelay ? '__SERVER_TIMESTAMP__' : serverTimestamp();
         const newMsg: Record<string, any> = {
           messageId,
           chatId,
@@ -4502,8 +4549,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           duration: Math.max(0, Math.min(3600, Math.round(params.duration || 0))),
           status: 'sent',
           likesCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
+          createdAt: tsVal,
+          updatedAt: tsVal,
         };
         if (computedMediaItems && computedMediaItems.length > 0) {
           newMsg.mediaItems = computedMediaItems;
@@ -4523,7 +4570,70 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (params.forwardedFromName) {
           newMsg.forwardedFromName = params.forwardedFromName.slice(0, 80);
         }
+        return newMsg;
+      };
 
+      const applyRelayOptimistic = () => {
+        const relayLocalMsg: Message = {
+          ...(buildMsgRecord(false) as Message),
+          createdAt: { seconds: Math.floor(createdAtMs / 1000) },
+          updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+        };
+        setRawMessages(prev => {
+          const next = [...prev.filter(m => m.messageId !== messageId), relayLocalMsg];
+          void saveOfflineSnapshot(`chat_messages_${myUid}_${chatId}`, sanitizeForSnapshot(next.slice(-150)));
+          return next;
+        });
+        setOwnedChatsMap(prev =>
+          prev[chatId]
+            ? {
+                ...prev,
+                [chatId]: {
+                  ...prev[chatId],
+                  lastMessageText: cleanContent.slice(0, 500),
+                  lastMessageType: finalMsgType,
+                  lastMessageSenderId: myUid,
+                  updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+                },
+              }
+            : prev
+        );
+      };
+
+      const sendViaMenderRelay = async (): Promise<boolean> => {
+        const relayMsgDoc = buildMsgRecord(true);
+        const ok = await relayWriteBatch([
+          { op: 'set', path: `chats/${chatId}/messages/${messageId}`, data: relayMsgDoc },
+          {
+            op: 'update',
+            path: `chats/${chatId}`,
+            data: {
+              lastMessageText: cleanContent.slice(0, 500),
+              lastMessageType: finalMsgType,
+              lastMessageSenderId: myUid,
+              membersCount: activeChat.membersCount || 1,
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          },
+        ]);
+        if (ok) {
+          applyRelayOptimistic();
+          await removeOutboxMessage(messageId);
+          setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
+          setLastSyncedAt(Date.now());
+        }
+        return ok;
+      };
+
+      if (getBackendMode() === 'server_failover') {
+        const relayed = await sendViaMenderRelay();
+        if (relayed) return;
+      }
+
+      const buildCommitBatch = () => {
+        const batch = writeBatch(db);
+        const msgRef = doc(db, 'chats', chatId, 'messages', messageId);
+        const newMsg = buildMsgRecord(false);
         batch.set(msgRef, newMsg);
         batch.update(doc(db, 'chats', chatId), {
           lastMessageText: cleanContent.slice(0, 500),
@@ -4538,13 +4648,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const commitWithTimeout = () =>
         Promise.race([
           buildCommitBatch().commit(),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 2600)),
         ]);
 
+      const writeStartMs = performance.now();
       try {
         await commitWithTimeout();
+        markFirebaseLatency(performance.now() - writeStartMs);
       } catch (commitErr: any) {
         const commitCode = String(commitErr?.code || '').toLowerCase();
+        if (isFirebaseDegradedError(commitErr)) {
+          markFirebaseFailure(commitErr);
+          const relayed = await sendViaMenderRelay();
+          if (relayed) return;
+        }
         // If parent direct chat document didn't exist yet on Firestore (e.g. recreated or missing), create it first and retry
         if (commitCode.includes('not-found') && activeChat.type === 'direct') {
           const chatDocRef = doc(db, 'chats', chatId);

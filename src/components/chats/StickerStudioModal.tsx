@@ -412,7 +412,7 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
   return (
     <div
       onClick={() => !saving && onClose()}
-      className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[10040] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         onClick={e => e.stopPropagation()}

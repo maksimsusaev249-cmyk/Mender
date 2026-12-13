@@ -36,6 +36,7 @@ import { useCommunities } from '../../context/CommunityContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import {
+  CommunityClientMessagingPolicy,
   CommunityInvitePolicy,
   CommunityPoll,
   CommunityPost,
@@ -45,6 +46,8 @@ import { Avatar } from '../common/Avatar';
 import { Toggle } from '../common/Toggle';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { MediaLightbox } from '../common/MediaLightbox';
+import { ClientMediaMessage } from '../chats/ClientMediaMessage';
+import { ClientDialogComposer, ClientDialogSendPayload } from '../chats/ClientDialogComposer';
 
 interface CommunityPageProps {
   onBack: () => void;
@@ -174,6 +177,8 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
   const [editVisibility, setEditVisibility] = useState<'public' | 'private'>('public');
   const [editPosting, setEditPosting] = useState<'owner_admins' | 'members' | 'all'>('owner_admins');
   const [editInvitePolicy, setEditInvitePolicy] = useState<CommunityInvitePolicy>('members');
+  const [editClientMessagingPolicy, setEditClientMessagingPolicy] =
+    useState<CommunityClientMessagingPolicy>('all');
   const [editPreMod, setEditPreMod] = useState(false);
   const [editComments, setEditComments] = useState(true);
   const [editReactions, setEditReactions] = useState(true);
@@ -190,6 +195,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
   const [inboxFilter, setInboxFilter] = useState<'all' | 'unread' | 'closed'>('all');
   const [clientChatBusy, setClientChatBusy] = useState(false);
   const [clientSearchQuery, setClientSearchQuery] = useState('');
+  const [clientLightboxState, setClientLightboxState] = useState<{
+    urls: string[];
+    index: number;
+  } | null>(null);
 
   const uid = firebaseUser?.uid || '';
 
@@ -224,6 +233,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     setEditVisibility(selectedCommunity.visibility);
     setEditPosting(selectedCommunity.postingPolicy);
     setEditInvitePolicy(selectedCommunity.invitePolicy || 'members');
+    setEditClientMessagingPolicy(selectedCommunity.clientMessagingPolicy || 'all');
     setEditPreMod(selectedCommunity.preModerationEnabled);
     setEditComments(selectedCommunity.commentsEnabled);
     setEditReactions(selectedCommunity.reactionsEnabled);
@@ -587,6 +597,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
         visibility: editVisibility,
         postingPolicy: editPosting,
         invitePolicy: editInvitePolicy,
+        clientMessagingPolicy: editClientMessagingPolicy,
         preModerationEnabled: editPreMod,
         commentsEnabled: editComments,
         reactionsEnabled: editReactions,
@@ -721,25 +732,52 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
             </div>
 
             <div className="flex items-center gap-2 shrink-0 flex-wrap">
-              {uid && !canManageClientInbox && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setActiveChatId(null);
-                    openClientDialogInChats(selectedCommunity.communityId, uid);
-                    setActiveTab('chats');
-                  }}
-                  className="px-3.5 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <Mail className="w-3.5 h-3.5" />
-                  <span>Написать сообщение</span>
-                  {(myClientThread?.unreadByClientCount || 0) > 0 && (
-                    <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
-                      {myClientThread?.unreadByClientCount}
+              {uid && !canManageClientInbox && (() => {
+                const msgPolicy = selectedCommunity.clientMessagingPolicy || 'all';
+                const lockedNoThread = msgPolicy === 'nobody' && !myClientThread;
+                return (
+                  <button
+                    type="button"
+                    disabled={lockedNoThread}
+                    onClick={() => {
+                      if (lockedNoThread) return;
+                      setActiveChatId(null);
+                      openClientDialogInChats(selectedCommunity.communityId, uid);
+                      setActiveTab('chats');
+                    }}
+                    title={
+                      lockedNoThread
+                        ? 'Администрация отключила сообщения от пользователей'
+                        : msgPolicy === 'subscribers' && !isMember
+                        ? 'Писать в это сообщество могут только подписчики'
+                        : 'Написать личное сообщение сообществу'
+                    }
+                    className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                      lockedNoThread
+                        ? 'bg-[#F3F5F8] text-[#717B8C] cursor-not-allowed opacity-75'
+                        : 'bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] cursor-pointer'
+                    }`}
+                  >
+                    {lockedNoThread ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : (
+                      <Mail className="w-3.5 h-3.5" />
+                    )}
+                    <span>
+                      {lockedNoThread
+                        ? 'Сообщения отключены'
+                        : msgPolicy === 'subscribers' && !isMember
+                        ? 'Написать (подписчикам)'
+                        : 'Написать сообщение'}
                     </span>
-                  )}
-                </button>
-              )}
+                    {(myClientThread?.unreadByClientCount || 0) > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
+                        {myClientThread?.unreadByClientCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })()}
 
               {!isMember ? (
                 isPendingReq ? (
@@ -2198,6 +2236,40 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                     </div>
                   </div>
 
+                  {/* Кто может писать в сообщество (Все / Подписчики / Никто) */}
+                  <div className="space-y-1.5 p-3 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4]">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-bold text-[#18191C]">
+                        Кто может писать в сообщество
+                      </span>
+                      <span className="text-[11px] text-[#717B8C]">
+                        Личные обращения в диалог сообщества
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(
+                        [
+                          { id: 'all', label: 'Все' },
+                          { id: 'subscribers', label: 'Подписчики' },
+                          { id: 'nobody', label: 'Никто' },
+                        ] as const
+                      ).map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setEditClientMessagingPolicy(opt.id)}
+                          className={`py-2 px-3 rounded-xl border text-xs font-semibold cursor-pointer transition-colors ${
+                            editClientMessagingPolicy === opt.id
+                              ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-2xs'
+                              : 'bg-white border-[#ECEFF4] text-[#18191C] hover:bg-[#F3F5F8]'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Linked Group Chat or Channel */}
                   <div className="space-y-3 p-3.5 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4]">
                     <div className="flex items-center justify-between gap-2">
@@ -2473,31 +2545,36 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
             <div className="flex-1 overflow-y-auto p-3.5 space-y-2 bg-[#F7F9FC] min-h-[240px] max-h-[420px]">
               {activeClientMessages.length === 0 ? (
                 <div className="text-center text-xs text-[#717B8C] py-10">
-                  Напишите вопрос или обращение — оно попадёт в общую очередь сообщества.
+                  Напишите вопрос или прикрепите фото/видео (до 10 шт.), файлы, стикеры или GIF — всё попадёт в очередь сообщества.
                 </div>
               ) : (
                 activeClientMessages.map((msg) => {
                   const isMine = msg.senderRole === 'client';
+                  const isStickerOnly = msg.type === 'sticker';
                   return (
                     <div
                       key={msg.messageId}
                       className={`flex ${isMine ? 'justify-end' : 'justify-start'}`}
                     >
                       <div
-                        className={`max-w-[82%] rounded-2xl px-3 py-2 text-xs shadow-xs ${
-                          isMine
-                            ? 'bg-[#0077FF] text-white'
-                            : 'bg-white border border-[#ECEFF4] text-[#18191C]'
+                        className={`max-w-[82%] rounded-2xl text-xs ${
+                          isStickerOnly
+                            ? 'px-1.5 py-1 bg-transparent'
+                            : isMine
+                            ? 'px-3 py-2 shadow-xs bg-[#0077FF] text-white'
+                            : 'px-3 py-2 shadow-xs bg-white border border-[#ECEFF4] text-[#18191C]'
                         }`}
                       >
-                        {!isMine && (
+                        {!isMine && !isStickerOnly && (
                           <div className="text-[10px] font-semibold text-[#0077FF] mb-0.5">
                             {msg.senderName} · {selectedCommunity.name}
                           </div>
                         )}
-                        <p className="whitespace-pre-wrap break-words leading-relaxed">
-                          {msg.content}
-                        </p>
+                        <ClientMediaMessage
+                          message={msg}
+                          isMine={isMine}
+                          onOpenLightbox={(urls, index) => setClientLightboxState({ urls, index })}
+                        />
                       </div>
                     </div>
                   );
@@ -2505,46 +2582,68 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
               )}
             </div>
 
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                if (!clientDraft.trim() || clientChatBusy) return;
-                setClientChatBusy(true);
-                try {
-                  await runAction(async () => {
-                    await sendCommunityClientMessage(
-                      selectedCommunity.communityId,
-                      uid,
-                      clientDraft,
-                      false
-                    );
-                    setClientDraft('');
-                  }, 'Не удалось отправить сообщение сообществу.');
-                } finally {
-                  setClientChatBusy(false);
-                }
-              }}
-              className="p-3 border-t border-[#ECEFF4] flex items-center gap-2 bg-white"
-            >
-              <input
-                type="text"
-                value={clientDraft}
-                onChange={(e) => setClientDraft(e.target.value)}
-                placeholder="Написать сообщение сообществу…"
-                className="v7-input text-xs flex-1"
-              />
-              <button
-                type="submit"
-                disabled={clientChatBusy || !clientDraft.trim()}
-                className="w-9 h-9 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer"
-              >
-                {clientChatBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Send className="w-4 h-4" />
-                )}
-              </button>
-            </form>
+            {(() => {
+              const modalPolicy = selectedCommunity.clientMessagingPolicy || 'all';
+              const blockedInModal =
+                modalPolicy === 'nobody' || (modalPolicy === 'subscribers' && !isMember);
+              return (
+                <ClientDialogComposer
+                  draft={clientDraft}
+                  onChangeDraft={setClientDraft}
+                  placeholder="Написать сообщение сообществу…"
+                  sending={clientChatBusy}
+                  disabled={blockedInModal}
+                  disabledBanner={
+                    blockedInModal ? (
+                      <div className="flex items-center justify-between gap-2 flex-wrap text-xs text-[#626D7A]">
+                        <div className="flex items-center gap-1.5">
+                          <Lock className="w-3.5 h-3.5 text-[#717B8C] shrink-0" />
+                          <span>
+                            {modalPolicy === 'nobody'
+                              ? 'Сообщения отключены администрацией.'
+                              : 'Писать могут только подписчики сообщества.'}
+                          </span>
+                        </div>
+                        {modalPolicy === 'subscribers' && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void runAction(
+                                () =>
+                                  selectedCommunity.visibility === 'private'
+                                    ? requestJoinCommunity(selectedCommunity.communityId)
+                                    : joinCommunity(selectedCommunity.communityId),
+                                'Не удалось вступить в сообщество.'
+                              )
+                            }
+                            className="px-3 py-1.5 rounded-xl bg-[#0077FF] text-white text-xs font-semibold cursor-pointer"
+                          >
+                            Подписаться
+                          </button>
+                        )}
+                      </div>
+                    ) : undefined
+                  }
+                  onSend={async (payload: ClientDialogSendPayload) => {
+                    if (clientChatBusy) return;
+                    setClientChatBusy(true);
+                    try {
+                      await runAction(async () => {
+                        await sendCommunityClientMessage(
+                          selectedCommunity.communityId,
+                          uid,
+                          payload,
+                          false
+                        );
+                      }, 'Не удалось отправить сообщение сообществу.');
+                    } finally {
+                      setClientChatBusy(false);
+                    }
+                  }}
+                  onError={(msg) => setActionError(msg)}
+                />
+              );
+            })()}
           </div>
         </div>,
         document.body
@@ -2744,28 +2843,37 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                         ) : (
                           activeClientMessages.map((msg) => {
                             const isStaffMsg = msg.senderRole === 'staff';
+                            const isStickerOnly = msg.type === 'sticker';
                             return (
                               <div
                                 key={msg.messageId}
                                 className={`flex ${isStaffMsg ? 'justify-end' : 'justify-start'}`}
                               >
                                 <div
-                                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 text-xs shadow-2xs ${
-                                    isStaffMsg
-                                      ? 'bg-[#0077FF] text-white'
-                                      : 'bg-white border border-[#ECEFF4] text-[#18191C]'
+                                  className={`max-w-[85%] sm:max-w-[70%] rounded-2xl text-xs ${
+                                    isStickerOnly
+                                      ? 'px-1.5 py-1 bg-transparent'
+                                      : isStaffMsg
+                                      ? 'px-3.5 py-2 shadow-2xs bg-[#0077FF] text-white'
+                                      : 'px-3.5 py-2 shadow-2xs bg-white border border-[#ECEFF4] text-[#18191C]'
                                   }`}
                                 >
-                                  <div
-                                    className={`text-[10px] font-semibold mb-0.5 ${
-                                      isStaffMsg ? 'text-white/80' : 'text-[#0077FF]'
-                                    }`}
-                                  >
-                                    {msg.senderName} ({isStaffMsg ? 'Представитель' : 'Клиент'})
-                                  </div>
-                                  <p className="whitespace-pre-wrap break-words leading-relaxed">
-                                    {msg.content}
-                                  </p>
+                                  {!isStickerOnly && (
+                                    <div
+                                      className={`text-[10px] font-semibold mb-0.5 ${
+                                        isStaffMsg ? 'text-white/80' : 'text-[#0077FF]'
+                                      }`}
+                                    >
+                                      {msg.senderName} ({isStaffMsg ? 'Представитель' : 'Клиент'})
+                                    </div>
+                                  )}
+                                  <ClientMediaMessage
+                                    message={msg}
+                                    isMine={isStaffMsg}
+                                    onOpenLightbox={(urls, index) =>
+                                      setClientLightboxState({ urls, index })
+                                    }
+                                  />
                                 </div>
                               </div>
                             );
@@ -2773,47 +2881,31 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                         )}
                       </div>
 
-                      <form
-                        onSubmit={async (e) => {
-                          e.preventDefault();
-                          const text = staffInboxReply.trim();
-                          if (!text || clientChatBusy) return;
+                      <ClientDialogComposer
+                        draft={staffInboxReply}
+                        onChangeDraft={setStaffInboxReply}
+                        placeholder={`Ответить от имени «${selectedCommunity.name}»…`}
+                        sending={clientChatBusy}
+                        onSend={async (payload: ClientDialogSendPayload) => {
+                          if (clientChatBusy) return;
                           setClientChatBusy(true);
                           try {
                             await sendCommunityClientMessage(
                               selectedCommunity.communityId,
                               selectedClientThread.clientId,
-                              text,
+                              payload,
                               true
                             );
-                            setStaffInboxReply('');
                           } catch (err: any) {
-                            setActionError(err?.message || 'Не удалось отправить сообщение.');
+                            const m = err?.message || 'Не удалось отправить сообщение.';
+                            setActionError(m);
+                            throw new Error(m);
                           } finally {
                             setClientChatBusy(false);
                           }
                         }}
-                        className="p-3 bg-white border-t border-[#ECEFF4] flex items-center gap-2 shrink-0 pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]"
-                      >
-                        <input
-                          type="text"
-                          value={staffInboxReply}
-                          onChange={(e) => setStaffInboxReply(e.target.value)}
-                          placeholder={`Ответить от имени «${selectedCommunity.name}»…`}
-                          className="v7-input text-xs flex-1"
-                        />
-                        <button
-                          type="submit"
-                          disabled={clientChatBusy || !staffInboxReply.trim()}
-                          className="w-10 h-10 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer shadow-xs"
-                        >
-                          {clientChatBusy ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Send className="w-4 h-4" />
-                          )}
-                        </button>
-                      </form>
+                        onError={(msg) => setActionError(msg)}
+                      />
                     </>
                   ) : (
                     <div className="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-2">
@@ -2885,6 +2977,17 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
           items={[{ url: postLightboxUrl, alt: 'Фото публикации' }]}
           currentIndex={0}
           onClose={() => setPostLightboxUrl(null)}
+        />
+      )}
+
+      {clientLightboxState && (
+        <MediaLightbox
+          items={clientLightboxState.urls.map((url) => ({ url }))}
+          currentIndex={clientLightboxState.index}
+          onChangeIndex={(nextIdx) =>
+            setClientLightboxState((prev) => (prev ? { ...prev, index: nextIdx } : null))
+          }
+          onClose={() => setClientLightboxState(null)}
         />
       )}
     </div>

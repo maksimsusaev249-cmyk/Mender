@@ -64,6 +64,8 @@ export interface CustomWallpaper {
   createdAt?: any;
 }
 
+export type FriendsPrivacyLevel = 'everyone' | 'friends' | 'friends_and_followers' | 'nobody';
+
 export interface UserPublic {
   uid: string;
   displayName: string;
@@ -75,11 +77,22 @@ export interface UserPublic {
   privacyLastSeen: PrivacyLevel;
   privacyPhoto: PrivacyLevel;
   privacyCalls: PrivacyLevel;
+  privacyFriends?: FriendsPrivacyLevel;
   isPrivateAccount?: boolean;
   relationshipMode?: 'friends' | 'subscribers';
   followersCount: number;
   followingCount: number;
   createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface UserConnection {
+  uid: string;
+  peerUid: string;
+  relation: 'friend' | 'follower' | 'following';
+  displayName: string;
+  username: string;
+  avatarUrl: string;
   updatedAt?: any;
 }
 
@@ -659,6 +672,7 @@ export interface MenderMusicArtist {
 export type CommunityVisibility = 'public' | 'private';
 export type CommunityPostingPolicy = 'owner_admins' | 'members' | 'all';
 export type CommunityInvitePolicy = 'owner_admins' | 'members';
+export type CommunityClientMessagingPolicy = 'all' | 'subscribers' | 'nobody';
 export type CommunityRole = 'owner' | 'admin' | 'moderator' | 'member';
 export type CommunityStatus = 'active' | 'suspended';
 
@@ -683,6 +697,7 @@ export interface Community {
   visibility: CommunityVisibility;
   postingPolicy: CommunityPostingPolicy;
   invitePolicy: CommunityInvitePolicy;
+  clientMessagingPolicy?: CommunityClientMessagingPolicy;
   preModerationEnabled: boolean;
   commentsEnabled: boolean;
   reactionsEnabled: boolean;
@@ -729,6 +744,7 @@ export interface CommunityClientThread {
   clientAvatar: string;
   status: 'open' | 'closed';
   lastMessageText: string;
+  lastMessageType?: MessageType;
   lastMessageSenderId: string;
   lastStaffResponderName?: string;
   unreadByStaffCount: number;
@@ -745,7 +761,13 @@ export interface CommunityClientMessage {
   senderRole: 'client' | 'staff';
   senderName: string;
   senderAvatar: string;
+  type?: MessageType;
   content: string;
+  mediaUrl?: string;
+  mediaItems?: MessageMediaItem[];
+  mediaName?: string;
+  mediaSize?: number;
+  duration?: number;
   createdAt?: any;
 }
 

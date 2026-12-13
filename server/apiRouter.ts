@@ -1201,6 +1201,14 @@ async function handleApiRequestInner(
     return new Response(null, { status: 204, headers: corsHeaders });
   }
 
+  if (pathname === '/api/relay/status' && request.method === 'GET') {
+    return jsonResponse({
+      ok: true,
+      mode: 'mender_relay',
+      ts: Date.now(),
+    });
+  }
+
   if (pathname === '/api/health' && request.method === 'GET') {
     let customAuthConfigured = false;
     let authConfigIssue: string | undefined;
@@ -1785,6 +1793,10 @@ async function handleApiRequestInner(
           ? body.postingPolicy
           : 'owner_admins';
       const invitePolicy = body.invitePolicy === 'members' ? 'members' : 'owner_admins';
+      const clientMessagingPolicy =
+        body.clientMessagingPolicy === 'subscribers' || body.clientMessagingPolicy === 'nobody'
+          ? body.clientMessagingPolicy
+          : 'all';
       const description = String(body.description || '').trim().slice(0, 600);
       const rulesText = String(body.rulesText || '').trim().slice(0, 4000);
       const avatarUrl = String(body.avatarUrl || '').trim().slice(0, 2000);
@@ -1845,6 +1857,7 @@ async function handleApiRequestInner(
           visibility,
           postingPolicy,
           invitePolicy,
+          clientMessagingPolicy,
           preModerationEnabled,
           commentsEnabled,
           reactionsEnabled,
@@ -5625,6 +5638,186 @@ async function handleApiRequestInner(
         chatId,
         membersCount: nextMembersCount,
       });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/relay/batch & POST /api/relay/read (Fast Mender server failover)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/relay/batch' || pathname === '/api/relay/read') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+
+      const saTargets = getFirebaseProjectTargets(env);
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, saTargets.projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const globalObj = globalThis as unknown as {
+        __menderRelayDocs?: Map<string, { data: Record<string, any>; updatedAtMs: number }>;
+      };
+      if (!globalObj.__menderRelayDocs) {
+        globalObj.__menderRelayDocs = new Map();
+      }
+      const relayDocs = globalObj.__menderRelayDocs;
+
+      const isAllowedRelayPath = (rawPath: string): boolean => {
+        const clean = String(rawPath || '').replace(/^\/+|\/+$/g, '');
+        return (
+          /^chats\/[a-zA-Z0-9_-]{3,200}(\/messages\/[a-zA-Z0-9_-]{3,200})?$/.test(clean) ||
+          /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads\/[a-zA-Z0-9_-]{3,200}(\/messages\/[a-zA-Z0-9_-]{3,200})?$/.test(
+            clean
+          ) ||
+          /^users\/[a-zA-Z0-9_-]{3,200}\/connections\/[a-zA-Z0-9_-]{3,200}$/.test(clean) ||
+          /^friend_requests\/[a-zA-Z0-9_-]{3,200}$/.test(clean)
+        );
+      };
+
+      const isAllowedRelayCollection = (rawCol: string): boolean => {
+        const clean = String(rawCol || '').replace(/^\/+|\/+$/g, '');
+        return (
+          /^chats\/[a-zA-Z0-9_-]{3,200}\/messages$/.test(clean) ||
+          /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads$/.test(clean) ||
+          /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads\/[a-zA-Z0-9_-]{3,200}\/messages$/.test(
+            clean
+          ) ||
+          /^users\/[a-zA-Z0-9_-]{3,200}\/connections$/.test(clean)
+        );
+      };
+
+      if (pathname === '/api/relay/batch') {
+        const ops = Array.isArray(body.ops) ? body.ops.slice(0, 40) : [];
+        const nowSec = Math.floor(Date.now() / 1000);
+        const nowMs = Date.now();
+        let applied = 0;
+        const mirrorOps: Array<{ op: string; path: string; data: Record<string, any> }> = [];
+
+        for (const item of ops) {
+          if (!item || typeof item !== 'object') continue;
+          const op = String(item.op || 'set');
+          const cleanPath = String(item.path || '').replace(/^\/+|\/+$/g, '');
+          if (!isAllowedRelayPath(cleanPath)) continue;
+
+          if (op === 'delete') {
+            relayDocs.delete(cleanPath);
+            applied += 1;
+            continue;
+          }
+
+          const rawData =
+            item.data && typeof item.data === 'object' ? { ...(item.data as Record<string, any>) } : {};
+
+          // Basic ownership guard on write operations
+          if (cleanPath.includes('/messages/')) {
+            if (rawData.senderId && String(rawData.senderId) !== verified.uid) {
+              continue;
+            }
+            if (!rawData.senderId) rawData.senderId = verified.uid;
+          } else if (cleanPath.startsWith('users/')) {
+            const parts = cleanPath.split('/');
+            if (parts[1] !== verified.uid && parts[3] !== verified.uid) {
+              continue;
+            }
+          } else if (cleanPath.startsWith('friend_requests/')) {
+            if (
+              rawData.fromUid &&
+              rawData.toUid &&
+              String(rawData.fromUid) !== verified.uid &&
+              String(rawData.toUid) !== verified.uid
+            ) {
+              continue;
+            }
+          }
+
+          const materialized: Record<string, any> = {};
+          const firestoreMirror: Record<string, any> = {};
+          for (const [k, v] of Object.entries(rawData)) {
+            if (v === '__SERVER_TIMESTAMP__') {
+              materialized[k] = { seconds: nowSec };
+              firestoreMirror[k] = SERVER_TIMESTAMP_SENTINEL;
+            } else {
+              materialized[k] = v;
+              firestoreMirror[k] = v;
+            }
+          }
+
+          const existing = relayDocs.get(cleanPath)?.data || {};
+          const merged = op === 'update' ? { ...existing, ...materialized } : materialized;
+          relayDocs.set(cleanPath, { data: merged, updatedAtMs: nowMs });
+          applied += 1;
+          mirrorOps.push({ op, path: cleanPath, data: firestoreMirror });
+
+          if (relayDocs.size > 4000) {
+            const oldestKey = relayDocs.keys().next().value;
+            if (oldestKey) relayDocs.delete(oldestKey);
+          }
+        }
+
+        // Non-blocking background mirror to Firestore REST Admin if configured
+        if (mirrorOps.length > 0) {
+          void getAdminContext(env, deps)
+            .then(async ({ db }) => {
+              for (const m of mirrorOps) {
+                if (m.op === 'update') {
+                  await db.setDoc(m.path, m.data, Object.keys(m.data)).catch(() => {});
+                } else {
+                  await db.setDoc(m.path, m.data).catch(() => {});
+                }
+              }
+            })
+            .catch(() => {});
+        }
+
+        return jsonResponse({ ok: true, applied, mode: 'mender_relay', ts: nowMs });
+      }
+
+      // POST /api/relay/read
+      const colPath = String(body.collectionPath || '').replace(/^\/+|\/+$/g, '');
+      if (!isAllowedRelayCollection(colPath)) {
+        return jsonResponse({ error: 'Недопустимый путь коллекции' }, 400);
+      }
+      const maxDocs = Math.min(200, Math.max(1, Number(body.limit || 100)));
+      const prefix = `${colPath}/`;
+      const matched: Array<{ data: Record<string, any>; updatedAtMs: number }> = [];
+
+      relayDocs.forEach((entry, docPath) => {
+        if (docPath.startsWith(prefix) && !docPath.slice(prefix.length).includes('/')) {
+          matched.push(entry);
+        }
+      });
+
+      matched.sort((a, b) => {
+        const tsA = Number(a.data?.createdAt?.seconds || a.data?.updatedAt?.seconds || 0) * 1000 || a.updatedAtMs;
+        const tsB = Number(b.data?.createdAt?.seconds || b.data?.updatedAt?.seconds || 0) * 1000 || b.updatedAtMs;
+        return tsA - tsB;
+      });
+
+      let docsOut = matched.slice(-maxDocs).map(m => m.data);
+
+      // If memory cache has nothing yet, attempt a quick non-hanging Firestore REST warmup
+      if (docsOut.length === 0) {
+        try {
+          const { db } = await Promise.race([
+            getAdminContext(env, deps),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+          ]);
+          const fetched = await Promise.race([
+            db.runStructuredQuery(colPath, undefined, undefined, undefined, maxDocs),
+            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+          ]);
+          if (Array.isArray(fetched) && fetched.length > 0) {
+            docsOut = fetched;
+          }
+        } catch {
+          // Return empty fast when Firestore is degraded
+        }
+      }
+
+      return jsonResponse({ ok: true, docs: docsOut, mode: 'mender_relay' });
     }
 
     return jsonResponse({ error: 'Неизвестный API-маршрут' }, 404);

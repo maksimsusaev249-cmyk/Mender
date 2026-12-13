@@ -16,6 +16,7 @@ import { useCommunities } from '../../context/CommunityContext';
 import {
   CommunityPostingPolicy,
   CommunityInvitePolicy,
+  CommunityClientMessagingPolicy,
   CommunityVisibility,
 } from '../../types';
 import {
@@ -49,6 +50,8 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
   const [visibility, setVisibility] = useState<CommunityVisibility>('public');
   const [postingPolicy, setPostingPolicy] = useState<CommunityPostingPolicy>('owner_admins');
   const [invitePolicy, setInvitePolicy] = useState<CommunityInvitePolicy>('members');
+  const [clientMessagingPolicy, setClientMessagingPolicy] =
+    useState<CommunityClientMessagingPolicy>('all');
   const [preModerationEnabled, setPreModerationEnabled] = useState(false);
   const [commentsEnabled, setCommentsEnabled] = useState(true);
   const [reactionsEnabled, setReactionsEnabled] = useState(true);
@@ -143,6 +146,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
         visibility,
         postingPolicy,
         invitePolicy,
+        clientMessagingPolicy,
         preModerationEnabled,
         commentsEnabled,
         reactionsEnabled,
@@ -424,6 +428,35 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                     <option value="owner_admins">Только администраторы</option>
                     <option value="members">Все участники</option>
                   </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#18191C] mb-1.5">
+                  Кто может писать в сообщество (личные сообщения)
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {(
+                    [
+                      { id: 'all', label: 'Все', desc: 'Любой пользователь' },
+                      { id: 'subscribers', label: 'Подписчики', desc: 'Только участники' },
+                      { id: 'nobody', label: 'Никто', desc: 'Сообщения отключены' },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setClientMessagingPolicy(opt.id)}
+                      className={`p-2.5 rounded-xl border text-left cursor-pointer transition-colors ${
+                        clientMessagingPolicy === opt.id
+                          ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                          : 'bg-[#F7F9FC] border-[#ECEFF4] text-[#18191C] hover:bg-[#F3F5F8]'
+                      }`}
+                    >
+                      <div className="text-xs font-bold">{opt.label}</div>
+                      <div className="text-[10.5px] text-[#717B8C] mt-0.5">{opt.desc}</div>
+                    </button>
+                  ))}
                 </div>
               </div>
 

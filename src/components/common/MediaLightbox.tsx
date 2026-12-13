@@ -62,7 +62,7 @@ export const MediaLightbox: React.FC<MediaLightboxProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[220] bg-black/92 backdrop-blur-sm flex flex-col items-center justify-between p-3 sm:p-5 select-none"
+      className="fixed inset-0 z-[10050] bg-black/92 backdrop-blur-sm flex flex-col items-center justify-between p-3 sm:p-5 select-none"
       onClick={onClose}
       role="dialog"
       aria-modal="true"

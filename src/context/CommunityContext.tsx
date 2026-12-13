@@ -39,9 +39,12 @@ import {
   CommunityVisibility,
   CommunityPostingPolicy,
   CommunityInvitePolicy,
+  CommunityClientMessagingPolicy,
   CommunityPoll,
   CommunityClientThread,
   CommunityClientMessage,
+  MessageMediaItem,
+  MessageType,
   UserPublic,
 } from '../types';
 import {
@@ -51,9 +54,22 @@ import {
   validateCommunityHandleAndName,
 } from '../data/communityCategories';
 import { resolveApiUrl } from '../utils/api';
-import { uploadMediaFile } from '../utils/media';
+import {
+  uploadMediaFile,
+  saveLocalMediaBlobForOffline,
+  compressImageToDataUrl,
+} from '../utils/media';
 import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
 import { playNotificationTone, NotificationToneId } from '../utils/soundEffects';
+import {
+  getBackendMode,
+  subscribeBackendMode,
+  markFirebaseLatency,
+  markFirebaseFailure,
+  isFirebaseDegradedError,
+  relayWriteBatch,
+  relayReadCollection,
+} from '../utils/serverFailover';
 
 export const CLIENT_DIALOG_PREFIX = 'client_comm:';
 
@@ -105,6 +121,17 @@ export interface ClientDialogSummary {
   updatedAtMs: number;
 }
 
+export interface SendClientMessagePayload {
+  content: string;
+  type?: MessageType;
+  mediaBlobOrFile?: Blob | File | null;
+  mediaItems?: { file: File; type: 'image' | 'video' }[];
+  mediaUrl?: string;
+  mediaName?: string;
+  mediaSize?: number;
+  duration?: number;
+}
+
 export interface CreateCommunityInput {
   name: string;
   handle: string;
@@ -117,6 +144,7 @@ export interface CreateCommunityInput {
   visibility: CommunityVisibility;
   postingPolicy: CommunityPostingPolicy;
   invitePolicy: CommunityInvitePolicy;
+  clientMessagingPolicy?: CommunityClientMessagingPolicy;
   preModerationEnabled: boolean;
   commentsEnabled: boolean;
   reactionsEnabled: boolean;
@@ -142,6 +170,7 @@ export interface UpdateCommunitySettingsInput {
   visibility?: CommunityVisibility;
   postingPolicy?: CommunityPostingPolicy;
   invitePolicy?: CommunityInvitePolicy;
+  clientMessagingPolicy?: CommunityClientMessagingPolicy;
   preModerationEnabled?: boolean;
   commentsEnabled?: boolean;
   reactionsEnabled?: boolean;
@@ -288,7 +317,7 @@ interface CommunityContextType {
   sendCommunityClientMessage: (
     communityId: string,
     clientId: string,
-    content: string,
+    payload: string | SendClientMessagePayload,
     asStaff?: boolean
   ) => Promise<void>;
   markCommunityClientThreadRead: (
@@ -977,7 +1006,48 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       () => {}
     );
-    return () => unsub();
+
+    let active = true;
+    let relayTimer: number | null = null;
+    const pollRelay = async () => {
+      if (!active) return;
+      const relayDocs = await relayReadCollection<CommunityClientMessage>(
+        `communities/${selectedCommunityId}/client_threads/${activeClientThreadId}/messages`,
+        200
+      );
+      if (!active || relayDocs.length === 0) return;
+      setActiveClientMessages((prev) => {
+        const map = new Map<string, CommunityClientMessage>();
+        prev.forEach((m) => map.set(m.messageId, m));
+        relayDocs.forEach((m) => {
+          if (m?.messageId) map.set(m.messageId, m);
+        });
+        return Array.from(map.values()).sort((a, b) => {
+          const msA = getTimestampMs(a.createdAt);
+          const msB = getTimestampMs(b.createdAt);
+          if (msA !== msB) return msA - msB;
+          return a.messageId.localeCompare(b.messageId);
+        });
+      });
+    };
+    const syncMode = (mode: 'firebase' | 'server_failover') => {
+      if (mode === 'server_failover') {
+        void pollRelay();
+        if (relayTimer === null) relayTimer = window.setInterval(() => void pollRelay(), 2200);
+      } else if (relayTimer !== null) {
+        window.clearInterval(relayTimer);
+        relayTimer = null;
+      }
+    };
+    syncMode(getBackendMode());
+    const unsubMode = subscribeBackendMode(syncMode);
+
+    return () => {
+      active = false;
+      unsubMode();
+      if (relayTimer !== null) window.clearInterval(relayTimer);
+      unsub();
+    };
   }, [authReady, uid, selectedCommunityId, activeClientThreadId]);
 
   const communitiesById = useMemo(() => {
@@ -1329,7 +1399,48 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       },
       () => {}
     );
-    return () => unsub();
+
+    let active = true;
+    let relayTimer: number | null = null;
+    const pollRelay = async () => {
+      if (!active) return;
+      const relayDocs = await relayReadCollection<CommunityClientMessage>(
+        `communities/${communityId}/client_threads/${clientId}/messages`,
+        200
+      );
+      if (!active || relayDocs.length === 0) return;
+      setActiveClientDialogMessages((prev) => {
+        const map = new Map<string, CommunityClientMessage>();
+        prev.forEach((m) => map.set(m.messageId, m));
+        relayDocs.forEach((m) => {
+          if (m?.messageId) map.set(m.messageId, m);
+        });
+        return Array.from(map.values()).sort((a, b) => {
+          const msA = getTimestampMs(a.createdAt);
+          const msB = getTimestampMs(b.createdAt);
+          if (msA !== msB) return msA - msB;
+          return a.messageId.localeCompare(b.messageId);
+        });
+      });
+    };
+    const syncMode = (mode: 'firebase' | 'server_failover') => {
+      if (mode === 'server_failover') {
+        void pollRelay();
+        if (relayTimer === null) relayTimer = window.setInterval(() => void pollRelay(), 2200);
+      } else if (relayTimer !== null) {
+        window.clearInterval(relayTimer);
+        relayTimer = null;
+      }
+    };
+    syncMode(getBackendMode());
+    const unsubMode = subscribeBackendMode(syncMode);
+
+    return () => {
+      active = false;
+      unsubMode();
+      if (relayTimer !== null) window.clearInterval(relayTimer);
+      unsub();
+    };
   }, [authReady, uid, parsedActiveDialog?.communityId, parsedActiveDialog?.clientId]);
 
   const appendAuditLog = useCallback(
@@ -1457,6 +1568,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           visibility: input.visibility,
           postingPolicy: input.postingPolicy,
           invitePolicy: input.invitePolicy,
+          clientMessagingPolicy: input.clientMessagingPolicy || 'all',
           preModerationEnabled: input.preModerationEnabled,
           commentsEnabled: input.commentsEnabled,
           reactionsEnabled: input.reactionsEnabled,
@@ -1503,6 +1615,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         visibility: input.visibility,
         postingPolicy: input.postingPolicy,
         invitePolicy: input.invitePolicy,
+        clientMessagingPolicy: input.clientMessagingPolicy || 'all',
         preModerationEnabled: input.preModerationEnabled,
         commentsEnabled: input.commentsEnabled,
         reactionsEnabled: input.reactionsEnabled,
@@ -2212,6 +2325,9 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       if (patch.visibility !== undefined) nextPatch.visibility = patch.visibility;
       if (patch.postingPolicy !== undefined) nextPatch.postingPolicy = patch.postingPolicy;
       if (patch.invitePolicy !== undefined) nextPatch.invitePolicy = patch.invitePolicy;
+      if (patch.clientMessagingPolicy !== undefined) {
+        nextPatch.clientMessagingPolicy = patch.clientMessagingPolicy;
+      }
       if (patch.preModerationEnabled !== undefined) {
         nextPatch.preModerationEnabled = patch.preModerationEnabled;
       }
@@ -2445,81 +2561,409 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
   );
 
   const sendCommunityClientMessage = useCallback(
-    async (communityId: string, clientId: string, content: string, asStaff = false) => {
+    async (
+      communityId: string,
+      clientId: string,
+      payload: string | SendClientMessagePayload,
+      asStaff = false
+    ) => {
       if (!firebaseUser || !profile) {
         throw new Error('Требуется вход в аккаунт.');
       }
-      const cleanContent = content.trim().slice(0, 2000);
-      if (!cleanContent) return;
+
+      const normalized: SendClientMessagePayload =
+        typeof payload === 'string' ? { content: payload, type: 'text' } : payload;
+
+      const filesToUpload = Array.isArray(normalized.mediaItems)
+        ? normalized.mediaItems.slice(0, 10)
+        : [];
+      const hasAlbum = filesToUpload.length > 0;
+      const requestedType: MessageType =
+        normalized.type ||
+        (hasAlbum
+          ? filesToUpload.some((m) => m.type === 'image')
+            ? 'image'
+            : 'video'
+          : 'text');
+
+      if (!asStaff) {
+        let comm = communitiesById.get(communityId) || null;
+        if (!comm) {
+          const commSnap = await getDoc(doc(db, 'communities', communityId)).catch(() => null);
+          if (commSnap?.exists()) comm = commSnap.data() as Community;
+        }
+        const policy = comm?.clientMessagingPolicy || 'all';
+        const isCommunityMember =
+          Boolean(myRolesByCommunity[communityId]) || comm?.ownerId === firebaseUser.uid;
+        if (policy === 'nobody') {
+          throw new Error('Администрация сообщества отключила личные сообщения.');
+        }
+        if (policy === 'subscribers' && !isCommunityMember) {
+          throw new Error('Писать в это сообщество могут только его подписчики.');
+        }
+      }
+
+      const rawText = (normalized.content || '').trim().slice(0, 2000);
+      const hasAnyMedia =
+        hasAlbum || Boolean(normalized.mediaBlobOrFile) || Boolean(normalized.mediaUrl);
+      if (!rawText && !hasAnyMedia) return;
+
+      const msgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+      let mediaUrl = (normalized.mediaUrl || '').trim();
+      let mediaItems: MessageMediaItem[] | undefined;
+      let finalType: MessageType = requestedType;
+
+      const attachedName =
+        normalized.mediaName ||
+        (normalized.mediaBlobOrFile instanceof File
+          ? normalized.mediaBlobOrFile.name
+          : finalType === 'file'
+          ? rawText.slice(0, 120) || 'document'
+          : '');
+      const attachedSize =
+        normalized.mediaSize ??
+        (normalized.mediaBlobOrFile ? normalized.mediaBlobOrFile.size : undefined);
+
+      const isGif =
+        Boolean(normalized.mediaBlobOrFile?.type === 'image/gif') ||
+        /\.gif$/i.test(attachedName) ||
+        mediaUrl.startsWith('data:image/gif') ||
+        (finalType === 'image' && mediaUrl.startsWith('data:image/svg+xml'));
+
+      if (hasAlbum) {
+        const perFileMaxChars = Math.min(
+          550000,
+          Math.floor(580000 / Math.max(1, filesToUpload.length))
+        );
+        const uploaded = await Promise.all(
+          filesToUpload.map(async (item, idx) => {
+            const fname =
+              item.file.name ||
+              (item.type === 'video' ? `video_${idx}.mp4` : `photo_${idx}.jpg`);
+            const itemIsGif =
+              item.file.type === 'image/gif' || /\.gif$/i.test(fname);
+            const fallbackMime =
+              item.type === 'video'
+                ? 'video/mp4'
+                : itemIsGif
+                ? 'image/gif'
+                : 'image/jpeg';
+            await saveLocalMediaBlobForOffline(
+              `${msgId}_${idx}`,
+              item.file,
+              fallbackMime
+            ).catch(() => '');
+            const url = await uploadMediaFile(
+              item.file,
+              firebaseUser.uid,
+              'messages',
+              fname,
+              perFileMaxChars
+            );
+            return {
+              url: url.slice(0, 800000),
+              type: item.type,
+              name: fname.slice(0, 255),
+              size: item.file.size || 0,
+            } as MessageMediaItem;
+          })
+        );
+        if (uploaded.length === 1) {
+          mediaUrl = uploaded[0]?.url || '';
+          finalType = uploaded[0]?.type === 'video' ? 'video' : 'image';
+        } else {
+          mediaItems = uploaded;
+          finalType = uploaded.some((u) => u.type === 'image') ? 'image' : 'video';
+          const firstUrl = uploaded[0]?.url || '';
+          mediaUrl = firstUrl.startsWith('http') ? firstUrl : '';
+        }
+      } else if (!mediaUrl && normalized.mediaBlobOrFile) {
+        const folder =
+          finalType === 'voice'
+            ? 'voice'
+            : finalType === 'video_circle'
+            ? 'video_circles'
+            : finalType === 'file'
+            ? 'documents'
+            : 'messages';
+        const fallbackMime =
+          finalType === 'image'
+            ? isGif
+              ? 'image/gif'
+              : 'image/jpeg'
+            : finalType === 'sticker'
+            ? 'image/webp'
+            : finalType === 'voice'
+            ? 'audio/webm'
+            : finalType === 'file'
+            ? 'application/octet-stream'
+            : 'video/mp4';
+        await saveLocalMediaBlobForOffline(
+          msgId,
+          normalized.mediaBlobOrFile,
+          fallbackMime
+        ).catch(() => '');
+        let precomputed = '';
+        if (finalType === 'image' && !isGif && normalized.mediaBlobOrFile.size > 0) {
+          precomputed = await compressImageToDataUrl(
+            normalized.mediaBlobOrFile,
+            1080,
+            0.76,
+            280000
+          );
+        }
+        mediaUrl = await uploadMediaFile(
+          normalized.mediaBlobOrFile,
+          firebaseUser.uid,
+          folder,
+          attachedName || `${finalType}_${Date.now()}`,
+          760000,
+          precomputed || undefined
+        );
+      }
+
+      const defaultContentLabel =
+        mediaItems && mediaItems.length > 1
+          ? `Медиаальбом (${mediaItems.length})`
+          : finalType === 'sticker'
+          ? 'Стикер'
+          : finalType === 'voice'
+          ? 'Голосовое сообщение'
+          : finalType === 'video_circle'
+          ? 'Видеокружочек'
+          : finalType === 'file'
+          ? attachedName || 'Документ'
+          : finalType === 'video'
+          ? 'Видеозапись'
+          : isGif
+          ? 'GIF'
+          : finalType === 'image'
+          ? 'Фотография'
+          : 'Сообщение';
+
+      const cleanContent = (rawText || defaultContentLabel).slice(0, 2000);
+
+      const previewText =
+        mediaItems && mediaItems.length > 1
+          ? rawText
+            ? `🖼️ ${rawText}`
+            : `🖼️ Медиаальбом (${mediaItems.length})`
+          : finalType === 'sticker'
+          ? `🎨 Стикер${rawText && rawText !== 'Стикер' ? `: ${rawText}` : ''}`
+          : finalType === 'voice'
+          ? '🎤 Голосовое сообщение'
+          : finalType === 'video_circle'
+          ? '📹 Видеокружочек'
+          : finalType === 'file'
+          ? `📎 ${attachedName || cleanContent}`
+          : finalType === 'video'
+          ? rawText
+            ? `🎥 ${rawText}`
+            : '🎥 Видеозапись'
+          : isGif
+          ? '🎬 GIF'
+          : finalType === 'image'
+          ? rawText
+            ? `📷 ${rawText}`
+            : '📷 Фотография'
+          : cleanContent;
 
       const threadRef = doc(db, 'communities', communityId, 'client_threads', clientId);
-      const msgId = `cmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const msgRef = doc(db, 'communities', communityId, 'client_threads', clientId, 'messages', msgId);
-      const existingSnap = await getDoc(threadRef).catch(() => null);
+      const msgRef = doc(
+        db,
+        'communities',
+        communityId,
+        'client_threads',
+        clientId,
+        'messages',
+        msgId
+      );
+      const existingSnap = await Promise.race([
+        getDoc(threadRef),
+        new Promise<null>((res) => setTimeout(() => res(null), 1800)),
+      ]).catch(() => null);
       const existingThread = existingSnap?.exists()
         ? (existingSnap.data() as CommunityClientThread)
-        : null;
+        : myClientThreadsByCommunity[communityId] ||
+          (staffThreadsByCommunity[communityId] || []).find((t) => t.clientId === clientId) ||
+          null;
 
-      const batch = writeBatch(db);
-      if (!existingThread) {
-        if (asStaff) {
-          throw new Error('Обращение клиента ещё не создано.');
+      const buildThreadDoc = (forRelay = false): Record<string, any> | null => {
+        const tsVal = forRelay ? '__SERVER_TIMESTAMP__' : serverTimestamp();
+        if (!existingThread) {
+          if (asStaff) return null;
+          return {
+            threadId: clientId,
+            communityId,
+            clientId,
+            clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
+            clientUsername: (profile.username || 'client').slice(0, 40),
+            clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+            status: 'open',
+            lastMessageText: previewText.slice(0, 1000),
+            lastMessageType: finalType,
+            lastMessageSenderId: firebaseUser.uid,
+            unreadByStaffCount: 1,
+            unreadByClientCount: 0,
+            createdAt: tsVal,
+            updatedAt: tsVal,
+          };
         }
-        batch.set(threadRef, {
-          threadId: clientId,
-          communityId,
-          clientId,
-          clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
-          clientUsername: (profile.username || 'client').slice(0, 40),
-          clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+        return {
           status: 'open',
-          lastMessageText: cleanContent.slice(0, 1000),
-          lastMessageSenderId: firebaseUser.uid,
-          unreadByStaffCount: 1,
-          unreadByClientCount: 0,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        batch.update(threadRef, {
-          status: 'open',
-          lastMessageText: cleanContent.slice(0, 1000),
+          lastMessageText: previewText.slice(0, 1000),
+          lastMessageType: finalType,
           lastMessageSenderId: firebaseUser.uid,
           ...(asStaff
             ? {
-                lastStaffResponderName: (profile.displayName || profile.username || 'Сотрудник').slice(0, 80),
+                lastStaffResponderName: (profile.displayName || profile.username || 'Сотрудник').slice(
+                  0,
+                  80
+                ),
                 unreadByStaffCount: 0,
-                unreadByClientCount: Math.min(9999, (existingThread.unreadByClientCount || 0) + 1),
+                unreadByClientCount: Math.min(
+                  9999,
+                  (existingThread.unreadByClientCount || 0) + 1
+                ),
               }
             : {
-                clientName: (profile.displayName || existingThread.clientName || 'Клиент').slice(0, 80),
-                clientUsername: (profile.username || existingThread.clientUsername || 'client').slice(0, 40),
-                clientAvatar: (profile.avatarUrl || existingThread.clientAvatar || '').slice(0, 2000),
-                unreadByStaffCount: Math.min(9999, (existingThread.unreadByStaffCount || 0) + 1),
+                clientName: (
+                  profile.displayName ||
+                  existingThread.clientName ||
+                  'Клиент'
+                ).slice(0, 80),
+                clientUsername: (
+                  profile.username ||
+                  existingThread.clientUsername ||
+                  'client'
+                ).slice(0, 40),
+                clientAvatar: (
+                  profile.avatarUrl ||
+                  existingThread.clientAvatar ||
+                  ''
+                ).slice(0, 2000),
+                unreadByStaffCount: Math.min(
+                  9999,
+                  (existingThread.unreadByStaffCount || 0) + 1
+                ),
                 unreadByClientCount: 0,
               }),
-          updatedAt: serverTimestamp(),
-        });
+          updatedAt: tsVal,
+        };
+      };
+
+      const buildMsgDoc = (forRelay = false): Record<string, any> => {
+        const tsVal = forRelay ? '__SERVER_TIMESTAMP__' : serverTimestamp();
+        const msgPayload: Record<string, any> = {
+          messageId: msgId,
+          threadId: clientId,
+          communityId,
+          senderId: firebaseUser.uid,
+          senderRole: asStaff ? 'staff' : 'client',
+          senderName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
+          senderAvatar: (profile.avatarUrl || '').slice(0, 2000),
+          type: finalType,
+          content: cleanContent,
+          createdAt: tsVal,
+        };
+        if (mediaUrl) msgPayload.mediaUrl = mediaUrl.slice(0, 800000);
+        if (mediaItems && mediaItems.length > 0) msgPayload.mediaItems = mediaItems;
+        if (attachedName && (finalType === 'file' || isGif)) {
+          msgPayload.mediaName = attachedName.slice(0, 255);
+        }
+        if (typeof attachedSize === 'number' && attachedSize >= 0 && finalType === 'file') {
+          msgPayload.mediaSize = Math.round(attachedSize);
+        }
+        if (
+          typeof normalized.duration === 'number' &&
+          normalized.duration > 0 &&
+          (finalType === 'voice' || finalType === 'video_circle')
+        ) {
+          msgPayload.duration = Math.max(1, Math.min(3600, Math.round(normalized.duration)));
+        }
+        return msgPayload;
+      };
+
+      const applyOptimisticClientMsg = () => {
+        const nowSec = Math.floor(Date.now() / 1000);
+        const localMsg: CommunityClientMessage = {
+          ...(buildMsgDoc(false) as CommunityClientMessage),
+          createdAt: { seconds: nowSec },
+        };
+        setActiveClientMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
+        setActiveClientDialogMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
+        if (!asStaff && uid && clientId === uid) {
+          rememberClientThreadCommunityId(communityId);
+        }
+      };
+
+      const sendViaRelay = async (): Promise<boolean> => {
+        const tDoc = buildThreadDoc(true);
+        if (!tDoc) throw new Error('Обращение клиента ещё не создано.');
+        const mDoc = buildMsgDoc(true);
+        const ok = await relayWriteBatch([
+          {
+            op: existingThread ? 'update' : 'set',
+            path: `communities/${communityId}/client_threads/${clientId}`,
+            data: tDoc,
+          },
+          {
+            op: 'set',
+            path: `communities/${communityId}/client_threads/${clientId}/messages/${msgId}`,
+            data: mDoc,
+          },
+        ]);
+        if (ok) applyOptimisticClientMsg();
+        return ok;
+      };
+
+      if (getBackendMode() === 'server_failover') {
+        const relayed = await sendViaRelay();
+        if (relayed) return;
       }
 
-      batch.set(msgRef, {
-        messageId: msgId,
-        threadId: clientId,
-        communityId,
-        senderId: firebaseUser.uid,
-        senderRole: asStaff ? 'staff' : 'client',
-        senderName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
-        senderAvatar: (profile.avatarUrl || '').slice(0, 2000),
-        content: cleanContent,
-        createdAt: serverTimestamp(),
-      });
+      const tDoc = buildThreadDoc(false);
+      if (!tDoc) {
+        throw new Error('Обращение клиента ещё не создано.');
+      }
 
-      await batch.commit();
+      const batch = writeBatch(db);
+      if (!existingThread) {
+        batch.set(threadRef, tDoc);
+      } else {
+        batch.update(threadRef, tDoc);
+      }
+      batch.set(msgRef, buildMsgDoc(false));
+
+      const startMs = performance.now();
+      try {
+        await Promise.race([
+          batch.commit(),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 2600)),
+        ]);
+        markFirebaseLatency(performance.now() - startMs);
+      } catch (err) {
+        if (isFirebaseDegradedError(err)) {
+          markFirebaseFailure(err);
+          const relayed = await sendViaRelay();
+          if (relayed) return;
+        }
+        throw err;
+      }
+
       if (!asStaff && uid && clientId === uid) {
         rememberClientThreadCommunityId(communityId);
       }
     },
-    [firebaseUser, profile, uid, rememberClientThreadCommunityId]
+    [
+      firebaseUser,
+      profile,
+      uid,
+      communitiesById,
+      myRolesByCommunity,
+      rememberClientThreadCommunityId,
+    ]
   );
 
   const markCommunityClientThreadRead = useCallback(

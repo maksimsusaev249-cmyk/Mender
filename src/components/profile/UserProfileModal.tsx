@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -17,8 +17,9 @@ import {
   Trash2,
   Lock,
   ArrowLeft,
+  Users,
 } from 'lucide-react';
-import { Post, PostComment, Chat } from '../../types';
+import { Post, PostComment, Chat, UserConnection, FriendsPrivacyLevel } from '../../types';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { Avatar } from '../common/Avatar';
 
@@ -43,20 +44,21 @@ export const UserProfileModal: React.FC = () => {
     setActiveTab,
     startCall,
     chats,
+    usersDirectory,
+    openUserProfile,
   } = useChat();
 
   const {
     profile,
     isSubscribed,
-    toggleSubscription,
     isUserBlocked,
     blockUser,
     unblockUser,
     getFriendStatus,
-    sendFriendRequest,
-    acceptFriendRequest,
+    subscribeBackAndBefriend,
     cancelFriendRequest,
     removeFriend,
+    fetchUserConnections,
   } = useAuth();
 
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
@@ -65,6 +67,53 @@ export const UserProfileModal: React.FC = () => {
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
   const [editingCommentText, setEditingCommentText] = useState('');
   const [photoLightbox, setPhotoLightbox] = useState<{ url: string; title: string } | null>(null);
+  const [connectionsModalTab, setConnectionsModalTab] = useState<'friends' | 'followers' | null>(null);
+  const [connectionsReloadTick, setConnectionsReloadTick] = useState(0);
+  const [connectionsState, setConnectionsState] = useState<{
+    friends: UserConnection[];
+    followers: UserConnection[];
+    hiddenByPrivacy: boolean;
+    privacy: FriendsPrivacyLevel;
+    loading: boolean;
+  }>({
+    friends: [],
+    followers: [],
+    hiddenByPrivacy: false,
+    privacy: 'everyone',
+    loading: false,
+  });
+
+  const viewedUid = viewedUserProfile?.uid;
+  const viewedPrivacyFriends = viewedUserProfile?.privacyFriends;
+  const currentFriendStatusForEffect = viewedUid ? getFriendStatus(viewedUid) : 'none';
+  const currentSubscribedForEffect = viewedUid ? isSubscribed(viewedUid) : false;
+
+  useEffect(() => {
+    if (!viewedUserProfile) return;
+    let cancelled = false;
+    setConnectionsState(prev => ({ ...prev, loading: true }));
+    void fetchUserConnections(viewedUserProfile).then(res => {
+      if (cancelled) return;
+      setConnectionsState({
+        friends: res.friends,
+        followers: res.followers,
+        hiddenByPrivacy: res.hiddenByPrivacy,
+        privacy: res.privacy,
+        loading: false,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    viewedUid,
+    viewedPrivacyFriends,
+    currentFriendStatusForEffect,
+    currentSubscribedForEffect,
+    connectionsReloadTick,
+    fetchUserConnections,
+    viewedUserProfile,
+  ]);
 
   if (!viewedUserProfile) return null;
 
@@ -273,6 +322,39 @@ export const UserProfileModal: React.FC = () => {
 
                   {/* Counters */}
                   <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 mt-3 pt-2.5 border-t border-[#F2F3F5] text-xs text-[#818C99]">
+                    {connectionsState.hiddenByPrivacy && !isMe ? (
+                      <button
+                        type="button"
+                        onClick={() => setConnectionsModalTab('friends')}
+                        className="inline-flex items-center gap-1 text-[#717B8C] hover:text-[#0077FF] cursor-pointer"
+                      >
+                        <Lock className="w-3.5 h-3.5 text-[#0077FF]" />
+                        <span>Друзья и подписчики скрыты</span>
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setConnectionsModalTab('friends')}
+                          className="hover:text-[#0077FF] cursor-pointer transition-colors"
+                        >
+                          <strong className="text-[#19191A] font-bold">
+                            {connectionsState.friends.length}
+                          </strong>{' '}
+                          друзей
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConnectionsModalTab('followers')}
+                          className="hover:text-[#0077FF] cursor-pointer transition-colors"
+                        >
+                          <strong className="text-[#19191A] font-bold">
+                            {connectionsState.followers.length}
+                          </strong>{' '}
+                          подписчиков
+                        </button>
+                      </>
+                    )}
                     {isPrivateRestricted ? (
                       <span className="inline-flex items-center gap-1 text-[#717B8C]">
                         <Lock className="w-3.5 h-3.5 text-[#0077FF]" />
@@ -307,23 +389,23 @@ export const UserProfileModal: React.FC = () => {
                   {/* Unified Relationship Action (single button based on mode) */}
                   <button
                     type="button"
-                    onClick={() => {
+                    onClick={async () => {
                       if (friendStatus === 'friends') {
-                        void removeFriend(viewedUserProfile.uid);
-                      } else if (friendStatus === 'incoming_pending') {
-                        void acceptFriendRequest(viewedUserProfile.uid);
+                        await removeFriend(viewedUserProfile.uid);
+                      } else if (friendStatus === 'incoming_pending' || friendStatus === 'declined') {
+                        await subscribeBackAndBefriend(viewedUserProfile);
                       } else if (friendStatus === 'outgoing_pending') {
-                        void cancelFriendRequest(viewedUserProfile.uid);
+                        await cancelFriendRequest(viewedUserProfile.uid);
                       } else {
-                        void sendFriendRequest(viewedUserProfile);
-                        if (!subscribed) void toggleSubscription(viewedUserProfile.uid, 'user');
+                        await subscribeBackAndBefriend(viewedUserProfile);
                       }
+                      setConnectionsReloadTick(t => t + 1);
                     }}
                     className={`w-full py-2 px-3 rounded-[8px] border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                       friendStatus === 'friends'
                         ? 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-red-50 hover:border-red-200 hover:text-red-600'
-                        : friendStatus === 'incoming_pending'
-                        ? 'bg-[#E5EBF1] border-[#B8D9FF] text-[#0077FF]'
+                        : friendStatus === 'incoming_pending' || friendStatus === 'declined'
+                        ? 'bg-[#E5EBF1] border-[#B8D9FF] text-[#0077FF] hover:bg-[#DCEBFF]'
                         : 'bg-[#EDEFEF] hover:bg-[#E2E5E8] border-[#E1E3E6] text-[#2C3138]'
                     }`}
                   >
@@ -332,15 +414,22 @@ export const UserProfileModal: React.FC = () => {
                         <UserCheck className="w-3.5 h-3.5 shrink-0" />
                         <span>В друзьях</span>
                       </>
-                    ) : friendStatus === 'incoming_pending' ? (
+                    ) : friendStatus === 'incoming_pending' || friendStatus === 'declined' ? (
                       <>
                         <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>Принять в друзья</span>
+                        <span>
+                          {friendStatus === 'declined' ? 'Стать другом' : 'Принять в друзья'}
+                        </span>
                       </>
                     ) : friendStatus === 'outgoing_pending' ? (
                       <>
                         <Clock className="w-3.5 h-3.5 shrink-0" />
-                        <span>Заявка отправлена</span>
+                        <span>
+                          {(viewedUserProfile.relationshipMode ||
+                            localStorage.getItem('mender_relationship_mode')) === 'subscribers'
+                            ? 'Вы подписаны'
+                            : 'Заявка отправлена'}
+                        </span>
                       </>
                     ) : (
                       <>
@@ -397,14 +486,18 @@ export const UserProfileModal: React.FC = () => {
                   Пользователь @{viewedUserProfile.username} скрыл свои публикации и папки от посторонних. Добавьтесь в друзья, чтобы видеть записи на стене.
                 </p>
               </div>
-              {friendStatus === 'incoming_pending' ? (
+              {friendStatus === 'incoming_pending' || friendStatus === 'declined' ? (
                 <button
                   type="button"
-                  onClick={() => void acceptFriendRequest(viewedUserProfile.uid)}
+                  onClick={() => void subscribeBackAndBefriend(viewedUserProfile)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
                 >
                   <Check className="w-4 h-4" />
-                  <span>Принять заявку в друзья</span>
+                  <span>
+                    {friendStatus === 'declined'
+                      ? 'Подписаться в ответ · Стать другом'
+                      : 'Принять заявку в друзья'}
+                  </span>
                 </button>
               ) : friendStatus === 'outgoing_pending' ? (
                 <div className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#F2F3F5] text-xs font-semibold text-[#717B8C]">
@@ -414,7 +507,7 @@ export const UserProfileModal: React.FC = () => {
               ) : (
                 <button
                   type="button"
-                  onClick={() => void sendFriendRequest(viewedUserProfile)}
+                  onClick={() => void subscribeBackAndBefriend(viewedUserProfile)}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
                 >
                   <UserPlus className="w-4 h-4" />
@@ -672,6 +765,127 @@ export const UserProfileModal: React.FC = () => {
           )}
         </div>
       </div>
+      {connectionsModalTab !== null && (
+        <div
+          className="fixed inset-0 z-[65] bg-black/55 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setConnectionsModalTab(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[80vh]"
+          >
+            <div className="px-4 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between bg-[#F7F8FA]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Users className="w-4 h-4 text-[#0077FF] shrink-0" />
+                <span className="text-sm font-bold text-[#19191A] truncate">
+                  {viewedUserProfile.displayName}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setConnectionsModalTab(null)}
+                className="p-1.5 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {!connectionsState.hiddenByPrivacy || isMe ? (
+              <>
+                <div className="px-4 pt-3 pb-2 border-b border-[#F2F3F5] flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setConnectionsModalTab('friends')}
+                    className={`flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                      connectionsModalTab === 'friends'
+                        ? 'bg-[#0077FF] text-white'
+                        : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7E8]'
+                    }`}
+                  >
+                    Друзья ({connectionsState.friends.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConnectionsModalTab('followers')}
+                    className={`flex-1 py-2 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                      connectionsModalTab === 'followers'
+                        ? 'bg-[#0077FF] text-white'
+                        : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7E8]'
+                    }`}
+                  >
+                    Подписчики ({connectionsState.followers.length})
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto p-3 space-y-2">
+                  {(connectionsModalTab === 'friends'
+                    ? connectionsState.friends
+                    : connectionsState.followers
+                  ).length === 0 ? (
+                    <div className="py-8 text-center text-xs text-[#818C99]">
+                      {connectionsModalTab === 'friends'
+                        ? 'Список друзей пока пуст'
+                        : 'Список подписчиков пока пуст'}
+                    </div>
+                  ) : (
+                    (connectionsModalTab === 'friends'
+                      ? connectionsState.friends
+                      : connectionsState.followers
+                    ).map(conn => {
+                      const foundUser = usersDirectory.find(u => u.uid === conn.peerUid);
+                      return (
+                        <button
+                          key={`${conn.relation}_${conn.peerUid}`}
+                          type="button"
+                          onClick={() => {
+                            setConnectionsModalTab(null);
+                            openUserProfile(foundUser || conn.peerUid);
+                          }}
+                          className="w-full p-2.5 rounded-xl bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#E1E3E6] flex items-center gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <Avatar
+                            src={foundUser?.avatarUrl || conn.avatarUrl}
+                            name={foundUser?.displayName || conn.displayName}
+                            className="w-10 h-10 rounded-full shrink-0 border border-[#E1E3E6]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-[#19191A] truncate">
+                              {foundUser?.displayName || conn.displayName}
+                            </div>
+                            <div className="text-[11px] text-[#818C99] truncate">
+                              @{foundUser?.username || conn.username}
+                            </div>
+                          </div>
+                          <span className="text-[11px] font-semibold text-[#0077FF] shrink-0">
+                            {conn.relation === 'friend' ? 'Друг' : 'Подписчик'}
+                          </span>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+              </>
+            ) : (
+              <div className="p-6 text-center space-y-2.5">
+                <div className="w-11 h-11 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                  <Lock className="w-5 h-5" />
+                </div>
+                <div className="text-sm font-bold text-[#19191A]">
+                  Список друзей и подписчиков скрыт
+                </div>
+                <p className="text-xs text-[#717B8C] leading-relaxed">
+                  {connectionsState.privacy === 'friends'
+                    ? 'Пользователь разрешил просмотр друзей и подписчиков только своим друзьям.'
+                    : connectionsState.privacy === 'friends_and_followers'
+                    ? 'Пользователь разрешил просмотр списка только друзьям и подписчикам.'
+                    : 'Пользователь скрыл список своих друзей и подписчиков от всех.'}
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {photoLightbox && (
         <div
           className="fixed inset-0 z-[70] bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4"

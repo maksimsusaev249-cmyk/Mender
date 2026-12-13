@@ -7,17 +7,18 @@ import {
   CheckCheck,
   CheckCircle2,
   ExternalLink,
-  Loader2,
   Lock,
-  Send,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { useCommunities } from '../../context/CommunityContext';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { Avatar } from '../common/Avatar';
+import { MediaLightbox } from '../common/MediaLightbox';
+import { ClientMediaMessage } from './ClientMediaMessage';
+import { ClientDialogComposer, ClientDialogSendPayload } from './ClientDialogComposer';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
-import { renderRichText } from '../../utils/richText';
 import { clearChatDraft, getChatDraft, saveChatDraft } from '../../utils/offlineSync';
 
 const getTimestampMs = (ts?: any): number => {
@@ -83,6 +84,9 @@ export const ClientDialogWindow: React.FC = () => {
     setCommunityClientThreadStatus,
     markCommunityClientThreadRead,
     setSelectedCommunityId,
+    myRolesByCommunity,
+    joinCommunity,
+    requestJoinCommunity,
   } = useCommunities();
   const { getEffectiveWallpaper, setActiveTab, openUserProfile, usersDirectory } = useChat();
   const { profile } = useAuth();
@@ -90,13 +94,14 @@ export const ClientDialogWindow: React.FC = () => {
   const [draft, setDraft] = useState('');
   const [sending, setSending] = useState(false);
   const [statusBusy, setStatusBusy] = useState(false);
+  const [joinBusy, setJoinBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [lightboxState, setLightboxState] = useState<{ urls: string[]; index: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const dialogId = activeClientDialog?.dialogId || '';
 
-  // Restore saved draft when switching between client dialogs
   useEffect(() => {
     if (!dialogId) {
       setDraft('');
@@ -109,7 +114,6 @@ export const ClientDialogWindow: React.FC = () => {
     }, 40);
   }, [dialogId, profile?.uid]);
 
-  // Keep draft synced locally per dialogId
   useEffect(() => {
     if (!dialogId) return;
     if (draft) {
@@ -119,7 +123,6 @@ export const ClientDialogWindow: React.FC = () => {
     }
   }, [dialogId, draft, profile?.uid]);
 
-  // Mark thread read while open if unread count is positive
   useEffect(() => {
     if (!activeClientDialog || activeClientDialog.unreadCount <= 0) return;
     void markCommunityClientThreadRead(
@@ -136,24 +139,21 @@ export const ClientDialogWindow: React.FC = () => {
     markCommunityClientThreadRead,
   ]);
 
-  // Auto-scroll to bottom on dialog switch or new messages
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [dialogId, activeClientDialogMessages.length]);
 
-  // Escape returns to chat list just like standard ChatWindow
   useEffect(() => {
     if (!dialogId) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !lightboxState) {
         closeClientDialog();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [dialogId, closeClientDialog]);
+  }, [dialogId, closeClientDialog, lightboxState]);
 
-  // Compute read/delivered status for outgoing messages based on unread counter on the thread
   const readStatusByMessageId = useMemo(() => {
     const result: Record<string, 'sent' | 'read'> = {};
     if (!activeClientDialog) return result;
@@ -181,8 +181,18 @@ export const ClientDialogWindow: React.FC = () => {
 
   const isStaff = activeClientDialog.viewerRole === 'staff';
   const isClosed = activeClientDialog.status === 'closed';
-  const communityName = activeClientDialog.community?.name || 'Сообщество';
+  const community = activeClientDialog.community;
+  const communityName = community?.name || 'Сообщество';
   const clientProfile = usersDirectory.find((u) => u.uid === activeClientDialog.clientId);
+
+  const messagingPolicy = community?.clientMessagingPolicy || 'all';
+  const isCommunitySubscriber = Boolean(
+    myRolesByCommunity[activeClientDialog.communityId] ||
+      (profile?.uid && community?.ownerId === profile.uid)
+  );
+  const isBlockedByPolicy =
+    !isStaff &&
+    (messagingPolicy === 'nobody' || (messagingPolicy === 'subscribers' && !isCommunitySubscriber));
 
   const wpConfig = getEffectiveWallpaper('global');
   const builtinWp = MENDER_WALLPAPERS.find((w) => w.id === wpConfig?.wallpaperId);
@@ -202,10 +212,8 @@ export const ClientDialogWindow: React.FC = () => {
   const posX = wpConfig ? wpConfig.posX : 0;
   const posY = wpConfig ? wpConfig.posY : 0;
 
-  const handleSend = async (e?: React.FormEvent) => {
-    e?.preventDefault();
-    const clean = draft.trim();
-    if (!clean || sending) return;
+  const handleSendPayload = async (payload: ClientDialogSendPayload) => {
+    if (sending) return;
     if (isStaff && !activeClientDialog.thread) {
       setErrorMsg('Нельзя отправить ответ до первого сообщения от клиента.');
       return;
@@ -217,13 +225,16 @@ export const ClientDialogWindow: React.FC = () => {
       await sendCommunityClientMessage(
         activeClientDialog.communityId,
         activeClientDialog.clientId,
-        clean,
+        payload,
         isStaff
       );
-      setDraft('');
-      clearChatDraft(profile?.uid, dialogId);
+      if (payload.content) {
+        clearChatDraft(profile?.uid, dialogId);
+      }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Не удалось отправить сообщение. Попробуйте снова.');
+      const msg = err?.message || 'Не удалось отправить сообщение. Попробуйте снова.';
+      setErrorMsg(msg);
+      throw new Error(msg);
     } finally {
       setSending(false);
     }
@@ -249,6 +260,23 @@ export const ClientDialogWindow: React.FC = () => {
   const handleJumpToCommunity = () => {
     setSelectedCommunityId(activeClientDialog.communityId);
     setActiveTab('channels');
+  };
+
+  const handleQuickSubscribe = async () => {
+    if (!community || joinBusy) return;
+    setJoinBusy(true);
+    setErrorMsg(null);
+    try {
+      if (community.visibility === 'private') {
+        await requestJoinCommunity(community.communityId);
+      } else {
+        await joinCommunity(community.communityId);
+      }
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Не удалось подписаться на сообщество.');
+    } finally {
+      setJoinBusy(false);
+    }
   };
 
   return (
@@ -317,7 +345,7 @@ export const ClientDialogWindow: React.FC = () => {
                 <h2 className="text-[14px] sm:text-sm font-bold text-[#18191C] group-hover:text-[#0077FF] truncate transition-colors">
                   {activeClientDialog.title}
                 </h2>
-                {!isStaff && activeClientDialog.community?.isVerified && (
+                {!isStaff && community?.isVerified && (
                   <CheckCircle2
                     className="w-3.5 h-3.5 text-[#0077FF] shrink-0"
                     aria-label="Подтверждённое сообщество"
@@ -421,7 +449,7 @@ export const ClientDialogWindow: React.FC = () => {
               <p className="text-xs text-[#717B8C] leading-relaxed">
                 {isStaff
                   ? 'Сообщений в этом обращении пока нет.'
-                  : 'Отправьте первое сообщение — оно сразу попадёт представителям сообщества, а история переписки сохранится в разделе «Чаты».'}
+                  : 'Отправьте текст, до 10 фото/видео, файлы, стикеры или GIF — всё сразу попадёт представителям сообщества.'}
               </p>
             </div>
           </div>
@@ -434,6 +462,7 @@ export const ClientDialogWindow: React.FC = () => {
               idx === 0 || getDayKey(msg.createdAt) !== getDayKey(prevMsg?.createdAt);
             const msgStatus = isMine ? readStatusByMessageId[msg.messageId] || 'sent' : null;
             const timeLabel = formatMessageTime(msg.createdAt);
+            const isStickerOnly = msg.type === 'sticker';
 
             return (
               <React.Fragment key={msg.messageId}>
@@ -457,31 +486,41 @@ export const ClientDialogWindow: React.FC = () => {
                   )}
 
                   <div
-                    className={`max-w-[82%] sm:max-w-[70%] rounded-2xl px-3.5 py-2 shadow-2xs ${
-                      isMine
-                        ? 'bg-[#0077FF] text-white rounded-br-md'
-                        : 'bg-white border border-[#ECEFF4] text-[#18191C] rounded-bl-md'
+                    className={`max-w-[82%] sm:max-w-[70%] rounded-2xl ${
+                      isStickerOnly
+                        ? 'px-1.5 py-1 bg-transparent'
+                        : isMine
+                        ? 'px-3.5 py-2 shadow-2xs bg-[#0077FF] text-white rounded-br-md'
+                        : 'px-3.5 py-2 shadow-2xs bg-white border border-[#ECEFF4] text-[#18191C] rounded-bl-md'
                     }`}
                   >
-                    <div
-                      className={`text-[10px] font-semibold mb-0.5 flex items-center gap-1 ${
-                        isMine ? 'text-white/80' : 'text-[#0077FF]'
-                      }`}
-                    >
-                      <span>{msg.senderName}</span>
-                      <span>·</span>
-                      <span>
-                        {isStaffSender ? `Представитель «${communityName}»` : 'Клиент'}
-                      </span>
-                    </div>
+                    {!isStickerOnly && (
+                      <div
+                        className={`text-[10px] font-semibold mb-0.5 flex items-center gap-1 ${
+                          isMine ? 'text-white/80' : 'text-[#0077FF]'
+                        }`}
+                      >
+                        <span>{msg.senderName}</span>
+                        <span>·</span>
+                        <span>
+                          {isStaffSender ? `Представитель «${communityName}»` : 'Клиент'}
+                        </span>
+                      </div>
+                    )}
 
-                    <div className="text-[13.5px] sm:text-[13px] whitespace-pre-wrap break-words leading-relaxed">
-                      {renderRichText(msg.content)}
-                    </div>
+                    <ClientMediaMessage
+                      message={msg}
+                      isMine={isMine}
+                      onOpenLightbox={(urls, index) => setLightboxState({ urls, index })}
+                    />
 
                     <div
                       className={`mt-1 flex items-center justify-end gap-1 text-[10px] tabular-nums ${
-                        isMine ? 'text-white/80' : 'text-[#717B8C]'
+                        isStickerOnly
+                          ? 'bg-white/90 px-2 py-0.5 rounded-full w-fit ml-auto border border-[#ECEFF4] text-[#626D7A]'
+                          : isMine
+                          ? 'text-white/80'
+                          : 'text-[#717B8C]'
                       }`}
                     >
                       {timeLabel && <span>{timeLabel}</span>}
@@ -501,36 +540,56 @@ export const ClientDialogWindow: React.FC = () => {
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Bottom Message Composer */}
-      <form
-        onSubmit={handleSend}
-        className="relative z-10 bg-white/95 backdrop-blur-md border-t border-[#ECEFF4] px-3 sm:px-4 py-2.5 flex items-end gap-2 shrink-0 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
-      >
-        <textarea
-          ref={textareaRef}
-          rows={1}
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-              e.preventDefault();
-              void handleSend();
-            }
-          }}
-          placeholder={
-            isStaff ? `Ответить клиенту от имени «${communityName}»…` : `Написать в «${communityName}»…`
+      {/* Bottom Rich Media Message Composer */}
+      <ClientDialogComposer
+        draft={draft}
+        onChangeDraft={setDraft}
+        placeholder={
+          isStaff ? `Ответить клиенту от имени «${communityName}»…` : `Написать в «${communityName}»…`
+        }
+        sending={sending}
+        disabled={isBlockedByPolicy}
+        disabledBanner={
+          isBlockedByPolicy ? (
+            <div className="flex items-center justify-between gap-3 flex-wrap text-xs text-[#626D7A]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Lock className="w-4 h-4 text-[#717B8C] shrink-0" />
+                <span>
+                  {messagingPolicy === 'nobody'
+                    ? 'Администрация сообщества закрыла личные сообщения для клиентов.'
+                    : 'Писать в это сообщество могут только подписчики.'}
+                </span>
+              </div>
+              {messagingPolicy === 'subscribers' && community && (
+                <button
+                  type="button"
+                  disabled={joinBusy}
+                  onClick={() => void handleQuickSubscribe()}
+                  className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{joinBusy ? 'Подписка…' : 'Подписаться, чтобы написать'}</span>
+                </button>
+              )}
+            </div>
+          ) : undefined
+        }
+        onSend={handleSendPayload}
+        onError={setErrorMsg}
+        textareaRef={textareaRef}
+      />
+
+      {lightboxState && (
+        <MediaLightbox
+          items={lightboxState.urls.map((url) => ({ url }))}
+          currentIndex={lightboxState.index}
+          onChangeIndex={(nextIdx) =>
+            setLightboxState((prev) => (prev ? { ...prev, index: nextIdx } : null))
           }
-          className="flex-1 min-h-[40px] max-h-[120px] resize-none rounded-2xl bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 px-3.5 py-2.5 text-[14px] sm:text-xs text-[#18191C] placeholder-[#818C99] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/12 transition-all"
+          onClose={() => setLightboxState(null)}
         />
-        <button
-          type="submit"
-          disabled={sending || !draft.trim()}
-          aria-label="Отправить сообщение"
-          className="w-10 h-10 rounded-2xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white flex items-center justify-center shrink-0 cursor-pointer transition-colors"
-        >
-          {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
-        </button>
-      </form>
+      )}
     </div>
   );
 };
+

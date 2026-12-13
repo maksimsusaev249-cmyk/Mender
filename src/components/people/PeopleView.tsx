@@ -55,6 +55,7 @@ export const PeopleView: React.FC = () => {
     getFriendStatus,
     sendFriendRequest,
     acceptFriendRequest,
+    subscribeBackAndBefriend,
     declineFriendRequest,
     cancelFriendRequest,
     removeFriend,
@@ -290,11 +291,12 @@ export const PeopleView: React.FC = () => {
               <button
                 type="button"
                 disabled={isBusy}
-                onClick={() => runFriendAction(peerUid, () => acceptFriendRequest(req))}
+                onClick={() => runFriendAction(peerUid, () => subscribeBackAndBefriend(req))}
                 className="flex-1 min-h-[38px] px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                title="Подписаться в ответ и стать друзьями"
               >
                 <Check className="w-4 h-4 shrink-0" />
-                <span>Принять в друзья</span>
+                <span>{direction === 'follower' ? 'Стать другом' : 'Принять в друзья'}</span>
               </button>
               <button
                 type="button"
@@ -686,17 +688,20 @@ export const PeopleView: React.FC = () => {
                         <UserCheck className="w-3.5 h-3.5 shrink-0" />
                         <span>В друзьях</span>
                       </button>
-                    ) : friendStatus === 'incoming_pending' ? (
+                    ) : friendStatus === 'incoming_pending' || friendStatus === 'declined' ? (
                       <button
                         type="button"
                         disabled={isBusy}
-                        onClick={() => runFriendAction(person.uid, () => acceptFriendRequest(person.uid))}
+                        onClick={() =>
+                          runFriendAction(person.uid, () => subscribeBackAndBefriend(person))
+                        }
                         className="min-h-[36px] px-3 py-2 rounded-xl bg-[#EBF3FF] text-[#0077FF] hover:bg-[#DCEBFF] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap border border-[#B8D9FF]"
+                        title="Пользователь подписался на вас — нажмите, чтобы стать друзьями"
                       >
                         <Check className="w-3.5 h-3.5 shrink-0" />
-                        <span>Принять</span>
+                        <span>Стать другом</span>
                       </button>
-                    ) : friendStatus === 'outgoing_pending' || friendStatus === 'declined' ? (
+                    ) : friendStatus === 'outgoing_pending' ? (
                       <button
                         type="button"
                         disabled={isBusy}
@@ -717,10 +722,7 @@ export const PeopleView: React.FC = () => {
                         disabled={isBusy}
                         onClick={() =>
                           runFriendAction(person.uid, async () => {
-                            await sendFriendRequest(person);
-                            if (!subscribed) {
-                              await toggleSubscription(person.uid, 'user');
-                            }
+                            await subscribeBackAndBefriend(person);
                           })
                         }
                         className="min-h-[36px] px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EBF3FF] hover:text-[#0077FF] text-[#19191A] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap border border-[#E1E3E6]"
