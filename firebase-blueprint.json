@@ -9,12 +9,14 @@
         "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "username": { "type": "string", "minLength": 3, "maxLength": 40, "pattern": "^[a-zA-Z0-9_]+$" },
         "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "bannerUrl": { "type": "string", "maxLength": 800000 },
         "bio": { "type": "string", "maxLength": 500 },
         "status": { "type": "string", "enum": ["online", "offline", "busy"] },
         "privacyLastSeen": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "privacyPhoto": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "privacyCalls": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "isPrivateAccount": { "type": "boolean" },
+        "relationshipMode": { "type": "string", "enum": ["friends", "subscribers"] },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -55,6 +57,12 @@
         "darkMode": { "type": "boolean" },
         "notificationsEnabled": { "type": "boolean" },
         "soundEnabled": { "type": "boolean" },
+        "callRingtoneId": { "type": "string", "enum": ["classic", "crystal", "pulse", "custom"] },
+        "notificationToneId": { "type": "string", "enum": ["drop", "chime", "pop", "custom"] },
+        "customCallRingtoneUrl": { "type": "string", "maxLength": 600000 },
+        "customCallRingtoneName": { "type": "string", "maxLength": 120 },
+        "customNotificationToneUrl": { "type": "string", "maxLength": 600000 },
+        "customNotificationToneName": { "type": "string", "maxLength": 120 },
         "twoFactorEnabled": { "type": "boolean" },
         "qr6CodeEnabled": { "type": "boolean" },
         "pinFailedAttempts": { "type": "integer" },
@@ -184,6 +192,7 @@
         "activeTransferId": { "type": "string", "maxLength": 128 },
         "inviteCode": { "type": "string", "maxLength": 64 },
         "joinByRequest": { "type": "boolean" },
+        "hideMembersList": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1101,6 +1110,7 @@
         "username": { "type": "string", "maxLength": 40 },
         "avatarUrl": { "type": "string", "maxLength": 2000 },
         "role": { "type": "string", "enum": ["owner", "admin", "moderator", "member"] },
+        "canReplyClients": { "type": "boolean" },
         "joinedAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1205,6 +1215,52 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["folderId", "communityId", "name", "description", "createdBy", "order", "createdAt", "updatedAt"]
+    },
+    "CommunityClientThread": {
+      "title": "CommunityClientThread",
+      "description": "Shared client support conversation thread inside a Mender Community.",
+      "type": "object",
+      "properties": {
+        "threadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "clientUsername": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "clientAvatar": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "closed"] },
+        "lastMessageText": { "type": "string", "maxLength": 1000 },
+        "lastMessageSenderId": { "type": "string", "maxLength": 128 },
+        "lastStaffResponderName": { "type": "string", "maxLength": 80 },
+        "unreadByStaffCount": { "type": "integer" },
+        "unreadByClientCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "threadId", "communityId", "clientId", "clientName", "clientUsername", "clientAvatar",
+        "status", "lastMessageText", "lastMessageSenderId",
+        "unreadByStaffCount", "unreadByClientCount", "createdAt", "updatedAt"
+      ]
+    },
+    "CommunityClientMessage": {
+      "title": "CommunityClientMessage",
+      "description": "Message inside a community client support thread.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "threadId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "communityId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderRole": { "type": "string", "enum": ["client", "staff"] },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "senderAvatar": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "messageId", "threadId", "communityId", "senderId", "senderRole",
+        "senderName", "senderAvatar", "content", "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -1375,6 +1431,14 @@
     "/communities/{communityId}/folders/{folderId}": {
       "schema": "CommunityFolder",
       "description": "Thematic folders inside a Mender Community for grouping discussions and posts."
+    },
+    "/communities/{communityId}/client_threads/{clientUid}": {
+      "schema": "CommunityClientThread",
+      "description": "Shared client support inbox threads inside a Mender Community."
+    },
+    "/communities/{communityId}/client_threads/{clientUid}/messages/{messageId}": {
+      "schema": "CommunityClientMessage",
+      "description": "Messages inside a community client support thread."
     },
     "/ownership_transfers/{transferId}": {
       "schema": "OwnershipTransfer",
