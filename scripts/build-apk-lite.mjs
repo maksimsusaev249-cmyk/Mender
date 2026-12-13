@@ -19,8 +19,8 @@ const androidDir = path.join(rootDir, 'android');
  * или автоматически через GitHub Actions (.github/workflows/build-android-apk.yml).
  *
  * Синхронизация версий манифеста:
- * android:versionCode="12"
- * android:versionName="7.8.0-lite"
+ * android:versionCode="13"
+ * android:versionName="8.0.0-lite"
  */
 
 function crc32(buf) {
@@ -150,8 +150,8 @@ const sizeMB = Number((sizeBytes / (1024 * 1024)).toFixed(2));
 
 const buildInfo = {
   fileName: 'Mender-Lite-Android.apk',
-  version: '7.8.0-lite',
-  buildNumber: 12,
+  version: '8.0.0-lite',
+  buildNumber: 13,
   architecture: 'Capacitor 8 + Android Gradle (minSdk 24 / targetSdk 34)',
   realApkCompiled: Boolean(realGradleApkPath),
   gradleProjectReady: fs.existsSync(androidDir),
@@ -168,4 +168,4 @@ if (fs.existsSync(distDir)) {
   fs.writeFileSync(path.join(distDir, 'apk-build-info.json'), JSON.stringify(buildInfo, null, 2));
 }
 
-console.log(`✅ Ресурсы Android Capacitor и apk-build-info.json обновлены (v7.8.0-lite, Build #12).`);
+console.log(`✅ Ресурсы Android Capacitor и apk-build-info.json обновлены (v8.0.0-lite, Build #13).`);

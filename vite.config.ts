@@ -17,17 +17,18 @@ export default defineConfig(({mode}) => {
 
   let cachedExeMeta: { path: string; size: number; mtimeMs: number; sha256: string } | null = null;
 
-  let pkgVersion = '7.8.0';
+  let pkgVersion = '8.0.0';
+  const projectRoot = import.meta.dirname || process.cwd();
   try {
-    const pkgRaw = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'package.json'), 'utf8'));
+    const pkgRaw = JSON.parse(fs.readFileSync(path.resolve(projectRoot, 'package.json'), 'utf8'));
     if (pkgRaw?.version) pkgVersion = String(pkgRaw.version);
   } catch {
-    // fallback to 7.8.0
+    // fallback to 8.0.0
   }
   const setupExeName = `Mender-Setup-${pkgVersion}-x64.exe`;
 
   const findWindowsExe = (): string | null => {
-    const releaseDir = path.resolve(__dirname, 'release');
+    const releaseDir = path.resolve(projectRoot, 'release');
     const candidates = [
       path.join(releaseDir, setupExeName),
       path.join(releaseDir, `Mender-${pkgVersion}-x64.exe`),
@@ -231,7 +232,7 @@ export default defineConfig(({mode}) => {
         closeBundle() {
           // Исключаем временные медиа-вложения чата (public/assets/aistudio) из итоговой сборки dist/,
           // чтобы сборка и APK-пакет весили ~1.8 МБ (строго меньше 20 МБ).
-          const aistudioAssetsDir = path.resolve(__dirname, 'dist/assets/aistudio');
+          const aistudioAssetsDir = path.resolve(projectRoot, 'dist/assets/aistudio');
           if (fs.existsSync(aistudioAssetsDir)) {
             fs.rmSync(aistudioAssetsDir, {recursive: true, force: true});
           }
@@ -262,7 +263,7 @@ export default defineConfig(({mode}) => {
     },
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(projectRoot, '.'),
       },
     },
     server: {

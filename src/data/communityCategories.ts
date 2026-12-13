@@ -1,4 +1,4 @@
-import type { CommunityCategory } from '../types';
+import type { CommunityCategory } from '../types.ts';
 
 export const OFFICIAL_MENDER_COMMUNITY_ID = 'community_mender_official';
 export const OFFICIAL_MENDER_COMMUNITY_HANDLE = 'mender_official';
