@@ -146,6 +146,42 @@ service cloud.firestore {
         );
     }
 
+    function canClientWriteToCommunity(communityId) {
+      return canReadCommunity(communityId)
+        && exists(/databases/$(database)/documents/communities/$(communityId))
+        && (
+          !('clientMessagingPolicy' in get(/databases/$(database)/documents/communities/$(communityId)).data)
+          || get(/databases/$(database)/documents/communities/$(communityId)).data.clientMessagingPolicy == 'all'
+          || (
+            get(/databases/$(database)/documents/communities/$(communityId)).data.clientMessagingPolicy == 'subscribers'
+            && (isCommunityMember(communityId) || isCommunityOwner(communityId))
+          )
+        );
+    }
+
+    function canViewUserConnections(userId) {
+      return isOwner(userId)
+        || (
+          isSignedIn()
+          && isValidId(userId)
+          && exists(/databases/$(database)/documents/users/$(userId))
+          && (
+            !('privacyFriends' in get(/databases/$(database)/documents/users/$(userId)).data)
+            || get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'everyone'
+            || (
+              get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'friends'
+              && exists(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid))
+              && get(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid)).data.relation == 'friend'
+            )
+            || (
+              get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'friends_and_followers'
+              && exists(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid))
+              && get(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid)).data.relation in ['friend', 'follower']
+            )
+          )
+        );
+    }
+
     // =========================================================================
     // 2. ENTITY VALIDATION BLUEPRINTS (Anti-Update-Gap)
     // =========================================================================
@@ -158,7 +194,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'uid', 'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
-        'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode',
+        'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends',
         'followersCount', 'followingCount', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -173,10 +209,28 @@ service cloud.firestore {
       && data.privacyPhoto is string && data.privacyPhoto.size() <= 20 && data.privacyPhoto in ['everyone', 'contacts', 'nobody']
       && data.privacyCalls is string && data.privacyCalls.size() <= 20 && data.privacyCalls in ['everyone', 'contacts', 'nobody']
       && (!('isPrivateAccount' in data) || data.isPrivateAccount is bool)
-      && (!('relationshipMode' in data) || (data.relationshipMode is string && data.relationshipMode in ['friends', 'subscribers']))
+      && (!('relationshipMode' in data) || (data.relationshipMode is string && data.relationshipMode.size() <= 20 && data.relationshipMode in ['friends', 'subscribers']))
+      && (!('privacyFriends' in data) || (data.privacyFriends is string && data.privacyFriends.size() <= 30 && data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody']))
       && data.followersCount is int && data.followersCount >= 0
       && data.followingCount is int && data.followingCount >= 0
       && data.createdAt is timestamp
+      && data.updatedAt is timestamp;
+    }
+
+    function isValidUserConnection(data) {
+      return data.keys().hasAll([
+        'uid', 'peerUid', 'relation', 'displayName', 'username', 'avatarUrl', 'updatedAt'
+      ])
+      && data.keys().hasOnly([
+        'uid', 'peerUid', 'relation', 'displayName', 'username', 'avatarUrl', 'updatedAt'
+      ])
+      && isValidId(data.uid)
+      && isValidId(data.peerUid)
+      && data.uid != data.peerUid
+      && data.relation is string && data.relation.size() <= 20 && data.relation in ['friend', 'follower', 'following']
+      && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+      && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
+      && data.avatarUrl is string && data.avatarUrl.size() <= 2000
       && data.updatedAt is timestamp;
     }
 
@@ -1085,7 +1139,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'communityId', 'name', 'handle', 'description', 'avatarUrl', 'coverUrl',
-        'categoryId', 'categoryName', 'visibility', 'postingPolicy', 'invitePolicy',
+        'categoryId', 'categoryName', 'visibility', 'postingPolicy', 'invitePolicy', 'clientMessagingPolicy',
         'preModerationEnabled', 'commentsEnabled', 'reactionsEnabled', 'rulesText',
         'ownerId', 'ownerName', 'ownerUsername', 'membersCount', 'postsCount',
         'linkedChatId', 'linkedChatType', 'linkedChatTitle',
@@ -1102,6 +1156,7 @@ service cloud.firestore {
       && data.visibility is string && data.visibility in ['public', 'private']
       && data.postingPolicy is string && data.postingPolicy in ['owner_admins', 'members', 'all']
       && data.invitePolicy is string && data.invitePolicy in ['owner_admins', 'members']
+      && (!('clientMessagingPolicy' in data) || (data.clientMessagingPolicy is string && data.clientMessagingPolicy.size() <= 20 && data.clientMessagingPolicy in ['all', 'subscribers', 'nobody']))
       && data.preModerationEnabled is bool
       && data.commentsEnabled is bool
       && data.reactionsEnabled is bool
@@ -1146,7 +1201,7 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'threadId', 'communityId', 'clientId', 'clientName', 'clientUsername', 'clientAvatar',
-        'status', 'lastMessageText', 'lastMessageSenderId', 'lastStaffResponderName',
+        'status', 'lastMessageText', 'lastMessageType', 'lastMessageSenderId', 'lastStaffResponderName',
         'unreadByStaffCount', 'unreadByClientCount', 'createdAt', 'updatedAt'
       ])
       && isValidId(data.threadId)
@@ -1157,6 +1212,7 @@ service cloud.firestore {
       && data.clientAvatar is string && data.clientAvatar.size() <= 2000
       && data.status is string && data.status in ['open', 'closed']
       && data.lastMessageText is string && data.lastMessageText.size() <= 1000
+      && (!('lastMessageType' in data) || (data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']))
       && isValidId(data.lastMessageSenderId)
       && (!('lastStaffResponderName' in data) || (data.lastStaffResponderName is string && data.lastStaffResponderName.size() <= 80))
       && data.unreadByStaffCount is int && data.unreadByStaffCount >= 0 && data.unreadByStaffCount <= 10000
@@ -1172,7 +1228,9 @@ service cloud.firestore {
       ])
       && data.keys().hasOnly([
         'messageId', 'threadId', 'communityId', 'senderId', 'senderRole',
-        'senderName', 'senderAvatar', 'content', 'createdAt'
+        'senderName', 'senderAvatar', 'type', 'content',
+        'mediaUrl', 'mediaItems', 'mediaName', 'mediaSize', 'duration',
+        'createdAt'
       ])
       && isValidId(data.messageId)
       && isValidId(data.threadId)
@@ -1181,7 +1239,13 @@ service cloud.firestore {
       && data.senderRole is string && data.senderRole in ['client', 'staff']
       && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
       && data.senderAvatar is string && data.senderAvatar.size() <= 2000
+      && (!('type' in data) || (data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']))
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
+      && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 10 && (data.mediaItems.size() == 0 || data.mediaItems[0] is map)))
+      && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 255))
+      && (!('mediaSize' in data) || (data.mediaSize is int && data.mediaSize >= 0))
+      && (!('duration' in data) || (data.duration is int && data.duration >= 0 && data.duration <= 3600))
       && data.createdAt is timestamp;
     }
 
@@ -1331,7 +1395,7 @@ service cloud.firestore {
           (isOwner(userId) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
-              'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'updatedAt'
+              'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends', 'updatedAt'
             ])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isPrivateAccount', 'updatedAt'])
@@ -1355,6 +1419,44 @@ service cloud.firestore {
         && isValidId(userId)
         && isOwner(userId)
         && isOwner(existing().uid);
+
+      match /connections/{peerUid} {
+        allow get: if isSignedIn()
+          && isValidId(userId)
+          && isValidId(peerUid)
+          && canViewUserConnections(userId);
+
+        allow list: if isSignedIn()
+          && existing().uid == userId
+          && canViewUserConnections(userId);
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(peerUid)
+          && (isOwner(userId) || isOwner(peerUid))
+          && isValidUserConnection(incoming())
+          && incoming().uid == userId
+          && incoming().peerUid == peerUid
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerified()
+          && isValidId(userId)
+          && isValidId(peerUid)
+          && (isOwner(userId) || isOwner(peerUid))
+          && isValidUserConnection(incoming())
+          && incoming().uid == existing().uid
+          && incoming().peerUid == existing().peerUid
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'relation', 'displayName', 'username', 'avatarUrl', 'updatedAt'
+          ]);
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(peerUid)
+          && (isOwner(userId) || isOwner(peerUid));
+      }
 
       match /subscriptions/{targetId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(targetId) && isOwner(userId);
@@ -2839,7 +2941,7 @@ service cloud.firestore {
         && (
           (isCommunityAdmin(communityId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'name', 'description', 'avatarUrl', 'coverUrl', 'categoryId', 'categoryName',
-            'visibility', 'postingPolicy', 'invitePolicy', 'preModerationEnabled',
+            'visibility', 'postingPolicy', 'invitePolicy', 'clientMessagingPolicy', 'preModerationEnabled',
             'commentsEnabled', 'reactionsEnabled', 'rulesText',
             'linkedChatId', 'linkedChatType', 'linkedChatTitle',
             'updatedAt'
@@ -3154,7 +3256,7 @@ service cloud.firestore {
           && isValidId(communityId)
           && isValidId(clientUid)
           && isOwner(clientUid)
-          && canReadCommunity(communityId)
+          && canClientWriteToCommunity(communityId)
           && isValidCommunityClientThread(incoming())
           && incoming().threadId == clientUid
           && incoming().communityId == communityId
@@ -3184,6 +3286,7 @@ service cloud.firestore {
                 'clientAvatar',
                 'status',
                 'lastMessageText',
+                'lastMessageType',
                 'lastMessageSenderId',
                 'unreadByStaffCount',
                 'unreadByClientCount',
@@ -3195,7 +3298,10 @@ service cloud.firestore {
               )
               && (
                 incoming().lastMessageText == existing().lastMessageText
-                || incoming().lastMessageSenderId == request.auth.uid
+                || (
+                  incoming().lastMessageSenderId == request.auth.uid
+                  && canClientWriteToCommunity(communityId)
+                )
               )
             )
             || (
@@ -3203,6 +3309,7 @@ service cloud.firestore {
               && incoming().diff(existing()).affectedKeys().hasOnly([
                 'status',
                 'lastMessageText',
+                'lastMessageType',
                 'lastMessageSenderId',
                 'lastStaffResponderName',
                 'unreadByStaffCount',
@@ -3245,7 +3352,7 @@ service cloud.firestore {
             && isOwner(incoming().senderId)
             && incoming().createdAt == request.time
             && (
-              (incoming().senderRole == 'client' && isOwner(clientUid))
+              (incoming().senderRole == 'client' && isOwner(clientUid) && canClientWriteToCommunity(communityId))
               || (incoming().senderRole == 'staff' && canManageCommunityClientInbox(communityId))
             );
 

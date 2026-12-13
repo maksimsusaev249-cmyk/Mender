@@ -17,6 +17,7 @@
         "privacyCalls": { "type": "string", "enum": ["everyone", "contacts", "nobody"] },
         "isPrivateAccount": { "type": "boolean" },
         "relationshipMode": { "type": "string", "enum": ["friends", "subscribers"] },
+        "privacyFriends": { "type": "string", "enum": ["everyone", "friends", "friends_and_followers", "nobody"] },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -110,6 +111,21 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["subscriberId", "targetId", "targetType", "createdAt"]
+    },
+    "UserConnection": {
+      "title": "UserConnection",
+      "description": "Friend, follower, or following connection record under a user's profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "peerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "relation": { "type": "string", "enum": ["friend", "follower", "following"] },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "avatarUrl": { "type": "string", "maxLength": 2000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "peerUid", "relation", "displayName", "username", "avatarUrl", "updatedAt"]
     },
     "WallpaperConfig": {
       "title": "WallpaperConfig",
@@ -1077,6 +1093,7 @@
         "visibility": { "type": "string", "enum": ["public", "private"] },
         "postingPolicy": { "type": "string", "enum": ["owner_admins", "members", "all"] },
         "invitePolicy": { "type": "string", "enum": ["owner_admins", "members"] },
+        "clientMessagingPolicy": { "type": "string", "enum": ["all", "subscribers", "nobody"] },
         "preModerationEnabled": { "type": "boolean" },
         "commentsEnabled": { "type": "boolean" },
         "reactionsEnabled": { "type": "boolean" },
@@ -1229,6 +1246,7 @@
         "clientAvatar": { "type": "string", "maxLength": 2000 },
         "status": { "type": "string", "enum": ["open", "closed"] },
         "lastMessageText": { "type": "string", "maxLength": 1000 },
+        "lastMessageType": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "lastMessageSenderId": { "type": "string", "maxLength": 128 },
         "lastStaffResponderName": { "type": "string", "maxLength": 80 },
         "unreadByStaffCount": { "type": "integer" },
@@ -1254,7 +1272,13 @@
         "senderRole": { "type": "string", "enum": ["client", "staff"] },
         "senderName": { "type": "string", "minLength": 1, "maxLength": 80 },
         "senderAvatar": { "type": "string", "maxLength": 2000 },
+        "type": { "type": "string", "enum": ["text", "image", "video", "voice", "video_circle", "file", "sticker"] },
         "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "mediaItems": { "type": "array" },
+        "mediaName": { "type": "string", "maxLength": 255 },
+        "mediaSize": { "type": "integer" },
+        "duration": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": [
@@ -1267,6 +1291,10 @@
     "/users/{userId}": {
       "schema": "UserPublic",
       "description": "Public user profiles searchable by other users."
+    },
+    "/users/{userId}/connections/{peerUid}": {
+      "schema": "UserConnection",
+      "description": "Friends and followers lists for {userId}, gated by privacyFriends."
     },
     "/users_private/{userId}": {
       "schema": "UserPrivate",
