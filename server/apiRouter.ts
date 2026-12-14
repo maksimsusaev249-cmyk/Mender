@@ -58,6 +58,9 @@ function isAllowedOrigin(origin: string, env: ServerEnv): boolean {
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d{1,5})?$/i.test(origin)) {
     return true;
   }
+  if (/^https:\/\/[a-z0-9-]+\.(run\.app|web\.app|firebaseapp\.com|pages\.dev)$/i.test(origin)) {
+    return true;
+  }
   const extra = (env.ALLOWED_ORIGINS || '')
     .split(',')
     .map((s) => s.trim())

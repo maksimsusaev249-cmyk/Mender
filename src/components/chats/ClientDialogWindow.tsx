@@ -21,27 +21,51 @@ import { ClientDialogComposer, ClientDialogSendPayload } from './ClientDialogCom
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { clearChatDraft, getChatDraft, saveChatDraft } from '../../utils/offlineSync';
 
-const getTimestampMs = (ts?: any): number => {
-  if (!ts) return 0;
-  try {
-    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
-    if (typeof ts.toMillis === 'function') return ts.toMillis();
-    const parsed = new Date(ts).getTime();
-    return Number.isNaN(parsed) ? 0 : parsed;
-  } catch {
-    return 0;
+const getTimestampMs = (ts?: any, idWithTimestamp?: string): number => {
+  if (ts) {
+    try {
+      if (typeof ts === 'number' && Number.isFinite(ts)) return ts;
+      if (ts instanceof Date) {
+        const ms = ts.getTime();
+        if (!Number.isNaN(ms)) return ms;
+      }
+      if (typeof ts.toMillis === 'function') {
+        const ms = ts.toMillis();
+        if (Number.isFinite(ms)) return ms;
+      }
+      if (typeof ts.seconds === 'number') {
+        return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts._seconds === 'number') {
+        return ts._seconds * 1000 + Math.floor((ts._nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts === 'string') {
+        const parsed = new Date(ts).getTime();
+        if (!Number.isNaN(parsed)) return parsed;
+      }
+    } catch {
+      // fall through to id fallback
+    }
   }
+  if (idWithTimestamp) {
+    const match = idWithTimestamp.match(/_(\d{13})(?:_|$)/);
+    if (match) {
+      const parsedIdMs = Number(match[1]);
+      if (Number.isFinite(parsedIdMs)) return parsedIdMs;
+    }
+  }
+  return 0;
 };
 
-const getDayKey = (ts?: any): string => {
-  const ms = getTimestampMs(ts);
+const getDayKey = (ts?: any, idWithTimestamp?: string): string => {
+  const ms = getTimestampMs(ts, idWithTimestamp);
   if (!ms) return 'today';
   const d = new Date(ms);
   return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
 };
 
-const formatDayLabel = (ts?: any): string => {
-  const ms = getTimestampMs(ts);
+const formatDayLabel = (ts?: any, idWithTimestamp?: string): string => {
+  const ms = getTimestampMs(ts, idWithTimestamp);
   if (!ms) return 'Сегодня';
   const d = new Date(ms);
   const now = new Date();
@@ -66,10 +90,12 @@ const formatDayLabel = (ts?: any): string => {
   });
 };
 
-const formatMessageTime = (ts?: any): string => {
-  const ms = getTimestampMs(ts);
+const formatMessageTime = (ts?: any, idWithTimestamp?: string): string => {
+  const ms = getTimestampMs(ts, idWithTimestamp);
   if (!ms) return '';
-  return new Date(ms).toLocaleTimeString('ru-RU', {
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('ru-RU', {
     hour: '2-digit',
     minute: '2-digit',
   });
@@ -98,6 +124,10 @@ export const ClientDialogWindow: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [lightboxState, setLightboxState] = useState<{ urls: string[]; index: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = useRef<boolean>(true);
+  const prevDialogIdRef = useRef<string>('');
+  const prevLastMsgIdRef = useRef<string | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
   const dialogId = activeClientDialog?.dialogId || '';
@@ -139,9 +169,40 @@ export const ClientDialogWindow: React.FC = () => {
     markCommunityClientThreadRead,
   ]);
 
+  const handleMessagesScroll = () => {
+    const container = messagesScrollRef.current;
+    if (!container) return;
+    const distanceFromBottom =
+      container.scrollHeight - container.scrollTop - container.clientHeight;
+    isNearBottomRef.current = distanceFromBottom < 140;
+  };
+
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [dialogId, activeClientDialogMessages.length]);
+    const lastMsg =
+      activeClientDialogMessages.length > 0
+        ? activeClientDialogMessages[activeClientDialogMessages.length - 1]
+        : null;
+    const lastMsgId = lastMsg?.messageId || null;
+
+    if (prevDialogIdRef.current !== dialogId) {
+      prevDialogIdRef.current = dialogId;
+      prevLastMsgIdRef.current = lastMsgId;
+      isNearBottomRef.current = true;
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
+      return;
+    }
+
+    if (lastMsgId && lastMsgId !== prevLastMsgIdRef.current) {
+      prevLastMsgIdRef.current = lastMsgId;
+      const myRole = activeClientDialog?.viewerRole === 'staff' ? 'staff' : 'client';
+      const isOwnNewMsg = lastMsg?.senderRole === myRole;
+      if (isOwnNewMsg || isNearBottomRef.current) {
+        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      }
+    } else {
+      prevLastMsgIdRef.current = lastMsgId;
+    }
+  }, [dialogId, activeClientDialogMessages, activeClientDialog?.viewerRole]);
 
   useEffect(() => {
     if (!dialogId) return;
@@ -436,7 +497,11 @@ export const ClientDialogWindow: React.FC = () => {
       )}
 
       {/* Chronological Messages Feed */}
-      <div className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5">
+      <div
+        ref={messagesScrollRef}
+        onScroll={handleMessagesScroll}
+        className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5"
+      >
         {activeClientDialogMessages.length === 0 ? (
           <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center p-6">
             <div className="max-w-sm bg-white/95 border border-[#ECEFF4] rounded-2xl p-5 shadow-xs space-y-2">
@@ -459,9 +524,11 @@ export const ClientDialogWindow: React.FC = () => {
             const isMine = isStaff ? isStaffSender : !isStaffSender;
             const prevMsg = idx > 0 ? activeClientDialogMessages[idx - 1] : null;
             const showDateHeader =
-              idx === 0 || getDayKey(msg.createdAt) !== getDayKey(prevMsg?.createdAt);
+              idx === 0 ||
+              getDayKey(msg.createdAt, msg.messageId) !==
+                getDayKey(prevMsg?.createdAt, prevMsg?.messageId);
             const msgStatus = isMine ? readStatusByMessageId[msg.messageId] || 'sent' : null;
-            const timeLabel = formatMessageTime(msg.createdAt);
+            const timeLabel = formatMessageTime(msg.createdAt, msg.messageId);
             const isStickerOnly = msg.type === 'sticker';
 
             return (
@@ -469,7 +536,7 @@ export const ClientDialogWindow: React.FC = () => {
                 {showDateHeader && (
                   <div className="flex justify-center py-1.5">
                     <span className="px-3 py-1 rounded-full bg-white/90 border border-[#ECEFF4] text-[11px] font-semibold text-[#626D7A] shadow-2xs">
-                      {formatDayLabel(msg.createdAt)}
+                      {formatDayLabel(msg.createdAt, msg.messageId)}
                     </span>
                   </div>
                 )}

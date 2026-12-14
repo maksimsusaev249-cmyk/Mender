@@ -92,7 +92,8 @@ export const ChatList: React.FC = () => {
 
   useEffect(() => {
     void refreshPageDataNow();
-  }, [refreshPageDataNow]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.uid]);
 
   const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel' | 'clients'>('all');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
@@ -390,36 +391,58 @@ export const ChatList: React.FC = () => {
     [filteredChats]
   );
 
-  const mergedRegularFeed = useMemo(() => {
-    const getChatMs = (ts?: any) => {
-      if (!ts) return 0;
-      try {
-        if (typeof ts.seconds === 'number') return ts.seconds * 1000;
-        if (typeof ts.toMillis === 'function') return ts.toMillis();
+  const getSafeChatMs = useCallback((ts?: any): number => {
+    if (!ts) return 0;
+    try {
+      if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+      if (ts instanceof Date) {
+        const ms = ts.getTime();
+        return Number.isNaN(ms) ? 0 : ms;
+      }
+      if (typeof ts.toMillis === 'function') {
+        const ms = ts.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      if (typeof ts.seconds === 'number') {
+        return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts._seconds === 'number') {
+        return ts._seconds * 1000 + Math.floor((ts._nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts === 'string') {
         const parsed = new Date(ts).getTime();
         return Number.isNaN(parsed) ? 0 : parsed;
-      } catch {
-        return 0;
       }
-    };
+      return 0;
+    } catch {
+      return 0;
+    }
+  }, []);
+
+  const mergedRegularFeed = useMemo(() => {
     const items: Array<
-      | { kind: 'chat'; sortMs: number; chat: Chat }
-      | { kind: 'client'; sortMs: number; dialog: ClientDialogSummary }
+      | { kind: 'chat'; id: string; sortMs: number; chat: Chat }
+      | { kind: 'client'; id: string; sortMs: number; dialog: ClientDialogSummary }
     > = [
       ...regularChats.map((chat) => ({
         kind: 'chat' as const,
-        sortMs: getChatMs(chat.updatedAt),
+        id: chat.chatId,
+        sortMs: getSafeChatMs(chat.updatedAt),
         chat,
       })),
       ...visibleClientDialogs.map((dialog) => ({
         kind: 'client' as const,
-        sortMs: dialog.updatedAtMs || Date.now(),
+        id: dialog.dialogId,
+        sortMs: dialog.updatedAtMs || 0,
         dialog,
       })),
     ];
-    items.sort((a, b) => b.sortMs - a.sortMs);
+    items.sort((a, b) => {
+      const diff = b.sortMs - a.sortMs;
+      return diff !== 0 ? diff : a.id.localeCompare(b.id);
+    });
     return items;
-  }, [regularChats, visibleClientDialogs]);
+  }, [regularChats, visibleClientDialogs, getSafeChatMs]);
 
   const otherRegisteredUsers = useMemo(() => {
     const seenUsernames = new Set<string>();
@@ -445,9 +468,11 @@ export const ChatList: React.FC = () => {
   }, [otherRegisteredUsers, normalizedQuery]);
 
   const formatChatTime = (ts?: any) => {
-    if (!ts) return '';
+    const ms = getSafeChatMs(ts);
+    if (!ms) return '';
     try {
-      const date = ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
+      const date = new Date(ms);
+      if (Number.isNaN(date.getTime())) return '';
       const now = new Date();
       const sameDay =
         date.getDate() === now.getDate() &&

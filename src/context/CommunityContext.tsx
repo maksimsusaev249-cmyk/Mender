@@ -93,10 +93,26 @@ export function parseClientDialogId(
 function getTimestampMs(ts?: any): number {
   if (!ts) return 0;
   try {
-    if (typeof ts.seconds === 'number') return ts.seconds * 1000;
-    if (typeof ts.toMillis === 'function') return ts.toMillis();
-    const parsed = new Date(ts).getTime();
-    return Number.isNaN(parsed) ? 0 : parsed;
+    if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
+    if (ts instanceof Date) {
+      const ms = ts.getTime();
+      return Number.isNaN(ms) ? 0 : ms;
+    }
+    if (typeof ts.toMillis === 'function') {
+      const ms = ts.toMillis();
+      return Number.isFinite(ms) ? ms : 0;
+    }
+    if (typeof ts.seconds === 'number') {
+      return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+    }
+    if (typeof ts._seconds === 'number') {
+      return ts._seconds * 1000 + Math.floor((ts._nanoseconds || 0) / 1e6);
+    }
+    if (typeof ts === 'string') {
+      const parsed = new Date(ts).getTime();
+      return Number.isNaN(parsed) ? 0 : parsed;
+    }
+    return 0;
   } catch {
     return 0;
   }
@@ -1066,6 +1082,20 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return map;
   }, [communities]);
 
+  const communitiesByIdRef = useRef<Map<string, Community>>(communitiesById);
+  communitiesByIdRef.current = communitiesById;
+
+  const threadStableMetaRef = useRef<
+    Record<
+      string,
+      {
+        sortMs: number;
+        updatedAt: any;
+        msgSig: string;
+      }
+    >
+  >({});
+
   const manageableCommunityIdsKey = useMemo(() => {
     const ids = Object.entries(myClientAccessByCommunity)
       .filter(([, allowed]) => Boolean(allowed))
@@ -1165,7 +1195,10 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         (snap) => {
           const list = snap.docs
             .map((d) => d.data() as CommunityClientThread)
-            .sort((a, b) => getTimestampMs(b.updatedAt) - getTimestampMs(a.updatedAt));
+            .sort((a, b) => {
+              const diff = getTimestampMs(b.updatedAt) - getTimestampMs(a.updatedAt);
+              return diff !== 0 ? diff : (a.clientId || '').localeCompare(b.clientId || '');
+            });
 
           const baselineReady = staffBaselineInitRef.current.has(cid);
           if (!baselineReady) {
@@ -1175,7 +1208,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
             });
             staffBaselineInitRef.current.add(cid);
           } else {
-            const commName = communitiesById.get(cid)?.name || 'Сообщество';
+            const commName = communitiesByIdRef.current.get(cid)?.name || 'Сообщество';
             list.forEach((t) => {
               const dId = buildClientDialogId(cid, t.clientId);
               const prevUnread = prevUnreadByDialogRef.current.get(dId) ?? 0;
@@ -1203,7 +1236,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, uid, manageableCommunityIdsKey, communitiesById, notifyIncomingClientMessage]);
+  }, [authReady, uid, manageableCommunityIdsKey, notifyIncomingClientMessage]);
 
   // Global real-time listeners for user's own client threads across communities
   useEffect(() => {
@@ -1242,7 +1275,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               const prevUnread = prevUnreadByDialogRef.current.get(dId) ?? 0;
               prevUnreadByDialogRef.current.set(dId, nextUnread);
               if (nextUnread > prevUnread && thread.lastMessageSenderId !== uid) {
-                const commName = communitiesById.get(cid)?.name || 'Сообщество';
+                const commName = communitiesByIdRef.current.get(cid)?.name || 'Сообщество';
                 notifyIncomingClientMessage({
                   dialogId: dId,
                   title: `${commName}${thread.lastStaffResponderName ? ` (${thread.lastStaffResponderName})` : ''}`,
@@ -1274,17 +1307,46 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     return () => {
       unsubs.forEach((u) => u());
     };
-  }, [authReady, uid, clientListenerCommIdsKey, communitiesById, notifyIncomingClientMessage]);
+  }, [authReady, uid, clientListenerCommIdsKey, notifyIncomingClientMessage]);
 
   // Unified sorted list of all client dialogs visible inside Чаты
   const allClientDialogs = useMemo<ClientDialogSummary[]>(() => {
     const map = new Map<string, ClientDialogSummary>();
 
+    const resolveStableThreadTiming = (dialogId: string, thread: CommunityClientThread) => {
+      const rawUpdatedMs = getTimestampMs(thread.updatedAt);
+      const fallbackCreatedMs = getTimestampMs(thread.createdAt);
+      const msgSig = `${thread.lastMessageText || ''}|${thread.lastMessageType || ''}|${thread.lastMessageSenderId || ''}`;
+      const prev = threadStableMetaRef.current[dialogId];
+
+      let sortMs = rawUpdatedMs || fallbackCreatedMs;
+      let updatedAt = thread.updatedAt;
+
+      if (prev) {
+        if (rawUpdatedMs === 0) {
+          sortMs = msgSig !== prev.msgSig ? Math.max(prev.sortMs, Date.now()) : prev.sortMs;
+          updatedAt =
+            msgSig !== prev.msgSig ? { seconds: Math.floor(sortMs / 1000) } : prev.updatedAt;
+        } else if (msgSig === prev.msgSig) {
+          // Read-receipt or open/close status update without a new message must not jump the dialog
+          sortMs = prev.sortMs;
+          updatedAt = prev.updatedAt;
+        }
+      }
+
+      threadStableMetaRef.current[dialogId] = {
+        sortMs,
+        updatedAt,
+        msgSig,
+      };
+      return { sortMs, updatedAt };
+    };
+
     Object.entries(staffThreadsByCommunity).forEach(([cid, list]) => {
       const comm = communitiesById.get(cid) || null;
       list.forEach((thread) => {
         const dialogId = buildClientDialogId(cid, thread.clientId);
-        const updatedAtMs = getTimestampMs(thread.updatedAt);
+        const { sortMs, updatedAt } = resolveStableThreadTiming(dialogId, thread);
         map.set(dialogId, {
           dialogId,
           communityId: cid,
@@ -1300,8 +1362,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           lastMessageText: thread.lastMessageText || '',
           lastMessageSenderId: thread.lastMessageSenderId || '',
           lastStaffResponderName: thread.lastStaffResponderName,
-          updatedAt: thread.updatedAt,
-          updatedAtMs,
+          updatedAt,
+          updatedAtMs: sortMs,
         });
       });
     });
@@ -1310,7 +1372,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const dialogId = buildClientDialogId(cid, uid);
       if (map.has(dialogId)) return;
       const comm = communitiesById.get(cid) || null;
-      const updatedAtMs = getTimestampMs(thread.updatedAt);
+      const { sortMs, updatedAt } = resolveStableThreadTiming(dialogId, thread);
       map.set(dialogId, {
         dialogId,
         communityId: cid,
@@ -1326,12 +1388,15 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         lastMessageText: thread.lastMessageText || '',
         lastMessageSenderId: thread.lastMessageSenderId || '',
         lastStaffResponderName: thread.lastStaffResponderName,
-        updatedAt: thread.updatedAt,
-        updatedAtMs,
+        updatedAt,
+        updatedAtMs: sortMs,
       });
     });
 
-    return Array.from(map.values()).sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+    return Array.from(map.values()).sort((a, b) => {
+      const diff = b.updatedAtMs - a.updatedAtMs;
+      return diff !== 0 ? diff : a.dialogId.localeCompare(b.dialogId);
+    });
   }, [staffThreadsByCommunity, myClientThreadsByCommunity, communitiesById, uid]);
 
   const totalClientUnreadCount = useMemo(
