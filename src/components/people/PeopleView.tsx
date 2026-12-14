@@ -41,7 +41,7 @@ export const PeopleView: React.FC = () => {
   } = usePullToRefresh(refreshPageDataNow);
 
   useEffect(() => {
-    void refreshPageDataNow();
+    void refreshPageDataNow({ force: true });
   }, [refreshPageDataNow]);
   const {
     profile,

@@ -494,6 +494,10 @@ export const SettingsView: React.FC = () => {
       setDeleteAccountError('Введите ваш 2FA PIN-код безопасности.');
       return;
     }
+    if (Boolean(privateData?.passwordHash) && !deleteAccountPassword.trim()) {
+      setDeleteAccountError('Введите текущий пароль от аккаунта для подтверждения удаления.');
+      return;
+    }
     setIsDeletingAccount(true);
     try {
       await deleteAccount({
@@ -4753,7 +4757,7 @@ export const SettingsView: React.FC = () => {
               {Boolean(privateData?.passwordHash) && (
                 <div className="space-y-1">
                   <label className="text-xs font-semibold text-[#5C6470]">
-                    Пароль от аккаунта (для подтверждения)
+                    Пароль от аккаунта (для подтверждения) *
                   </label>
                   <input
                     type="password"
@@ -4762,6 +4766,7 @@ export const SettingsView: React.FC = () => {
                     placeholder="Введите текущий пароль"
                     className="v7-input"
                     disabled={isDeletingAccount}
+                    required
                   />
                 </div>
               )}

@@ -263,6 +263,17 @@ export async function clearUserOfflineSnapshots(uid: string): Promise<void> {
             const ks = String(k);
             if (ks.endsWith(`_${uid}`) || ks.includes(`_${uid}_`)) {
               snapStore.delete(k);
+            } else if (ks.startsWith('users_')) {
+              const getReq = snapStore.get(k);
+              getReq.onsuccess = () => {
+                const val = getReq.result;
+                if (Array.isArray(val)) {
+                  const filtered = val.filter((item: any) => item?.uid !== uid);
+                  if (filtered.length !== val.length) {
+                    snapStore.put(filtered, k);
+                  }
+                }
+              };
             }
           }
         };
@@ -289,6 +300,7 @@ export async function clearUserOfflineSnapshots(uid: string): Promise<void> {
   try {
     if (typeof localStorage !== 'undefined') {
       const toRemove: string[] = [];
+      const toPruneUsers: string[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (!key) continue;
@@ -298,11 +310,28 @@ export async function clearUserOfflineSnapshots(uid: string): Promise<void> {
           key.startsWith(`mender_idb_snap_chat_messages_${uid}_`)
         ) {
           toRemove.push(key);
+        } else if (key.startsWith('mender_idb_snap_users_')) {
+          toPruneUsers.push(key);
         }
       }
       toRemove.forEach(k => {
         try {
           localStorage.removeItem(k);
+        } catch {
+          // ignore
+        }
+      });
+      toPruneUsers.forEach(k => {
+        try {
+          const raw = localStorage.getItem(k);
+          if (!raw) return;
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const filtered = parsed.filter((item: any) => item?.uid !== uid);
+            if (filtered.length !== parsed.length) {
+              localStorage.setItem(k, JSON.stringify(filtered));
+            }
+          }
         } catch {
           // ignore
         }

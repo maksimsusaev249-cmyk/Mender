@@ -152,13 +152,22 @@ export const CallModal: React.FC = () => {
       (isCaller ? activeCall.calleeAudioMuted : activeCall.callerAudioMuted)
   );
 
+  const hasExplicitRemoteVideoFlag = Boolean(
+    activeCall &&
+      (isCaller
+        ? typeof activeCall.calleeVideoEnabled === 'boolean'
+        : typeof activeCall.callerVideoEnabled === 'boolean')
+  );
+
   const liveRemoteVideoTracks =
     remoteStream?.getVideoTracks().filter(t => t.readyState === 'live' && !t.muted) || [];
 
   const hasRemoteVideo = Boolean(
     remoteStream &&
       remoteStream.getVideoTracks().length > 0 &&
-      (remoteVideoFlag || remoteScreenSharing || liveRemoteVideoTracks.length > 0)
+      (remoteVideoFlag ||
+        remoteScreenSharing ||
+        (!hasExplicitRemoteVideoFlag && liveRemoteVideoTracks.length > 0))
   );
 
   const activeLocalVisualStream = isScreenSharing
@@ -197,6 +206,17 @@ export const CallModal: React.FC = () => {
       void refreshAvailableMics();
     }
   }, [activeCall?.callId, refreshAvailableMics]);
+
+  useEffect(() => {
+    setShowCallChat(false);
+    setUnreadCallChatCount(0);
+    setCallChatError(null);
+    setCallChatText('');
+    prevCallChatLenRef.current = 0;
+    setShowCallMenu(false);
+    setShowScreenShareModal(false);
+    setIsSwappedStage(false);
+  }, [activeCall?.callId]);
 
   useEffect(() => {
     const curLen = activeCallChatMessages?.length || 0;
@@ -392,15 +412,26 @@ export const CallModal: React.FC = () => {
       dest.stream.getAudioTracks().forEach((t) => combinedStream.addTrack(t));
 
       const candidateMimes = videoTrack
-        ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-        : ['audio/webm;codecs=opus', 'audio/webm'];
+        ? [
+            'video/webm;codecs=vp9,opus',
+            'video/webm;codecs=vp8,opus',
+            'video/webm',
+            'video/mp4',
+          ]
+        : ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4'];
       const chosenMime =
-        candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) ||
-        (videoTrack ? 'video/webm' : 'audio/webm');
-      callRecordMimeRef.current = chosenMime;
+        typeof MediaRecorder.isTypeSupported === 'function'
+          ? candidateMimes.find((m) => MediaRecorder.isTypeSupported(m))
+          : undefined;
+      callRecordMimeRef.current = chosenMime || (videoTrack ? 'video/webm' : 'audio/webm');
       callRecordChunksRef.current = [];
 
-      const recorder = new MediaRecorder(combinedStream, { mimeType: chosenMime });
+      const recorder = chosenMime
+        ? new MediaRecorder(combinedStream, { mimeType: chosenMime })
+        : new MediaRecorder(combinedStream);
+      if (recorder.mimeType) {
+        callRecordMimeRef.current = recorder.mimeType;
+      }
       callRecorderRef.current = recorder;
 
       recorder.ondataavailable = (ev) => {
@@ -413,14 +444,16 @@ export const CallModal: React.FC = () => {
         const chunks = callRecordChunksRef.current;
         callRecordChunksRef.current = [];
         if (chunks.length > 0) {
-          const blob = new Blob(chunks, { type: callRecordMimeRef.current });
+          const finalMime = recorder.mimeType || callRecordMimeRef.current || 'audio/webm';
+          const blob = new Blob(chunks, { type: finalMime });
+          const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
           const now = new Date();
           const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
             now.getDate()
           ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(
             now.getMinutes()
           ).padStart(2, '0')}`;
-          const filename = `mender-call-${stamp}.webm`;
+          const filename = `mender-call-${stamp}.${ext}`;
           void saveBlobOnDesktopOrBrowser(blob, filename).then(() => {
             setCallRecordNotice(`Запись сохранена: ${filename}`);
             window.setTimeout(() => setCallRecordNotice(null), 4500);
@@ -436,6 +469,7 @@ export const CallModal: React.FC = () => {
       }, 1000);
     } catch {
       setCallRecordNotice('Не удалось запустить запись звонка.');
+      window.setTimeout(() => setCallRecordNotice(null), 4500);
       await stopCallRecording();
     }
   }, [
@@ -595,7 +629,9 @@ export const CallModal: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={acceptIncomingCall}
+            onClick={() => {
+              void acceptIncomingCall().catch(() => {});
+            }}
             className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Phone className="w-4 h-4" />
@@ -1297,10 +1333,13 @@ export const CallModal: React.FC = () => {
                         ariaLabel="Разрешить чат в звонке"
                         onChange={async (checked) => {
                           if (activeCall?.chatId) {
+                            setCallChatError(null);
                             try {
                               await setChatCallChatEnabled(activeCall.chatId, checked);
-                            } catch {
-                              // ignore
+                            } catch (err: any) {
+                              setCallChatError(
+                                err?.message || 'Не удалось изменить настройку чата в звонке'
+                              );
                             }
                           }
                         }}
@@ -1720,10 +1759,13 @@ export const CallModal: React.FC = () => {
                       ariaLabel="Включить / выключить чат звонка"
                       onChange={async (checked) => {
                         if (activeCall?.chatId) {
+                          setCallChatError(null);
                           try {
                             await setChatCallChatEnabled(activeCall.chatId, checked);
-                          } catch {
-                            // ignore
+                          } catch (err: any) {
+                            setCallChatError(
+                              err?.message || 'Не удалось изменить настройку чата в звонке'
+                            );
                           }
                         }
                       }}
@@ -1774,10 +1816,13 @@ export const CallModal: React.FC = () => {
                     type="button"
                     onClick={async () => {
                       if (activeCall?.chatId) {
+                        setCallChatError(null);
                         try {
                           await setChatCallChatEnabled(activeCall.chatId, true);
-                        } catch {
-                          // ignore
+                        } catch (err: any) {
+                          setCallChatError(
+                            err?.message || 'Не удалось включить чат в звонке'
+                          );
                         }
                       }
                     }}

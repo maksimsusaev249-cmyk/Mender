@@ -613,6 +613,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const groupCallUnsubsRef = useRef<(() => void)[]>([]);
   const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const isFlushingOutboxRef = useRef<boolean>(false);
+  const isAcceptingCallRef = useRef<boolean>(false);
   const syncOutboxTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const notifiedChatStateRef = useRef<
     Record<string, { msgMs: number; signature: string }>
@@ -1058,7 +1059,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const usersQuery = query(
       collection(db, 'users'),
       where('status', 'in', ['online', 'offline', 'busy']),
-      limit(500)
+      limit(2000)
     );
     const unsubUsers = subscribeWithRecovery(
       onErr =>
@@ -1294,8 +1295,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     );
 
     // Outgoing & incoming calls
-    const callerCallsQuery = query(collection(db, 'calls'), where('callerId', '==', uid), limit(50));
-    const calleeCallsQuery = query(collection(db, 'calls'), where('calleeId', '==', uid), limit(50));
+    const callerCallsQuery = query(collection(db, 'calls'), where('callerId', '==', uid), limit(100));
+    const calleeCallsQuery = query(collection(db, 'calls'), where('calleeId', '==', uid), limit(150));
 
     let callerCalls: CallSession[] = [];
     let calleeCalls: CallSession[] = [];
@@ -1304,16 +1305,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const mergedMap = new Map<string, CallSession>();
       [...callerCalls, ...calleeCalls].forEach(c => mergedMap.set(c.callId, c));
       const allCalls = Array.from(mergedMap.values()).sort((a, b) => {
-        const ta = a.createdAt?.seconds || 0;
-        const tb = b.createdAt?.seconds || 0;
+        const ta = extractTimestampMs(a.createdAt, a.callId);
+        const tb = extractTimestampMs(b.createdAt, b.callId);
         return tb - ta;
       });
       setCallHistory(allCalls);
 
-      const ringingIncoming = calleeCalls.find(
-        c => c.calleeId === uid && c.callerId !== uid && c.status === 'ringing'
-      );
-      setIncomingCall(ringingIncoming || null);
+      const nowMs = Date.now();
+      const sortedIncoming = calleeCalls
+        .filter(c => {
+          if (c.calleeId !== uid || c.callerId === uid || c.status !== 'ringing') return false;
+          const createdMs = extractTimestampMs(c.createdAt, c.callId);
+          if (createdMs > 0 && nowMs - createdMs > 2 * 60 * 60 * 1000) return false;
+          return true;
+        })
+        .sort(
+          (a, b) =>
+            extractTimestampMs(b.createdAt, b.callId) - extractTimestampMs(a.createdAt, a.callId)
+        );
+      setIncomingCall(sortedIncoming[0] || null);
     };
 
     const unsubCallerCalls = subscribeWithRecovery(
@@ -1951,15 +1961,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const activeCallChat: Chat | null = React.useMemo(() => {
     if (!activeCall?.chatId) return null;
     const cid = activeCall.chatId;
-    return (
+    const baseChat =
       activeCallChatDirect ||
       ownedChatsMap[cid] ||
       peerChatsMap[cid] ||
       memberFetchedChatsMap[cid] ||
       publicChatsMap[cid] ||
       chats.find(c => c.chatId === cid) ||
-      null
-    );
+      null;
+    if (!baseChat) return null;
+    const resolvedRole =
+      baseChat.myRole ||
+      memberships[cid]?.role ||
+      chats.find(c => c.chatId === cid)?.myRole ||
+      (firebaseUser?.uid && baseChat.ownerId === firebaseUser.uid ? 'owner' : undefined);
+    return resolvedRole ? { ...baseChat, myRole: resolvedRole } : baseChat;
   }, [
     activeCall?.chatId,
     activeCallChatDirect,
@@ -1968,6 +1984,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     memberFetchedChatsMap,
     publicChatsMap,
     chats,
+    memberships,
+    firebaseUser?.uid,
   ]);
 
   // Wallpaper helpers
@@ -3889,7 +3907,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               query(
                 collection(db, 'users'),
                 where('status', 'in', ['online', 'offline', 'busy']),
-                limit(500)
+                limit(2000)
               )
             ).catch(() => null),
           ]);
@@ -3945,8 +3963,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, profile, syncOfflineOutboxNow]
   );
 
-  // Immediately purge deleted user state from directory and chats on account deletion
+  // Immediately sync newly registered or deleted users in usersDirectory and chats
   useEffect(() => {
+    const handleUserRegistered = (e: Event) => {
+      const regUser = (e as CustomEvent)?.detail?.user as UserPublic | undefined;
+      if (regUser?.uid) {
+        setUsersDirectory(prev => {
+          const byUid = new Map(prev.map(u => [u.uid, u]));
+          byUid.set(regUser.uid, regUser);
+          return Array.from(byUid.values());
+        });
+      }
+      void refreshPageDataNow({ force: true });
+    };
     const handleUserDeleted = (e: Event) => {
       const deletedUid = String((e as CustomEvent)?.detail?.uid || '').trim();
       if (!deletedUid) return;
@@ -3961,9 +3990,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setActiveChatId(null);
       }
     };
+    window.addEventListener('mender:user-registered', handleUserRegistered);
     window.addEventListener('mender:user-deleted', handleUserDeleted);
-    return () => window.removeEventListener('mender:user-deleted', handleUserDeleted);
-  }, [firebaseUser?.uid]);
+    return () => {
+      window.removeEventListener('mender:user-registered', handleUserRegistered);
+      window.removeEventListener('mender:user-deleted', handleUserDeleted);
+    };
+  }, [firebaseUser?.uid, refreshPageDataNow]);
 
   // Automatically refresh page data on app entry and when returning to the app
   useEffect(() => {
@@ -6269,18 +6302,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const offerSender = data.offerSenderId || data.callerId;
 
       // Case 1: The remote peer sent a new SDP Offer (initial or mid-call renegotiation)
-      // Use polite-peer rollback on callee when both sides initiate ICE restart simultaneously (glare)
-      const isPolitePeer = myUid !== data.callerId;
+      // In single-document Firestore signaling, the latest offerSdp in the doc wins; roll back any un-answered local offer on glare
       if (
         data.offerSdp &&
         data.offerSdp !== lastHandledOfferSdp &&
         offerSender !== myUid &&
-        !data.answerSdp &&
-        (pc.signalingState === 'stable' || isPolitePeer)
+        !data.answerSdp
       ) {
         lastHandledOfferSdp = data.offerSdp;
         try {
-          if (pc.signalingState !== 'stable' && isPolitePeer) {
+          if (pc.signalingState !== 'stable') {
             await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
           }
           await pc.setRemoteDescription(
@@ -6470,9 +6501,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const myUid = firebaseUser.uid;
     const isGroupOrChannel = chat.type === 'group' || chat.type === 'channel';
-    let groupPeerMembers = isGroupOrChannel
+    let groupPeerMembers: ChatMember[] = isGroupOrChannel && chat.chatId === activeChat?.chatId
       ? activeChatMembers.filter(m => m.userId !== myUid)
       : [];
+    if (isGroupOrChannel && groupPeerMembers.length === 0 && hasCloudAuth && !chat.chatId.startsWith('local_')) {
+      try {
+        const memSnap = await getDocs(
+          query(
+            collection(db, 'chats', chat.chatId, 'members'),
+            where('chatId', '==', chat.chatId),
+            limit(50)
+          )
+        );
+        groupPeerMembers = memSnap.docs
+          .map(d => d.data() as ChatMember)
+          .filter(m => m.userId && m.userId !== myUid);
+      } catch {
+        // ignore if restricted member list; fallback to chat ownerId below
+      }
+    }
     let primaryCalleeId = '';
     if (isGroupOrChannel && groupPeerMembers.length > 0) {
       primaryCalleeId = groupPeerMembers[0].userId;
@@ -6642,124 +6689,132 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const acceptIncomingCall = async () => {
-    if (!firebaseUser || !incomingCall) return;
+    if (!firebaseUser || !incomingCall || isAcceptingCallRef.current) return;
+    isAcceptingCallRef.current = true;
     const myUid = firebaseUser.uid;
     const call = incomingCall;
     const callId = call.callId;
 
-    cleanupCallResources();
-
-    await requestNativeCallPermissions(call.type === 'video');
-    const stream = await acquireMediaStreamSafe(call.type === 'video', cameraFacingMode, selectedCameraId || undefined);
-    localStreamRef.current = stream;
-    cameraStreamRef.current = stream;
-    setLocalStream(stream);
-    setLocalCameraStream(stream);
-
-    const hasInitialVideo = call.type === 'video' && stream.getVideoTracks().length > 0;
-    setIsCallMinimized(false);
-    callConnectedAtMsRef.current = Date.now();
-    setIsAudioMuted(false);
-    setIsVideoMuted(!hasInitialVideo);
-    isVideoMutedRef.current = !hasInitialVideo;
-    void syncNativeSpeakerphone(isSpeakerOnRef.current);
-
-    const rtcConfig = await getDynamicRtcConfig();
-    const pc = new RTCPeerConnection(rtcConfig);
-    peerConnectionRef.current = pc;
-
-    const inboundStream = new MediaStream();
-    setRemoteStream(inboundStream);
-    attachPeerTrackListeners(pc, inboundStream);
-
-    stream.getTracks().forEach(track => {
-      pc.addTrack(track, stream);
-    });
-
-    pc.onicecandidate = async event => {
-      if (event.candidate) {
-        const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-        try {
-          await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-            candidateId: candId,
-            callId,
-            senderId: myUid,
-            recipientId: call.callerId,
-            candidate: event.candidate.candidate.slice(0, 2000),
-            sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
-            sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore
-        }
-      }
-    };
-
-    await pc.setRemoteDescription(
-      new RTCSessionDescription({
-        type: 'offer',
-        sdp: call.offerSdp,
-      })
-    );
-    await flushPendingIceCandidates(pc);
-
-    // Ensure the video transceiver is sendrecv so callee can also turn on camera or share screen anytime
-    const videoTransceiver = pc
-      .getTransceivers()
-      .find(
-        t =>
-          t.receiver.track?.kind === 'video' ||
-          t.sender.track?.kind === 'video'
-      );
-    if (videoTransceiver) {
-      const myVideoTrack = stream.getVideoTracks()[0];
-      if (myVideoTrack && videoTransceiver.sender.track?.id !== myVideoTrack.id) {
-        await videoTransceiver.sender.replaceTrack(myVideoTrack);
-      }
-      videoTransceiver.direction = 'sendrecv';
-    }
-
-    const answer = await pc.createAnswer();
-    await pc.setLocalDescription(answer);
-    syncRemoteStreamFromPc(pc, inboundStream);
-
     try {
-      const updatedCall: CallSession = {
-        ...call,
-        status: 'connected',
-        callerVideoEnabled: call.callerVideoEnabled ?? (call.type === 'video'),
-        calleeVideoEnabled: hasInitialVideo,
-        callerAudioMuted: call.callerAudioMuted ?? false,
-        calleeAudioMuted: false,
-        callerScreenSharing: call.callerScreenSharing ?? call.isScreenSharing,
-        calleeScreenSharing: false,
-        offerSenderId: call.offerSenderId || call.callerId,
-        answerSdp: (answer.sdp || '').slice(0, 30000),
-        answerType: answer.type,
-      };
-      await updateDoc(doc(db, 'calls', callId), {
-        answerSdp: updatedCall.answerSdp,
-        answerType: updatedCall.answerType,
-        status: 'connected',
-        callerVideoEnabled: updatedCall.callerVideoEnabled,
-        calleeVideoEnabled: updatedCall.calleeVideoEnabled,
-        callerAudioMuted: updatedCall.callerAudioMuted,
-        calleeAudioMuted: updatedCall.calleeAudioMuted,
-        callerScreenSharing: updatedCall.callerScreenSharing,
-        calleeScreenSharing: updatedCall.calleeScreenSharing,
-        offerSenderId: updatedCall.offerSenderId,
-        updatedAt: serverTimestamp(),
+      cleanupCallResources();
+
+      await requestNativeCallPermissions(call.type === 'video');
+      const stream = await acquireMediaStreamSafe(call.type === 'video', cameraFacingMode, selectedCameraId || undefined);
+      localStreamRef.current = stream;
+      cameraStreamRef.current = stream;
+      setLocalStream(stream);
+      setLocalCameraStream(stream);
+
+      const hasInitialVideo = call.type === 'video' && stream.getVideoTracks().length > 0;
+      setIsCallMinimized(false);
+      callConnectedAtMsRef.current = Date.now();
+      setIsAudioMuted(false);
+      setIsVideoMuted(!hasInitialVideo);
+      isVideoMutedRef.current = !hasInitialVideo;
+      void syncNativeSpeakerphone(isSpeakerOnRef.current);
+
+      const rtcConfig = await getDynamicRtcConfig();
+      const pc = new RTCPeerConnection(rtcConfig);
+      peerConnectionRef.current = pc;
+
+      const inboundStream = new MediaStream();
+      setRemoteStream(inboundStream);
+      attachPeerTrackListeners(pc, inboundStream);
+
+      stream.getTracks().forEach(track => {
+        pc.addTrack(track, stream);
       });
-      setIncomingCall(null);
-      setActiveCall(updatedCall);
-      activeCallRef.current = updatedCall;
+
+      pc.onicecandidate = async event => {
+        if (event.candidate) {
+          const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+          try {
+            await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
+              candidateId: candId,
+              callId,
+              senderId: myUid,
+              recipientId: call.callerId,
+              candidate: event.candidate.candidate.slice(0, 2000),
+              sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
+              sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+              createdAt: serverTimestamp(),
+            });
+          } catch {
+            // ignore
+          }
+        }
+      };
+
+      await pc.setRemoteDescription(
+        new RTCSessionDescription({
+          type: 'offer',
+          sdp: call.offerSdp,
+        })
+      );
+      await flushPendingIceCandidates(pc);
+
+      // Ensure the video transceiver is sendrecv so callee can also turn on camera or share screen anytime
+      const videoTransceiver = pc
+        .getTransceivers()
+        .find(
+          t =>
+            t.receiver.track?.kind === 'video' ||
+            t.sender.track?.kind === 'video'
+        );
+      if (videoTransceiver) {
+        const myVideoTrack = stream.getVideoTracks()[0];
+        if (myVideoTrack && videoTransceiver.sender.track?.id !== myVideoTrack.id) {
+          await videoTransceiver.sender.replaceTrack(myVideoTrack);
+        }
+        videoTransceiver.direction = 'sendrecv';
+      }
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      syncRemoteStreamFromPc(pc, inboundStream);
+
+      try {
+        const updatedCall: CallSession = {
+          ...call,
+          status: 'connected',
+          callerVideoEnabled: call.callerVideoEnabled ?? (call.type === 'video'),
+          calleeVideoEnabled: hasInitialVideo,
+          callerAudioMuted: call.callerAudioMuted ?? false,
+          calleeAudioMuted: false,
+          callerScreenSharing: call.callerScreenSharing ?? call.isScreenSharing,
+          calleeScreenSharing: false,
+          offerSenderId: call.offerSenderId || call.callerId,
+          answerSdp: (answer.sdp || '').slice(0, 30000),
+          answerType: answer.type,
+        };
+        await updateDoc(doc(db, 'calls', callId), {
+          answerSdp: updatedCall.answerSdp,
+          answerType: updatedCall.answerType,
+          status: 'connected',
+          callerVideoEnabled: updatedCall.callerVideoEnabled,
+          calleeVideoEnabled: updatedCall.calleeVideoEnabled,
+          callerAudioMuted: updatedCall.callerAudioMuted,
+          calleeAudioMuted: updatedCall.calleeAudioMuted,
+          callerScreenSharing: updatedCall.callerScreenSharing,
+          calleeScreenSharing: updatedCall.calleeScreenSharing,
+          offerSenderId: updatedCall.offerSenderId,
+          updatedAt: serverTimestamp(),
+        });
+        setIncomingCall(null);
+        setActiveCall(updatedCall);
+        activeCallRef.current = updatedCall;
+      } catch (err) {
+        cleanupCallResources();
+        handleFirestoreError(err, OperationType.UPDATE, `calls/${callId}`);
+      }
+
+      bindCallRealtimeSignaling(callId, myUid, call.callerId, pc, inboundStream, call.offerSdp);
     } catch (err) {
       cleanupCallResources();
-      handleFirestoreError(err, OperationType.UPDATE, `calls/${callId}`);
+      throw err;
+    } finally {
+      isAcceptingCallRef.current = false;
     }
-
-    bindCallRealtimeSignaling(callId, myUid, call.callerId, pc, inboundStream, call.offerSdp);
   };
 
   const declineOrEndCall = async () => {
@@ -7471,14 +7526,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setActiveCallChatDirect(null);
       return;
     }
-    const localFound =
-      ownedChatsMap[cid] ||
-      peerChatsMap[cid] ||
-      memberFetchedChatsMap[cid] ||
-      publicChatsMap[cid] ||
-      chats.find(c => c.chatId === cid) ||
-      null;
-    if (localFound) setActiveCallChatDirect(localFound);
 
     if (!hasCloudAuth || cid.startsWith('local_')) return;
 
@@ -7492,15 +7539,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       () => {}
     );
     return () => unsub();
-  }, [
-    activeCall?.chatId,
-    ownedChatsMap,
-    peerChatsMap,
-    memberFetchedChatsMap,
-    publicChatsMap,
-    chats,
-    hasCloudAuth,
-  ]);
+  }, [activeCall?.chatId, hasCloudAuth]);
 
   // Live real-time listener for in-call messages inside active call room
   useEffect(() => {
@@ -7607,14 +7646,27 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const setChatCallChatEnabled = useCallback(
     async (chatId: string, enabled: boolean): Promise<boolean> => {
       if (!chatId) return false;
-      const patch = { callChatEnabled: enabled };
-      setOwnedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
-      setPeerChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
-      setMemberFetchedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
-      setPublicChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
-      setActiveCallChatDirect(prev => (prev?.chatId === chatId ? { ...prev, ...patch } : prev));
+      const prevChat =
+        activeCallChatDirect?.chatId === chatId
+          ? activeCallChatDirect
+          : ownedChatsMap[chatId] ||
+            peerChatsMap[chatId] ||
+            memberFetchedChatsMap[chatId] ||
+            publicChatsMap[chatId] ||
+            chats.find(c => c.chatId === chatId);
+      const prevEnabled = prevChat?.callChatEnabled;
 
-      emitChatUpdatedEvent({ chatId, callChatEnabled: enabled });
+      const applyCallChatFlag = (val: boolean | undefined) => {
+        const patch = { callChatEnabled: val };
+        setOwnedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+        setPeerChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+        setMemberFetchedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+        setPublicChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+        setActiveCallChatDirect(prev => (prev?.chatId === chatId ? { ...prev, ...patch } : prev));
+        emitChatUpdatedEvent({ chatId, callChatEnabled: val });
+      };
+
+      applyCallChatFlag(enabled);
 
       if (hasCloudAuth && auth.currentUser) {
         try {
@@ -7643,12 +7695,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } catch {
             // ignore
           }
+          applyCallChatFlag(prevEnabled);
           throw err;
         }
       }
       return true;
     },
-    [hasCloudAuth]
+    [hasCloudAuth, activeCallChatDirect, ownedChatsMap, peerChatsMap, memberFetchedChatsMap, publicChatsMap, chats]
   );
 
   const stopScreenShare = useCallback(async () => {

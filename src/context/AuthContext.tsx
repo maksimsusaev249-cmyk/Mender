@@ -594,6 +594,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const lastSyncedDarkModeRef = React.useRef<boolean | null>(null);
   const themeModeRef = React.useRef<AppThemeMode>('light');
   const isDeletingAccountRef = useRef<boolean>(false);
+  const registeringUidRef = useRef<string | null>(null);
   const seenCloudPublicDocRef = useRef<string | null>(null);
 
   const purgeLocalAccountStorage = useCallback(async (targetUid: string, emailHint?: string) => {
@@ -1194,6 +1195,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               publicLoaded = true;
               checkReady();
             } else if (!snap.metadata.fromCache) {
+              if (registeringUidRef.current === uid) {
+                return;
+              }
               if (seenCloudPublicDocRef.current === uid && !isDeletingAccountRef.current) {
                 void (async () => {
                   await purgeLocalAccountStorage(uid);
@@ -2225,8 +2229,45 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       setIsPinVerified(true);
       sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
-      const cred = await signInWithCustomToken(auth, data.customToken);
-      setFirebaseUser(cred.user);
+      registeringUidRef.current = data.uid;
+      try {
+        const cred = await signInWithCustomToken(auth, data.customToken);
+        await cred.user.getIdToken(true).catch(() => '');
+        const [pubSnap, privSnap] = await Promise.all([
+          getDoc(doc(db, 'users', data.uid)).catch(() => null),
+          getDoc(doc(db, 'users_private', data.uid)).catch(() => null),
+        ]);
+        const pubDoc = pubSnap?.exists() ? (pubSnap.data() as UserPublic) : null;
+        const privDoc = privSnap?.exists() ? (privSnap.data() as UserPrivate) : null;
+        if (pubDoc) {
+          seenCloudPublicDocRef.current = data.uid;
+          setProfile(pubDoc);
+          try {
+            localStorage.setItem(`mender_offline_profile_${data.uid}`, JSON.stringify(pubDoc));
+          } catch {
+            // ignore
+          }
+        }
+        if (privDoc) {
+          setPrivateData(privDoc);
+          try {
+            localStorage.setItem(`mender_offline_private_${data.uid}`, JSON.stringify(privDoc));
+          } catch {
+            // ignore
+          }
+        }
+        setFirebaseUser(cred.user);
+        setIsAuthReady(true);
+        try {
+          window.dispatchEvent(
+            new CustomEvent('mender:user-registered', { detail: { uid: data.uid, user: pubDoc || undefined } })
+          );
+        } catch {
+          // ignore
+        }
+      } finally {
+        registeringUidRef.current = null;
+      }
       return;
     }
 
@@ -2283,9 +2324,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : `${cleanUsername}@mender.app`;
 
     if (hasRealEmail || useDirectFallback) {
+      let createdCredUser: FirebaseUser | null = null;
       try {
         const cred = await createUserWithEmailAndPassword(auth, candidateEmail, password);
+        createdCredUser = cred.user;
         const fbUid = cred.user.uid;
+        registeringUidRef.current = fbUid;
+        await cred.user.getIdToken(true).catch(() => {});
         await updateFirebaseAuthProfile(cred.user, { displayName: cleanName }).catch(() => {});
 
         // Ensure unique username across existing cloud users
@@ -2295,7 +2340,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             query(
               collection(db, 'users'),
               where('status', 'in', ['online', 'offline', 'busy']),
-              limit(400)
+              limit(2000)
             )
           );
           const takenSet = new Set(
@@ -2307,6 +2352,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           if (takenSet.has(finalUsername)) {
             if (rawUsernameInput) {
               await deleteUser(cred.user).catch(() => {});
+              createdCredUser = null;
               const msg = `Юзернейм @${finalUsername} уже занят. Выберите другой @username или войдите в существующий аккаунт.`;
               setAuthError(msg);
               throw new Error(msg);
@@ -2321,7 +2367,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         if (hasRealEmail && !cred.user.emailVerified) {
-          await sendEmailVerification(cred.user).catch(() => {});
+          void sendEmailVerification(cred.user).catch(() => {});
         }
 
         const defaultAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
@@ -2371,18 +2417,36 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         // Always write public & private user profiles to Firestore immediately so the user appears in "Люди" right away
-        const batch = writeBatch(db);
-        batch.set(doc(db, 'users', fbUid), {
-          ...publicDoc,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.set(doc(db, 'users_private', fbUid), {
-          ...privateDoc,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
+        const commitCloudProfile = async () => {
+          const batch = writeBatch(db);
+          batch.set(doc(db, 'users', fbUid), {
+            ...publicDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          batch.set(doc(db, 'users_private', fbUid), {
+            ...privateDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        };
+
+        try {
+          await commitCloudProfile();
+        } catch {
+          await cred.user.getIdToken(true).catch(() => {});
+          await setDoc(doc(db, 'users', fbUid), {
+            ...publicDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          await setDoc(doc(db, 'users_private', fbUid), {
+            ...privateDoc,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
         seenCloudPublicDocRef.current = fbUid;
 
         try {
@@ -2405,9 +2469,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
         setFirebaseUser(cred.user);
         setIsAuthReady(true);
+        try {
+          window.dispatchEvent(
+            new CustomEvent('mender:user-registered', { detail: { uid: fbUid, user: publicDoc } })
+          );
+        } catch {
+          // ignore
+        }
         return;
       } catch (fbErr: any) {
         const code = String(fbErr?.code || '');
+        if (createdCredUser) {
+          // Never leave an orphaned Firebase Auth user without a Firestore profile or fall back to split-brain local storage
+          await deleteUser(createdCredUser).catch(() => {});
+          await signOut(auth).catch(() => {});
+        }
         if (code === 'auth/email-already-in-use') {
           const msg = hasRealEmail
             ? 'Эта почта уже зарегистрирована! Нажмите «Войти» и введите свой пароль.'
@@ -2428,7 +2504,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (String(fbErr?.message || '').includes('уже занят')) {
           throw fbErr;
         }
-        console.warn('Firebase Email signup fallback:', fbErr);
+        const isOfflineNetErr =
+          code === 'auth/network-request-failed' ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+        if (!isOfflineNetErr) {
+          const errMsg = fbErr?.message || 'Не удалось создать профиль в облаке. Попробуйте ещё раз.';
+          setAuthError(errMsg);
+          throw new Error(errMsg);
+        }
+        console.warn('Offline signup fallback:', fbErr);
+      } finally {
+        registeringUidRef.current = null;
       }
     }
 
@@ -2573,6 +2659,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         publicDoc,
         privateDoc
       );
+      try {
+        window.dispatchEvent(
+          new CustomEvent('mender:user-registered', { detail: { uid, user: publicDoc } })
+        );
+      } catch {
+        // ignore
+      }
     } catch (err: any) {
       const msg = err?.message || 'Ошибка регистрации аккаунта';
       setAuthError(msg);
@@ -2964,11 +3057,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthError(null);
 
     const uid = firebaseUser.uid;
-    const cleanUsername = params.username
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '_')
-      .slice(0, 40);
+    const cleanUsername = toLatinUsernameSlug(params.username || '').slice(0, 40);
 
     if (cleanUsername.length < 3) {
       throw new Error(
@@ -3099,6 +3188,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         });
       }
       await batch.commit();
+      seenCloudPublicDocRef.current = uid;
+      try {
+        window.dispatchEvent(
+          new CustomEvent('mender:user-registered', { detail: { uid, user: publicDoc } })
+        );
+      } catch {
+        // ignore
+      }
     } catch (err) {
       if (
         auth.currentUser &&
@@ -6193,7 +6290,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     isDeletingAccountRef.current = true;
     try {
-      // 3. Re-authenticate BEFORE wiping Firestore data if Cloud Firebase Auth session is active
+      // 3. Re-authenticate BEFORE wiping Firestore data so Firebase Auth deleteUser() never leaves a half-deleted account
+      let reauthenticatedOk = false;
       if (isCloudAuthUser(uid) && auth.currentUser) {
         let currentUser = auth.currentUser;
         const isPasswordProvider = currentUser.providerData.some(p => p.providerId === 'password');
@@ -6201,7 +6299,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const lastSignInMs = currentUser.metadata?.lastSignInTime
           ? Date.parse(currentUser.metadata.lastSignInTime)
           : 0;
-        const isSessionStale = !lastSignInMs || Date.now() - lastSignInMs > 240_000;
+        const isSessionStale = !lastSignInMs || Date.now() - lastSignInMs > 120_000;
 
         if (isPasswordProvider && currentUser.email) {
           if (params?.password) {
@@ -6209,11 +6307,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               const cred = EmailAuthProvider.credential(currentUser.email, params.password);
               await reauthenticateWithCredential(currentUser, cred);
               currentUser = auth.currentUser || currentUser;
+              reauthenticatedOk = true;
             } catch (reauthErr: any) {
               const code = String(reauthErr?.code || '');
               if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
                 throw new Error('Неверный текущий пароль от аккаунта.');
               }
+              if (code === 'auth/too-many-requests') {
+                throw new Error('Слишком много попыток. Подождите минуту и повторите.');
+              }
+              throw new Error(reauthErr?.message || 'Не удалось подтвердить пароль для удаления.');
             }
           } else if (isSessionStale) {
             throw new Error(
@@ -6221,28 +6324,56 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             );
           }
         } else if (isGoogleProvider && isSessionStale) {
-          await reauthenticateWithPopup(currentUser, googleProvider);
-          currentUser = auth.currentUser || currentUser;
-        } else if (!isGoogleProvider && !isPasswordProvider && isSessionStale && params?.password) {
-          // Refresh custom token session silently so deleteUser succeeds without auth/requires-recent-login
-          try {
+          const desktop = getMenderDesktop();
+          if (desktop?.loginWithGooglePopup) {
+            const oauthRes = await desktop.loginWithGooglePopup();
+            if (oauthRes?.idToken || oauthRes?.accessToken) {
+              const googleCred = GoogleAuthProvider.credential(
+                oauthRes.idToken || null,
+                oauthRes.accessToken || null
+              );
+              await reauthenticateWithCredential(currentUser, googleCred);
+              currentUser = auth.currentUser || currentUser;
+              reauthenticatedOk = true;
+            } else {
+              throw new Error('Подтверждение через Google было отменено.');
+            }
+          } else {
+            await reauthenticateWithPopup(currentUser, googleProvider);
+            currentUser = auth.currentUser || currentUser;
+            reauthenticatedOk = true;
+          }
+        } else if (!isGoogleProvider && !isPasswordProvider && isSessionStale) {
+          if (params?.password) {
             const identifier = (savedEmail || profile?.username || '').trim();
             if (identifier) {
-              const resp = await fetch(resolveApiUrl('/api/auth/login'), {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ identifier, password: params.password }),
-              });
-              if (resp.ok) {
-                const loginData = (await resp.json()) as { customToken?: string };
-                if (loginData?.customToken) {
-                  const refreshedCred = await signInWithCustomToken(auth, loginData.customToken);
-                  currentUser = refreshedCred.user;
+              try {
+                const resp = await fetch(resolveApiUrl('/api/auth/login'), {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ identifier, password: params.password }),
+                });
+                if (resp.ok) {
+                  const loginData = (await resp.json()) as { customToken?: string };
+                  if (loginData?.customToken) {
+                    const refreshedCred = await signInWithCustomToken(auth, loginData.customToken);
+                    currentUser = refreshedCred.user;
+                    reauthenticatedOk = true;
+                  }
+                } else if (resp.status === 401) {
+                  throw new Error('Неверный текущий пароль от аккаунта.');
+                }
+              } catch (loginRefreshErr: any) {
+                if (String(loginRefreshErr?.message || '').includes('Неверный')) {
+                  throw loginRefreshErr;
                 }
               }
             }
-          } catch {
-            // fallback to existing currentUser
+          }
+          if (!reauthenticatedOk && Date.now() - lastSignInMs > 240_000 && !backendHealth.customAuthConfigured) {
+            throw new Error(
+              'Сессия входа устарела (прошло более 4 минут). Пожалуйста, перезайдите в аккаунт и сразу повторите удаление.'
+            );
           }
         }
       }
@@ -6266,11 +6397,55 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // ignore
         }
 
+        // A2. Decrement followersCount on peers we were subscribed to (best-effort within rule bounds)
+        try {
+          const subsSnap = await getDocs(collection(db, 'users', uid, 'subscriptions'));
+          await Promise.all(
+            subsSnap.docs.map(async d => {
+              const sub = d.data() as Subscription;
+              if (sub?.targetType === 'user' && sub?.targetId && sub.targetId !== uid) {
+                try {
+                  const targetSnap = await getDoc(doc(db, 'users', sub.targetId));
+                  const curCount = Number(targetSnap.data()?.followersCount || 0);
+                  if (targetSnap.exists() && curCount > 0) {
+                    await updateDoc(doc(db, 'users', sub.targetId), {
+                      followersCount: curCount - 1,
+                      updatedAt: serverTimestamp(),
+                    }).catch(() => {});
+                  }
+                } catch {
+                  // ignore
+                }
+              }
+              await deleteDoc(d.ref).catch(() => {});
+            })
+          );
+        } catch {
+          // ignore
+        }
+
+        const deleteDirectChatWithSubcollections = async (chatId: string) => {
+          const chatSubCols = ['messages', 'call_messages', 'members', 'typing'];
+          await Promise.all(
+            chatSubCols.map(async sub => {
+              try {
+                const subSnap = await getDocs(query(collection(db, 'chats', chatId, sub), limit(300)));
+                await Promise.all(subSnap.docs.map(sd => deleteDoc(sd.ref).catch(() => {})));
+              } catch {
+                // ignore
+              }
+            })
+          );
+          await deleteDoc(doc(db, 'chats', chatId)).catch(() => {});
+        };
+
         // B. Clean up chats & memberships
+        const handledChatIds = new Set<string>();
         try {
           const memSnap = await getDocs(collection(db, 'users', uid, 'memberships'));
           for (const d of memSnap.docs) {
             const chatId = String((d.data() as { chatId?: string })?.chatId || d.id);
+            handledChatIds.add(chatId);
             try {
               const chatSnap = await getDoc(doc(db, 'chats', chatId)).catch(() => null);
               if (chatSnap?.exists()) {
@@ -6279,9 +6454,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   chatData?.type === 'direct' &&
                   (chatData?.ownerId === uid || chatData?.peerUserId === uid)
                 ) {
-                  await deleteDoc(doc(db, 'chats', chatId)).catch(() => {});
+                  await deleteDirectChatWithSubcollections(chatId);
                 } else if (chatData?.ownerId === uid && Number(chatData?.membersCount || 1) <= 1) {
-                  await deleteDoc(doc(db, 'chats', chatId)).catch(() => {});
+                  await deleteDirectChatWithSubcollections(chatId);
                 } else if (chatData?.ownerId !== uid) {
                   await deleteDoc(doc(db, 'chats', chatId, 'members', uid)).catch(() => {});
                 }
@@ -6303,9 +6478,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const directOrSoloChats = [...(ownedChatsSnap?.docs || []), ...(peerChatsSnap?.docs || [])];
           await Promise.all(
             directOrSoloChats.map(d => {
+              if (handledChatIds.has(d.id)) return Promise.resolve();
+              handledChatIds.add(d.id);
               const c = d.data() as any;
               if (c?.type === 'direct' || (c?.ownerId === uid && Number(c?.membersCount || 1) <= 1)) {
-                return deleteDoc(d.ref).catch(() => {});
+                return deleteDirectChatWithSubcollections(d.id);
               }
               return Promise.resolve();
             })
@@ -6423,37 +6600,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           }
         };
 
-        await callServerDeleteAccount(false);
+        const authDeletedEarly = await callServerDeleteAccount(true);
 
-        try {
-          await deleteUser(currentUser);
-        } catch (err: any) {
-          const code = String(err?.code || '');
-          if (code === 'auth/requires-recent-login') {
-            if (isGoogleProvider) {
-              await reauthenticateWithPopup(currentUser, googleProvider);
-              await cleanupFirestoreAccountData();
-              await deleteUser(currentUser);
-            } else if (isPasswordProvider && currentUser.email) {
-              if (!params?.password) {
-                throw new Error(
-                  'Для безопасности введите ваш пароль от аккаунта, чтобы подтвердить удаление.'
-                );
+        if (!authDeletedEarly) {
+          try {
+            await deleteUser(currentUser);
+          } catch (err: any) {
+            const code = String(err?.code || '');
+            if (code === 'auth/user-not-found' || code === 'auth/user-token-expired') {
+              // Already deleted
+            } else if (code === 'auth/requires-recent-login') {
+              if (isGoogleProvider) {
+                await reauthenticateWithPopup(currentUser, googleProvider);
+                await cleanupFirestoreAccountData();
+                await deleteUser(currentUser);
+              } else if (isPasswordProvider && currentUser.email) {
+                if (!params?.password) {
+                  throw new Error(
+                    'Для безопасности введите ваш пароль от аккаунта, чтобы подтвердить удаление.'
+                  );
+                }
+                const cred = EmailAuthProvider.credential(currentUser.email, params.password);
+                await reauthenticateWithCredential(currentUser, cred);
+                await cleanupFirestoreAccountData();
+                await deleteUser(currentUser);
+              } else {
+                const deletedOnServer = await callServerDeleteAccount(true);
+                if (!deletedOnServer) {
+                  throw new Error(
+                    'Сессия устарела. Пожалуйста, перезайдите в аккаунт и повторите удаление.'
+                  );
+                }
               }
-              const cred = EmailAuthProvider.credential(currentUser.email, params.password);
-              await reauthenticateWithCredential(currentUser, cred);
-              await cleanupFirestoreAccountData();
-              await deleteUser(currentUser);
             } else {
-              const deletedOnServer = await callServerDeleteAccount(true);
-              if (!deletedOnServer) {
-                throw new Error(
-                  'Сессия устарела. Пожалуйста, перезайдите в аккаунт и повторите удаление.'
-                );
-              }
+              throw new Error(err?.message || 'Не удалось удалить учётную запись Firebase.');
             }
-          } else {
-            throw new Error(err?.message || 'Не удалось удалить учётную запись Firebase.');
           }
         }
       }

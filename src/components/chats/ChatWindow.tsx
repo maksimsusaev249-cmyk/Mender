@@ -1363,8 +1363,9 @@ export const ChatWindow: React.FC = () => {
     if (cancel || recordedChunksRef.current.length === 0) return;
 
     setUploadingMedia(true);
+    setRecordingError(null);
     try {
-      const mimeType = isVideo ? 'video/webm' : 'audio/webm';
+      const mimeType = recorder.mimeType || (isVideo ? 'video/webm' : 'audio/webm');
       const blob = new Blob(recordedChunksRef.current, { type: mimeType });
       await sendMessage({
         content: isVideo ? 'Видеокружочек' : 'Голосовое сообщение',
@@ -1372,6 +1373,13 @@ export const ChatWindow: React.FC = () => {
         mediaBlobOrFile: blob,
         duration,
       });
+    } catch (err: any) {
+      setRecordingError(
+        err?.message ||
+          (isVideo
+            ? 'Не удалось отправить видеокружочек. Проверьте подключение.'
+            : 'Не удалось отправить голосовое сообщение. Проверьте подключение.')
+      );
     } finally {
       setUploadingMedia(false);
     }

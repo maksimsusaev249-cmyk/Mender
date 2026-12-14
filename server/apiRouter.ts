@@ -2615,6 +2615,12 @@ async function handleApiRequestInner(
 
       if (ctx.mode === 'relay') {
         ctx.accounts.delete(uid);
+        ctx.lockouts.delete(uid);
+        for (const [cid, challenge] of ctx.challenges.entries()) {
+          if (challenge.uid === uid) {
+            ctx.challenges.delete(cid);
+          }
+        }
         const relayQr = getRelayQrStore();
         for (const [sid, session] of relayQr.entries()) {
           if (session.scannedByUid === uid || session.approvedUid === uid) {
@@ -2624,18 +2630,86 @@ async function handleApiRequestInner(
         return jsonResponse({ ok: true, mode: 'relay', uid });
       }
 
-      await Promise.all([
-        ctx.db.deleteDoc(`users_private/${uid}`).catch(() => {}),
-        ctx.db.deleteDoc(`users/${uid}`).catch(() => {}),
-      ]);
+      // Delete reciprocal connections & user subcollections first while user metadata exists
+      try {
+        const conns = await listSubcollectionDocsSafe(ctx.db, `users/${uid}`, 'connections', 200).catch(() => []);
+        await Promise.all(
+          conns.flatMap(c => {
+            const peerUid = String(c.data?.peerUid || c.id || '');
+            return [
+              peerUid ? ctx.db.deleteDoc(`users/${peerUid}/connections/${uid}`).catch(() => {}) : Promise.resolve(),
+              ctx.db.deleteDoc(`users/${uid}/connections/${c.id}`).catch(() => {}),
+            ];
+          })
+        );
+      } catch {
+        // ignore
+      }
+
+      const userSubcollections = [
+        'activeSessions',
+        'subscriptions',
+        'memberships',
+        'wallpaper_configs',
+        'custom_wallpapers',
+        'custom_stickers',
+        'profile_folders',
+        'chat_folders',
+        'recoveryRequests',
+        'video_notifications',
+        'liked_posts',
+      ];
+      await Promise.all(
+        userSubcollections.map(async subName => {
+          try {
+            const docs = await listSubcollectionDocsSafe(ctx.db, `users/${uid}`, subName, 200).catch(() => []);
+            await Promise.all(docs.map(d => ctx.db.deleteDoc(`users/${uid}/${subName}/${d.id}`).catch(() => {})));
+          } catch {
+            // ignore
+          }
+        })
+      );
 
       try {
-        const [outReqs, inReqs] = await Promise.all([
+        const blocks = await listSubcollectionDocsSafe(ctx.db, `users_private/${uid}`, 'blocks', 200).catch(() => []);
+        await Promise.all(blocks.map(b => ctx.db.deleteDoc(`users_private/${uid}/blocks/${b.id}`).catch(() => {})));
+      } catch {
+        // ignore
+      }
+
+      try {
+        const [ownedChats, peerChats] = await Promise.all([
+          ctx.db.runStructuredQuery('chats', 'ownerId', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('chats', 'peerUserId', 'EQUAL', uid, 200).catch(() => []),
+        ]);
+        const allChats = [...ownedChats, ...peerChats];
+        await Promise.all(
+          allChats.map(async c => {
+            const chatId = String(c.chatId || '');
+            const docPath = String(c._docName || (chatId ? `chats/${chatId}` : ''));
+            if (!docPath) return;
+            if (c.type === 'direct' || (c.ownerId === uid && Number(c.membersCount || 1) <= 1)) {
+              await ctx.db.deleteDoc(docPath).catch(() => {});
+            } else if (chatId && c.ownerId !== uid) {
+              await ctx.db.deleteDoc(`chats/${chatId}/members/${uid}`).catch(() => {});
+            }
+          })
+        );
+      } catch {
+        // ignore
+      }
+
+      try {
+        const [outReqs, inReqs, userPosts, userVideos, joinReqs, qrSessions] = await Promise.all([
           ctx.db.runStructuredQuery('friend_requests', 'fromUid', 'EQUAL', uid, 200).catch(() => []),
           ctx.db.runStructuredQuery('friend_requests', 'toUid', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('posts', 'authorId', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('mender_videos', 'authorId', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('chat_join_requests', 'userId', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('qr_link_sessions', 'ownerId', 'EQUAL', uid, 200).catch(() => []),
         ]);
         await Promise.all(
-          [...outReqs, ...inReqs]
+          [...outReqs, ...inReqs, ...userPosts, ...userVideos, ...joinReqs, ...qrSessions]
             .map(docRow => String(docRow?._docName || ''))
             .filter(Boolean)
             .map(docPath => ctx.db.deleteDoc(docPath).catch(() => {}))
@@ -2643,6 +2717,13 @@ async function handleApiRequestInner(
       } catch {
         // ignore query errors
       }
+
+      await Promise.all([
+        ctx.db.deleteDoc(`users_private/${uid}`).catch(() => {}),
+        ctx.db.deleteDoc(`users/${uid}`).catch(() => {}),
+        ctx.db.deleteDoc(`auth_login_lockouts/${uid}`).catch(() => {}),
+        ctx.db.deleteDoc(`auth_recovery_lockouts/${uid}`).catch(() => {}),
+      ]);
 
       let authDeletedOnServer = false;
       if (body.deleteAuthUser === true && ctx.sa) {
