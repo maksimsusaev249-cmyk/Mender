@@ -77,6 +77,7 @@ import {
   playNotificationTone,
   startIncomingCallRingtone,
   stopIncomingCallRingtone,
+  unlockCallAudioPlayback,
 } from '../utils/soundEffects';
 import { getActiveApiOrigin, resolveApiUrl } from '../utils/api';
 import {
@@ -133,6 +134,9 @@ const FALLBACK_RTC_CONFIG: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.cloudflare.com:3478' },
   ],
   iceCandidatePoolSize: 10,
@@ -146,7 +150,7 @@ async function getDynamicRtcConfig(): Promise<RTCConfiguration> {
     const res = await fetch(resolveApiUrl('/api/turn-credentials'), {
       method: 'GET',
       headers: { Authorization: `Bearer ${idToken}` },
-      signal: AbortSignal.timeout(400),
+      signal: AbortSignal.timeout(3500),
     });
     if (!res.ok) return FALLBACK_RTC_CONFIG;
 
@@ -360,6 +364,7 @@ interface ChatContextType {
   selectedCameraId: string;
   availableMics: MediaDeviceInfo[];
   selectedMicId: string;
+  callMicError: string | null;
   groupCallParticipants: GroupCallParticipant[];
   // Offline & Sync state
   isOnline: boolean;
@@ -483,6 +488,7 @@ interface ChatContextType {
   refreshAvailableCameras: () => Promise<void>;
   switchMicrophone: (targetDeviceId?: string) => Promise<void>;
   refreshAvailableMics: () => Promise<void>;
+  retryMicrophoneAccess: () => Promise<boolean>;
   reconnectCall: () => Promise<void>;
   toggleSpeakerphone: () => void;
   activeCallChat: Chat | null;
@@ -587,6 +593,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
   const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([]);
   const [selectedMicId, setSelectedMicId] = useState<string>('');
+  const [callMicError, setCallMicError] = useState<string | null>(null);
   const [groupCallParticipants, setGroupCallParticipants] = useState<GroupCallParticipant[]>([]);
   const [activeCallChatDirect, setActiveCallChatDirect] = useState<Chat | null>(null);
   const [activeCallChatMessages, setActiveCallChatMessages] = useState<CallChatMessage[]>([]);
@@ -3170,17 +3177,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : true;
     const inviteCode = generateInviteCode();
 
-    let avatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
-      params.name.trim()
+    const fallbackAvatarUrl = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+      params.name.trim() || 'M'
     )}&background=6366f1&color=fff&bold=true`;
+    let avatarUrl = fallbackAvatarUrl;
 
     if (params.avatarFile) {
-      avatarUrl = await uploadMediaFile(params.avatarFile, myUid, 'avatars', params.avatarFile.name);
+      const uploaded = await uploadMediaFile(params.avatarFile, myUid, 'avatars', params.avatarFile.name);
+      if (uploaded && uploaded.length <= 2000) {
+        avatarUrl = uploaded;
+      } else {
+        const tinyDataUrl = await compressImageToDataUrl(params.avatarFile, 72, 0.5, 1850).catch(() => '');
+        avatarUrl = tinyDataUrl && tinyDataUrl.length <= 2000 ? tinyDataUrl : fallbackAvatarUrl;
+      }
     }
 
     const cleanName = params.name.trim().slice(0, 100);
     const cleanDescription = (params.description || '').trim().slice(0, 500);
-    const cleanAvatar = avatarUrl.slice(0, 150000);
+    const cleanAvatar = avatarUrl.slice(0, 2000);
 
     if (!hasCloudAuth) {
       const nowTs = { seconds: Math.floor(Date.now() / 1000) };
@@ -3353,7 +3367,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!targetChat) throw new Error('Чат не найден');
 
     const uploadedUrl = await uploadMediaFile(avatarFile, myUid, 'avatars', avatarFile.name);
-    const cleanAvatar = uploadedUrl.slice(0, 150000);
+    let cleanAvatar = uploadedUrl;
+    if (!cleanAvatar || cleanAvatar.length > 2000) {
+      const tinyDataUrl = await compressImageToDataUrl(avatarFile, 72, 0.5, 1850).catch(() => '');
+      if (tinyDataUrl && tinyDataUrl.length <= 2000) {
+        cleanAvatar = tinyDataUrl;
+      } else {
+        cleanAvatar = `https://ui-avatars.com/api/?name=${encodeURIComponent(
+          (targetChat.name || 'M').trim()
+        )}&background=6366f1&color=fff&bold=true`.slice(0, 2000);
+      }
+    }
 
     const patch = { avatarUrl: cleanAvatar, updatedAt: { seconds: Math.floor(Date.now() / 1000) } };
     setOwnedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
@@ -3410,34 +3434,70 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
+      const chatRef = doc(db, 'chats', chatId);
+      const memberRef = doc(db, 'chats', chatId, 'members', myUid);
+      const memRef = doc(db, 'users', myUid, 'memberships', chatId);
+      const [chatSnap, memberSnap, memSnap] = await Promise.all([
+        getDoc(chatRef),
+        getDoc(memberRef).catch(() => null),
+        getDoc(memRef).catch(() => null),
+      ]);
+      if (!chatSnap.exists()) {
+        throw new Error('Чат не найден или был удалён.');
+      }
+      const serverChat = chatSnap.data() as Chat;
+      const effectiveRole = memberSnap?.exists()
+        ? ((memberSnap.data()?.role as ChatMember['role']) || 'member')
+        : 'member';
+
       const batch = writeBatch(db);
-      batch.set(doc(db, 'chats', chatId, 'members', myUid), {
-        chatId,
-        userId: myUid,
-        role: 'member',
-        displayName: profile.displayName.slice(0, 80),
-        avatarUrl: profile.avatarUrl.slice(0, 2000),
-        joinedAt: serverTimestamp(),
-      });
-      batch.set(doc(db, 'users', myUid, 'memberships', chatId), {
-        userId: myUid,
-        chatId,
-        role: 'member',
-        isPinned: false,
-        isMuted: false,
-        isHidden: false,
-        hasLeft: false,
-        joinedAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-      batch.update(doc(db, 'chats', chatId), {
-        lastMessageText: chat.lastMessageText,
-        lastMessageType: chat.lastMessageType,
-        lastMessageSenderId: myUid,
-        membersCount: (chat.membersCount || 1) + 1,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
+      let hasWrites = false;
+
+      if (!memberSnap?.exists()) {
+        batch.set(memberRef, {
+          chatId,
+          userId: myUid,
+          role: 'member',
+          displayName: (profile.displayName || profile.username || 'Пользователь').trim().slice(0, 80) || 'Пользователь',
+          avatarUrl: (profile.avatarUrl || '').slice(0, 2000),
+          joinedAt: serverTimestamp(),
+        });
+        batch.update(chatRef, {
+          lastMessageText: (serverChat.lastMessageText ?? '').slice(0, 500),
+          lastMessageType: serverChat.lastMessageType || 'text',
+          lastMessageSenderId: myUid,
+          membersCount: Math.max(1, Number(serverChat.membersCount || 1)) + 1,
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+
+      if (!memSnap?.exists()) {
+        batch.set(memRef, {
+          userId: myUid,
+          chatId,
+          role: effectiveRole,
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      } else if (memSnap.data()?.isHidden || memSnap.data()?.hasLeft) {
+        batch.update(memRef, {
+          isHidden: false,
+          hasLeft: false,
+          updatedAt: serverTimestamp(),
+        });
+        hasWrites = true;
+      }
+
+      if (hasWrites) {
+        await batch.commit();
+      }
+      setMemberFetchedChatsMap(prev => ({ ...prev, [chatId]: serverChat }));
       setActiveChatId(chatId);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `chats/${chatId}/members/${myUid}`);
@@ -3988,55 +4048,129 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             uploadedUrl = item.localPreviewUrl;
           }
 
-          const batch = writeBatch(db);
-          const safeSenderName = (item.senderName || 'Пользователь').trim().slice(0, 80) || 'Пользователь';
-          const newMsg: Record<string, any> = {
-            messageId: item.messageId,
-            chatId: item.chatId,
-            senderId: uid,
-            senderName: safeSenderName,
-            senderAvatar: (item.senderAvatar || '').slice(0, 2000),
-            recipientId: sanitizeId(item.recipientId),
-            chatVisibility: item.chatVisibility,
-            type: item.type,
-            content: item.content.slice(0, 4000),
-            mediaUrl: uploadedUrl.slice(0, 800000),
-            duration: Math.max(0, Math.min(3600, Math.round(item.duration || 0))),
-            status: 'sent',
-            likesCount: 0,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
+          const safeContent = item.content.trim().slice(0, 4000) || 'Сообщение';
+          const buildSyncBatch = (vis: VisibilityType) => {
+            const batch = writeBatch(db);
+            const safeSenderName = (item.senderName || 'Пользователь').trim().slice(0, 80) || 'Пользователь';
+            const newMsg: Record<string, any> = {
+              messageId: item.messageId,
+              chatId: item.chatId,
+              senderId: uid,
+              senderName: safeSenderName,
+              senderAvatar: (item.senderAvatar || '').slice(0, 2000),
+              recipientId: sanitizeId(item.recipientId || uid),
+              chatVisibility: vis,
+              type: item.type,
+              content: safeContent,
+              mediaUrl: uploadedUrl.slice(0, 800000),
+              duration: Math.max(0, Math.min(3600, Math.round(item.duration || 0))),
+              status: 'sent',
+              likesCount: 0,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            };
+            if (uploadedMediaItems && uploadedMediaItems.length > 0) {
+              newMsg.mediaItems = uploadedMediaItems;
+            }
+            if (item.mediaFilename) {
+              newMsg.mediaName = item.mediaFilename.slice(0, 255);
+            }
+            if (typeof item.mediaSize === 'number' && item.mediaSize >= 0) {
+              newMsg.mediaSize = Math.round(item.mediaSize);
+            }
+            if (item.replyTo?.messageId) {
+              newMsg.replyToId = sanitizeId(item.replyTo.messageId);
+              newMsg.replyToSender = (item.replyTo.senderName || 'Собеседник').slice(0, 80);
+              newMsg.replyToText = (item.replyTo.content || 'Сообщение').slice(0, 500);
+            }
+            if (item.forwardedFromName) {
+              newMsg.forwardedFromName = item.forwardedFromName.slice(0, 80);
+            }
+
+            batch.set(msgRef, newMsg);
+            batch.update(doc(db, 'chats', item.chatId), {
+              lastMessageText: safeContent.slice(0, 500),
+              lastMessageType: item.type,
+              lastMessageSenderId: uid,
+              updatedAt: serverTimestamp(),
+            });
+            return batch;
           };
-          if (uploadedMediaItems && uploadedMediaItems.length > 0) {
-            newMsg.mediaItems = uploadedMediaItems;
-          }
-          if (item.mediaFilename) {
-            newMsg.mediaName = item.mediaFilename.slice(0, 255);
-          }
-          if (typeof item.mediaSize === 'number' && item.mediaSize >= 0) {
-            newMsg.mediaSize = Math.round(item.mediaSize);
-          }
-          if (item.replyTo?.messageId) {
-            newMsg.replyToId = sanitizeId(item.replyTo.messageId);
-            newMsg.replyToSender = (item.replyTo.senderName || 'Собеседник').slice(0, 80);
-            newMsg.replyToText = (item.replyTo.content || 'Сообщение').slice(0, 500);
-          }
-          if (item.forwardedFromName) {
-            newMsg.forwardedFromName = item.forwardedFromName.slice(0, 80);
-          }
 
-          batch.set(msgRef, newMsg);
-          batch.update(doc(db, 'chats', item.chatId), {
-            lastMessageText: item.content.slice(0, 500),
-            lastMessageType: item.type,
-            lastMessageSenderId: uid,
-            updatedAt: serverTimestamp(),
-          });
+          const commitSync = (vis: VisibilityType) =>
+            Promise.race([
+              buildSyncBatch(vis).commit(),
+              new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Sync timeout')), 10000)),
+            ]);
 
-          await Promise.race([
-            batch.commit(),
-            new Promise<never>((_, rej) => setTimeout(() => rej(new Error('Sync timeout')), 8000)),
-          ]);
+          try {
+            await commitSync(item.chatVisibility || 'private');
+          } catch (syncErr: any) {
+            const syncCode = String(syncErr?.code || '').toLowerCase();
+            if (syncCode.includes('not-found') || syncCode.includes('permission-denied')) {
+              const chatRef = doc(db, 'chats', item.chatId);
+              const chatSnap = await getDoc(chatRef).catch(() => null);
+              if (!chatSnap?.exists() && item.chatId.startsWith('dm_')) {
+                const peerUid = sanitizeId(item.recipientId || uid) || uid;
+                const myMemberRef = doc(db, 'chats', item.chatId, 'members', uid);
+                const myMemRef = doc(db, 'users', uid, 'memberships', item.chatId);
+                const [myMemberSnap, myMemSnap] = await Promise.all([
+                  getDoc(myMemberRef).catch(() => null),
+                  getDoc(myMemRef).catch(() => null),
+                ]);
+                if (myMemberSnap?.exists()) await deleteDoc(myMemberRef).catch(() => {});
+                if (myMemSnap?.exists()) await deleteDoc(myMemRef).catch(() => {});
+                const repairBatch = writeBatch(db);
+                repairBatch.set(chatRef, {
+                  chatId: item.chatId,
+                  type: 'direct',
+                  visibility: 'private',
+                  name: 'Диалог',
+                  description: '',
+                  avatarUrl: '',
+                  ownerId: uid,
+                  peerUserId: peerUid,
+                  membersCount: 2,
+                  lastMessageText: safeContent.slice(0, 500),
+                  lastMessageType: item.type,
+                  lastMessageSenderId: uid,
+                  createdAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                repairBatch.set(myMemberRef, {
+                  chatId: item.chatId,
+                  userId: uid,
+                  role: 'owner',
+                  displayName: (item.senderName || 'Пользователь').trim().slice(0, 80) || 'Пользователь',
+                  avatarUrl: (item.senderAvatar || '').slice(0, 2000),
+                  joinedAt: serverTimestamp(),
+                });
+                repairBatch.set(myMemRef, {
+                  userId: uid,
+                  chatId: item.chatId,
+                  role: 'owner',
+                  isPinned: false,
+                  isMuted: false,
+                  isHidden: false,
+                  joinedAt: serverTimestamp(),
+                  updatedAt: serverTimestamp(),
+                });
+                await repairBatch.commit();
+                await commitSync('private');
+              } else if (chatSnap?.exists()) {
+                const serverChat = chatSnap.data() as Chat;
+                const serverVis = serverChat.visibility || item.chatVisibility || 'private';
+                if (serverChat.type !== 'channel' && serverVis === 'public') {
+                  await joinPublicChat(serverChat).catch(() => {});
+                }
+                await commitSync(serverVis);
+              } else {
+                throw syncErr;
+              }
+            } else {
+              throw syncErr;
+            }
+          }
 
           await removeOutboxMessage(item.messageId);
           setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
@@ -4515,8 +4649,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const myUid = firebaseUser.uid;
     const chatId = activeChat.chatId;
     const messageId = sanitizeId(`msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-    const recipientId =
+    const rawRecipientId =
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
+    const recipientId = sanitizeId(rawRecipientId || myUid);
     const createdAtMs = Date.now();
     const msgType: MessageType = params.type || 'text';
 
@@ -4532,18 +4667,32 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         : 'video'
       : params.type || 'text';
 
-    const cleanContent = (
-      params.content ||
-      (filesToUpload.length > 1
-        ? `Медиаальбом (${filesToUpload.length} файла)`
-        : finalMsgType === 'video'
-        ? 'Видеозапись'
-        : finalMsgType === 'image'
-        ? 'Фотография'
-        : 'Медиасообщение')
-    )
-      .trim()
-      .slice(0, 4000);
+    const trimmedInput = (params.content || '').trim();
+    if (!trimmedInput && !hasMediaItems && !params.mediaBlobOrFile && !params.mediaUrl) {
+      return;
+    }
+
+    const cleanContent =
+      (
+        trimmedInput ||
+        (filesToUpload.length > 1
+          ? `Медиаальбом (${filesToUpload.length} файла)`
+          : finalMsgType === 'video'
+          ? 'Видеозапись'
+          : finalMsgType === 'image'
+          ? 'Фотография'
+          : finalMsgType === 'sticker'
+          ? 'Стикер'
+          : finalMsgType === 'voice'
+          ? 'Голосовое сообщение'
+          : finalMsgType === 'video_circle'
+          ? 'Видеокружочек'
+          : finalMsgType === 'file'
+          ? params.mediaName?.trim() || 'Документ'
+          : 'Сообщение')
+      )
+        .trim()
+        .slice(0, 4000) || 'Сообщение';
 
     // Interactive command handling inside Mender Управление каналами и группами
     if (chatId.startsWith('chat_system_channels_')) {
@@ -4872,13 +5021,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return;
     }
 
+    const hasActiveMembership = Boolean(memberships[chatId] && !memberships[chatId].hasLeft);
     const isAlreadyMember =
-      activeChatMembers.some(m => m.userId === myUid) || Boolean(memberships[chatId]);
+      activeChat.ownerId === myUid ||
+      activeChat.peerUserId === myUid ||
+      activeChatMembers.some(m => m.userId === myUid) ||
+      hasActiveMembership;
     if (!isAlreadyMember && activeChat.visibility === 'public') {
       try {
         await joinPublicChat(activeChat);
       } catch {
-        // continue gracefully if offline dropped mid-join
+        // continue gracefully if offline dropped mid-join or retry in commit recovery
       }
     }
 
@@ -4932,6 +5085,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       }
 
+      let resolvedVisibility: VisibilityType = activeChat.visibility || 'private';
+
       const buildMsgRecord = (forRelay = false) => {
         const tsVal = forRelay ? '__SERVER_TIMESTAMP__' : serverTimestamp();
         const newMsg: Record<string, any> = {
@@ -4941,7 +5096,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           senderName: safeMyName,
           senderAvatar: safeMyAvatar,
           recipientId: sanitizeId(recipientId),
-          chatVisibility: activeChat.visibility,
+          chatVisibility: resolvedVisibility,
           type: finalMsgType,
           content: cleanContent,
           mediaUrl: mediaUrl.slice(0, 800000),
@@ -5010,7 +5165,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               lastMessageText: cleanContent.slice(0, 500),
               lastMessageType: finalMsgType,
               lastMessageSenderId: myUid,
-              membersCount: activeChat.membersCount || 1,
               updatedAt: '__SERVER_TIMESTAMP__',
             },
           },
@@ -5038,7 +5192,6 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           lastMessageText: cleanContent.slice(0, 500),
           lastMessageType: finalMsgType,
           lastMessageSenderId: myUid,
-          membersCount: activeChat.membersCount || 1,
           updatedAt: serverTimestamp(),
         });
         return batch;
@@ -5047,7 +5200,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const commitWithTimeout = () =>
         Promise.race([
           buildCommitBatch().commit(),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 2600)),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 10000)),
         ]);
 
       const writeStartMs = performance.now();
@@ -5061,12 +5214,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const relayed = await sendViaMenderRelay();
           if (relayed) return;
         }
-        // If parent direct chat document didn't exist yet on Firestore (e.g. recreated or missing), create it first and retry
-        if (commitCode.includes('not-found') && activeChat.type === 'direct') {
+        // Recover from missing direct chat doc, stale visibility, or missing public membership
+        // Note: Firestore returns permission-denied (not just not-found) when exists(/chats/chatId) is false!
+        if (commitCode.includes('not-found') || commitCode.includes('permission-denied')) {
           const chatDocRef = doc(db, 'chats', chatId);
           const chatSnap = await getDoc(chatDocRef).catch(() => null);
-          if (!chatSnap?.exists()) {
+          if (!chatSnap?.exists() && activeChat.type === 'direct') {
             const peerUid = sanitizeId(recipientId) || myUid;
+            const myMemberRef = doc(db, 'chats', chatId, 'members', myUid);
+            const myMemRef = doc(db, 'users', myUid, 'memberships', chatId);
+            const [myMemberSnap, myMemSnap] = await Promise.all([
+              getDoc(myMemberRef).catch(() => null),
+              getDoc(myMemRef).catch(() => null),
+            ]);
+            if (myMemberSnap?.exists()) {
+              await deleteDoc(myMemberRef).catch(() => {});
+            }
+            if (myMemSnap?.exists()) {
+              await deleteDoc(myMemRef).catch(() => {});
+            }
             const repairBatch = writeBatch(db);
             repairBatch.set(chatDocRef, {
               chatId,
@@ -5084,7 +5250,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
-            repairBatch.set(doc(db, 'chats', chatId, 'members', myUid), {
+            repairBatch.set(myMemberRef, {
               chatId,
               userId: myUid,
               role: 'owner',
@@ -5092,8 +5258,55 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               avatarUrl: safeMyAvatar,
               joinedAt: serverTimestamp(),
             });
+            repairBatch.set(myMemRef, {
+              userId: myUid,
+              chatId,
+              role: 'owner',
+              isPinned: false,
+              isMuted: false,
+              isHidden: false,
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
             await repairBatch.commit();
+            resolvedVisibility = 'private';
             await commitWithTimeout();
+          } else if (chatSnap?.exists()) {
+            const serverChat = chatSnap.data() as Chat;
+            let didRepair = false;
+            if (serverChat.visibility && serverChat.visibility !== resolvedVisibility) {
+              resolvedVisibility = serverChat.visibility;
+              didRepair = true;
+            }
+            const myMemberRef = doc(db, 'chats', chatId, 'members', myUid);
+            const memberSnap = await getDoc(myMemberRef).catch(() => null);
+            if (!memberSnap?.exists() && serverChat.type !== 'channel') {
+              const canAutoJoin =
+                serverChat.visibility === 'public' ||
+                (Boolean(serverChat.inviteCode) && !serverChat.joinByRequest);
+              if (canAutoJoin) {
+                await joinPublicChat(serverChat);
+                didRepair = true;
+              }
+            }
+            if (
+              typeof serverChat.avatarUrl === 'string' &&
+              serverChat.avatarUrl.length > 2000 &&
+              (serverChat.ownerId === myUid ||
+                memberSnap?.data()?.role === 'owner' ||
+                memberSnap?.data()?.role === 'admin')
+            ) {
+              await updateDoc(chatDocRef, {
+                avatarUrl: '',
+                updatedAt: serverTimestamp(),
+              }).catch(() => {});
+              didRepair = true;
+            }
+            if (didRepair) {
+              await commitWithTimeout();
+            } else {
+              throw commitErr;
+            }
           } else {
             throw commitErr;
           }
@@ -5111,6 +5324,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const isNetworkIssue =
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
         code.includes('unavailable') ||
+        code.includes('deadline-exceeded') ||
         msg.includes('network') ||
         msg.includes('offline') ||
         msg.includes('timeout');
@@ -5348,36 +5562,60 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     try {
-      const batch = writeBatch(db);
-      const msgRef = doc(db, 'chats', targetChatId, 'messages', messageId);
-      const forwardedMsg: Record<string, any> = {
-        messageId,
-        chatId: targetChatId,
-        senderId: myUid,
-        senderName: profile.displayName.slice(0, 80),
-        senderAvatar: profile.avatarUrl.slice(0, 2000),
-        recipientId: sanitizeId(recipientId),
-        chatVisibility: targetChatObj.visibility || 'private',
-        type: msg.type,
-        content: cleanContent,
-        mediaUrl: (msg.mediaUrl || '').slice(0, 800000),
-        duration: Math.max(0, Math.min(3600, Math.round(msg.duration || 0))),
-        status: 'sent',
-        likesCount: 0,
-        forwardedFromName: (msg.forwardedFromName || msg.senderName || 'Пользователь').slice(0, 80),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
+      const safeMyName =
+        (profile.displayName || profile.username || 'Пользователь').trim().slice(0, 80) ||
+        'Пользователь';
+      const safeMyAvatar = (profile.avatarUrl || '').slice(0, 2000);
+      const buildForwardBatch = (vis: VisibilityType) => {
+        const batch = writeBatch(db);
+        const msgRef = doc(db, 'chats', targetChatId, 'messages', messageId);
+        const forwardedMsg: Record<string, any> = {
+          messageId,
+          chatId: targetChatId,
+          senderId: myUid,
+          senderName: safeMyName,
+          senderAvatar: safeMyAvatar,
+          recipientId: sanitizeId(recipientId || myUid),
+          chatVisibility: vis,
+          type: msg.type,
+          content: cleanContent || 'Пересланное сообщение',
+          mediaUrl: (msg.mediaUrl || '').slice(0, 800000),
+          duration: Math.max(0, Math.min(3600, Math.round(msg.duration || 0))),
+          status: 'sent',
+          likesCount: 0,
+          forwardedFromName: (msg.forwardedFromName || msg.senderName || 'Пользователь').slice(0, 80),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+        batch.set(msgRef, forwardedMsg);
+        batch.update(doc(db, 'chats', targetChatId), {
+          lastMessageText: forwardedPreview,
+          lastMessageType: msg.type,
+          lastMessageSenderId: myUid,
+          updatedAt: serverTimestamp(),
+        });
+        return batch;
       };
 
-      batch.set(msgRef, forwardedMsg);
-      batch.update(doc(db, 'chats', targetChatId), {
-        lastMessageText: forwardedPreview,
-        lastMessageType: msg.type,
-        lastMessageSenderId: myUid,
-        membersCount: targetChatObj.membersCount || 1,
-        updatedAt: serverTimestamp(),
-      });
-      await batch.commit();
+      try {
+        await buildForwardBatch(targetChatObj.visibility || 'private').commit();
+      } catch (fwdErr: any) {
+        const fwdCode = String(fwdErr?.code || '').toLowerCase();
+        if (fwdCode.includes('not-found') || fwdCode.includes('permission-denied')) {
+          const chatSnap = await getDoc(doc(db, 'chats', targetChatId)).catch(() => null);
+          if (chatSnap?.exists()) {
+            const serverChat = chatSnap.data() as Chat;
+            if (serverChat.type !== 'channel' && serverChat.visibility === 'public') {
+              await joinPublicChat(serverChat).catch(() => {});
+            }
+            await buildForwardBatch(serverChat.visibility || 'private').commit();
+          } else {
+            throw fwdErr;
+          }
+        } else {
+          throw fwdErr;
+        }
+      }
       setActiveChatId(targetChatId);
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `chats/${targetChatId}/messages/${messageId}`);
@@ -6210,6 +6448,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isVideoMutedRef.current = false;
     setIsScreenSharing(false);
     isScreenSharingRef.current = false;
+    setCallMicError(null);
     void syncBackgroundCallPlatforms(null);
   }, []);
 
@@ -6218,56 +6457,97 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     facingMode: 'user' | 'environment' = 'user',
     deviceId?: string
   ): Promise<MediaStream> => {
-    try {
-      if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        const videoConstraints: MediaTrackConstraints | boolean = wantVideo
-          ? deviceId
+    let lastMicError: any = null;
+    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      const videoConstraints: MediaTrackConstraints | boolean = wantVideo
+        ? deviceId
+          ? {
+              deviceId: { exact: deviceId },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 30 },
+            }
+          : {
+              facingMode: { ideal: facingMode },
+              width: { ideal: 1280 },
+              height: { ideal: 720 },
+              frameRate: { ideal: 30 },
+            }
+        : false;
+
+      const audioConstraints: MediaTrackConstraints = selectedMicId
+        ? {
+            deviceId: { exact: selectedMicId },
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          }
+        : {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          };
+
+      try {
+        const media = await navigator.mediaDevices.getUserMedia({
+          audio: audioConstraints,
+          video: videoConstraints,
+        });
+        setCallMicError(null);
+        await refreshAvailableCameras();
+        await refreshAvailableMics();
+        return media;
+      } catch (err) {
+        lastMicError = err;
+        // Retry without exact selectedMicId / exact camera deviceId (handles unplugged headsets or OverconstrainedError)
+        try {
+          const genericVideo: MediaTrackConstraints | boolean = wantVideo
             ? {
-                deviceId: { exact: deviceId },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 30 },
-              }
-            : {
                 facingMode: { ideal: facingMode },
                 width: { ideal: 1280 },
                 height: { ideal: 720 },
                 frameRate: { ideal: 30 },
               }
-          : false;
-
-        const audioConstraints: MediaTrackConstraints = selectedMicId
-          ? {
-              deviceId: { exact: selectedMicId },
+            : false;
+          const media = await navigator.mediaDevices.getUserMedia({
+            audio: {
               echoCancellation: true,
               noiseSuppression: true,
               autoGainControl: true,
-            }
-          : {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            };
-
-        const media = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraints,
-          video: videoConstraints,
-        });
-        await refreshAvailableCameras();
-        await refreshAvailableMics();
-        return media;
-      }
-    } catch {
-      if (wantVideo && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        try {
-          return await navigator.mediaDevices.getUserMedia({
-            audio: true,
-            video: false,
+            },
+            video: genericVideo,
           });
-        } catch {
-          // fallback below
+          setCallMicError(null);
+          await refreshAvailableCameras();
+          await refreshAvailableMics();
+          return media;
+        } catch (err2) {
+          lastMicError = err2;
+          // Final hardware retry: plain audio-only without video or constraints
+          try {
+            const audioOnly = await navigator.mediaDevices.getUserMedia({
+              audio: true,
+              video: false,
+            });
+            setCallMicError(null);
+            await refreshAvailableMics();
+            return audioOnly;
+          } catch (err3) {
+            lastMicError = err3;
+          }
         }
       }
+    }
+
+    const errName = String(lastMicError?.name || '');
+    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+      setCallMicError('Нет доступа к микрофону — собеседник вас не слышит. Разрешите микрофон в браузере и нажмите «Повторить».');
+    } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+      setCallMicError('Микрофон не найден — вы слышите собеседника, но он вас не слышит.');
+    } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
+      setCallMicError('Микрофон занят другим приложением — закройте его и нажмите «Повторить».');
+    } else {
+      setCallMicError('Микрофон недоступен — проверьте разрешения и нажмите «Повторить».');
     }
 
     // Fallback synthetic MediaStream when microphone/camera permission is denied in browser/iframe
@@ -6376,8 +6656,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Attach or replace outgoing audio track on the RTCPeerConnection
   const setOutgoingAudioTrack = async (
     pc: RTCPeerConnection,
-    newAudioTrack: MediaStreamTrack | null
-  ): Promise<void> => {
+    newAudioTrack: MediaStreamTrack | null,
+    streamForAddTrack?: MediaStream
+  ): Promise<boolean> => {
+    let needsRenegotiation = false;
     const audioTransceiver = pc
       .getTransceivers()
       .find(
@@ -6394,7 +6676,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       } catch {
         // ignore replaceTrack error
       }
+      if (audioTransceiver && newAudioTrack && audioTransceiver.direction !== 'sendrecv') {
+        audioTransceiver.direction = 'sendrecv';
+        needsRenegotiation = true;
+      }
+    } else if (newAudioTrack) {
+      const targetStream = streamForAddTrack || localStreamRef.current || new MediaStream([newAudioTrack]);
+      pc.addTrack(newAudioTrack, targetStream);
+      needsRenegotiation = true;
     }
+    return needsRenegotiation;
   };
 
   // Send SDP renegotiation offer or state update to Firestore so both caller and callee stay in sync
@@ -6681,6 +6972,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (!callConnectedAtMsRef.current) {
           callConnectedAtMsRef.current = Date.now();
         }
+        syncRemoteStreamFromPc(pc, inboundStream);
         setCallConnectionState('connected');
       } else if (cState === 'connecting' || pc.iceConnectionState === 'checking' || cState === 'new') {
         setCallConnectionState('connecting');
@@ -6721,6 +7013,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     cleanupCallResources();
+    unlockCallAudioPlayback();
 
     const myUid = firebaseUser.uid;
     const isGroupOrChannel = chat.type === 'group' || chat.type === 'channel';
@@ -6802,27 +7095,67 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       pc.addTrack(track, stream);
     });
 
+    // Always allocate a sendrecv audio transceiver even if mic acquisition failed so remote audio plays
+    if (stream.getAudioTracks().length === 0) {
+      pc.addTransceiver('audio', { direction: 'sendrecv' });
+    }
+
     // Pre-allocate a sendrecv video transceiver even on audio calls so turning on camera or screen share is instant
     if (stream.getVideoTracks().length === 0) {
       pc.addTransceiver('video', { direction: 'sendrecv' });
     }
 
-    pc.onicecandidate = async event => {
-      if (event.candidate) {
+    let callDocCreated = false;
+    const queuedOutgoingCandidates: Array<{
+      candidateId: string;
+      callId: string;
+      senderId: string;
+      recipientId: string;
+      candidate: string;
+      sdpMid: string;
+      sdpMLineIndex: number;
+    }> = [];
+
+    const writeOutgoingCandidate = async (payload: {
+      candidateId: string;
+      callId: string;
+      senderId: string;
+      recipientId: string;
+      candidate: string;
+      sdpMid: string;
+      sdpMLineIndex: number;
+    }) => {
+      try {
+        await setDoc(doc(db, 'calls', callId, 'candidates', payload.candidateId), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        // Retry once after brief delay in case of transient network hiccup
+        await new Promise(resolve => window.setTimeout(resolve, 450));
+        await setDoc(doc(db, 'calls', callId, 'candidates', payload.candidateId), {
+          ...payload,
+          createdAt: serverTimestamp(),
+        }).catch(() => {});
+      }
+    };
+
+    pc.onicecandidate = event => {
+      if (event.candidate && event.candidate.candidate) {
         const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-        try {
-          await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-            candidateId: candId,
-            callId,
-            senderId: myUid,
-            recipientId: primaryCalleeId,
-            candidate: event.candidate.candidate.slice(0, 2000),
-            sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
-            sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
-            createdAt: serverTimestamp(),
-          });
-        } catch {
-          // ignore
+        const payload = {
+          candidateId: candId,
+          callId,
+          senderId: myUid,
+          recipientId: primaryCalleeId,
+          candidate: event.candidate.candidate.slice(0, 2000),
+          sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
+          sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+        };
+        if (!callDocCreated) {
+          queuedOutgoingCandidates.push(payload);
+        } else {
+          void writeOutgoingCandidate(payload);
         }
       }
     };
@@ -6866,6 +7199,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       await setDoc(doc(db, 'calls', callId), callDoc);
+      callDocCreated = true;
+      if (queuedOutgoingCandidates.length > 0) {
+        const toFlush = queuedOutgoingCandidates.splice(0, queuedOutgoingCandidates.length);
+        void Promise.allSettled(toFlush.map(item => writeOutgoingCandidate(item)));
+      }
       setActiveCall(callDoc);
       activeCallRef.current = callDoc;
     } catch (err) {
@@ -6920,6 +7258,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       cleanupCallResources();
+      unlockCallAudioPlayback();
 
       await requestNativeCallPermissions(call.type === 'video');
       const stream = await acquireMediaStreamSafe(call.type === 'video', cameraFacingMode, selectedCameraId || undefined);
@@ -6949,21 +7288,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
 
       pc.onicecandidate = async event => {
-        if (event.candidate) {
+        if (event.candidate && event.candidate.candidate) {
           const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+          const payload = {
+            candidateId: candId,
+            callId,
+            senderId: myUid,
+            recipientId: call.callerId,
+            candidate: event.candidate.candidate.slice(0, 2000),
+            sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
+            sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+          };
           try {
             await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-              candidateId: candId,
-              callId,
-              senderId: myUid,
-              recipientId: call.callerId,
-              candidate: event.candidate.candidate.slice(0, 2000),
-              sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
-              sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
+              ...payload,
               createdAt: serverTimestamp(),
             });
           } catch {
-            // ignore
+            await new Promise(resolve => window.setTimeout(resolve, 450));
+            await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
+              ...payload,
+              createdAt: serverTimestamp(),
+            }).catch(() => {});
           }
         }
       };
@@ -6975,6 +7321,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         })
       );
       await flushPendingIceCandidates(pc);
+
+      // Ensure the audio transceiver is sendrecv and carries our live audio track
+      const audioTransceiver = pc
+        .getTransceivers()
+        .find(
+          t =>
+            t.receiver.track?.kind === 'audio' ||
+            t.sender.track?.kind === 'audio'
+        );
+      if (audioTransceiver) {
+        const myAudioTrack = stream.getAudioTracks()[0];
+        if (myAudioTrack && audioTransceiver.sender.track?.id !== myAudioTrack.id) {
+          await audioTransceiver.sender.replaceTrack(myAudioTrack).catch(() => {});
+        }
+        audioTransceiver.direction = 'sendrecv';
+      }
 
       // Ensure the video transceiver is sendrecv so callee can also turn on camera or share screen anytime
       const videoTransceiver = pc
@@ -7093,7 +7455,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const primaryAudioTrack =
         allLocalAudioTracks.find(t => t.readyState === 'live') || null;
-      await setOutgoingAudioTrack(pc, targetMuted ? null : primaryAudioTrack);
+      const audioSender = pc.getSenders().find(s => s.track?.kind === 'audio');
+      if (!targetMuted && primaryAudioTrack && (!audioSender || audioSender.track?.readyState !== 'live' || audioSender.track?.id !== primaryAudioTrack.id)) {
+        const needsRenegotiation = await setOutgoingAudioTrack(pc, primaryAudioTrack);
+        if (needsRenegotiation && currentCall) {
+          await updateCallSignalingState(currentCall, {
+            forceRenegotiate: true,
+            audioMuted: false,
+          });
+        }
+      }
     }
 
     isAudioMutedRef.current = targetMuted;
@@ -7437,11 +7808,81 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const pc = peerConnectionRef.current;
       if (pc) {
-        await setOutgoingAudioTrack(pc, isAudioMutedRef.current ? null : newAudioTrack);
+        const needsRenegotiation = await setOutgoingAudioTrack(pc, newAudioTrack);
+        if (needsRenegotiation) {
+          await updateCallSignalingState(currentCall, {
+            forceRenegotiate: true,
+            audioMuted: isAudioMutedRef.current,
+          });
+        }
       }
+      setCallMicError(null);
       await refreshAvailableMics();
     } catch {
       // ignore unavailable microphone switch
+    }
+  };
+
+  const retryMicrophoneAccess = async (): Promise<boolean> => {
+    const currentCall = activeCallRef.current || activeCall;
+    if (!currentCall || !navigator.mediaDevices?.getUserMedia) return false;
+    try {
+      await requestNativeCallPermissions(!isVideoMutedRef.current);
+      const audioStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+        video: false,
+      });
+      const newAudioTrack = audioStream.getAudioTracks()[0];
+      if (!newAudioTrack) return false;
+      newAudioTrack.enabled = !isAudioMutedRef.current;
+      const resolvedId = newAudioTrack.getSettings?.().deviceId;
+      if (resolvedId) setSelectedMicId(resolvedId);
+
+      if (cameraStreamRef.current) {
+        cameraStreamRef.current.getAudioTracks().forEach(t => {
+          t.stop();
+          cameraStreamRef.current?.removeTrack(t);
+        });
+        cameraStreamRef.current.addTrack(newAudioTrack);
+        setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
+      }
+      if (localStreamRef.current) {
+        localStreamRef.current.getAudioTracks().forEach(t => {
+          if (t.id !== newAudioTrack.id) {
+            t.stop();
+            localStreamRef.current?.removeTrack(t);
+          }
+        });
+        if (!localStreamRef.current.getAudioTracks().some(t => t.id === newAudioTrack.id)) {
+          localStreamRef.current.addTrack(newAudioTrack);
+        }
+        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+      } else {
+        const fresh = new MediaStream([newAudioTrack]);
+        localStreamRef.current = fresh;
+        setLocalStream(fresh);
+      }
+
+      const pc = peerConnectionRef.current;
+      if (pc) {
+        const needsRenegotiation = await setOutgoingAudioTrack(pc, newAudioTrack);
+        if (needsRenegotiation) {
+          await updateCallSignalingState(currentCall, {
+            forceRenegotiate: true,
+            audioMuted: isAudioMutedRef.current,
+          });
+        }
+      }
+      setCallMicError(null);
+      await refreshAvailableMics();
+      return true;
+    } catch {
+      setCallMicError('Нет доступа к микрофону — разрешите доступ к микрофону в настройках браузера или устройства.');
+      return false;
     }
   };
 
@@ -8129,6 +8570,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         selectedCameraId,
         availableMics,
         selectedMicId,
+        callMicError,
         groupCallParticipants,
         isOnline,
         isCheckingNetwork,
@@ -8199,6 +8641,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         refreshAvailableCameras,
         switchMicrophone,
         refreshAvailableMics,
+        retryMicrophoneAccess,
         reconnectCall,
         toggleSpeakerphone,
         activeCallChat,

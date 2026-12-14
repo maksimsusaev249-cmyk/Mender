@@ -10,7 +10,7 @@ export interface RelayBatchOp {
   data?: Record<string, any>;
 }
 
-const FAILOVER_LATENCY_MS = 2200;
+const FAILOVER_LATENCY_MS = 9000;
 const HEALTH_PROBE_INTERVAL_MS = 15000;
 const RELAY_QUEUE_STORAGE_KEY = 'mender_relay_pending_ops_v1';
 
@@ -113,7 +113,7 @@ function switchToFirebase() {
 export function markFirebaseLatency(durationMs: number): void {
   if (durationMs > FAILOVER_LATENCY_MS) {
     slowStreak += 1;
-    if (slowStreak >= 2) {
+    if (slowStreak >= 3) {
       switchToServerFailover();
     }
   } else {
@@ -146,7 +146,9 @@ export function isFirebaseDegradedError(err: unknown): boolean {
 export function markFirebaseFailure(err?: unknown): void {
   if (err && !isFirebaseDegradedError(err)) return;
   consecutiveFailures += 1;
-  switchToServerFailover();
+  if (consecutiveFailures >= 2) {
+    switchToServerFailover();
+  }
 }
 
 async function getBearerAuthHeader(): Promise<Record<string, string>> {
@@ -212,7 +214,7 @@ export async function probeFirebaseHealth(): Promise<boolean> {
   try {
     await Promise.race([
       getDocFromServer(probeRef),
-      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('probe_timeout')), 2200)),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('probe_timeout')), 5000)),
     ]);
     const elapsed = performance.now() - start;
     if (elapsed <= FAILOVER_LATENCY_MS) {
@@ -281,7 +283,7 @@ export async function relayReadCollection<T = Record<string, any>>(
 export async function runFirebaseWithFastFailover<T>(
   firebaseOp: () => Promise<T>,
   failoverOps?: RelayBatchOp[],
-  timeoutMs = 2600
+  timeoutMs = 10000
 ): Promise<{ via: 'firebase' | 'server_failover'; result?: T }> {
   if (currentMode === 'server_failover' && failoverOps && failoverOps.length > 0) {
     const ok = await relayWriteBatch(failoverOps);

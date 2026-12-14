@@ -18,6 +18,7 @@ import { getMenderDesktop, isElectronApp } from '../../utils/electron';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { APP_VERSION_FULL } from '../../version';
+import { MenderLogo } from '../common/MenderLogo';
 
 export const DesktopTitleBar: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
@@ -84,9 +85,7 @@ export const DesktopTitleBar: React.FC = () => {
     >
       {/* Left: Mender Desktop App Identity + Live Connection Status */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="w-5 h-5 rounded-md bg-[#0077FF] text-white font-extrabold text-[11px] flex items-center justify-center shrink-0 shadow-xs">
-          M
-        </div>
+        <MenderLogo className="w-5 h-5 shrink-0 shadow-xs rounded-md" />
         <span className="text-[12px] font-bold tracking-tight truncate">
           Mender
         </span>

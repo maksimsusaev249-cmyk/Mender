@@ -14,6 +14,7 @@ import {
 import { useCommunities } from '../../context/CommunityContext';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
+import { formatFirestoreErrorForUser } from '../../firebase';
 import { Avatar } from '../common/Avatar';
 import { MediaLightbox } from '../common/MediaLightbox';
 import { ClientMediaMessage } from './ClientMediaMessage';
@@ -293,7 +294,10 @@ export const ClientDialogWindow: React.FC = () => {
         clearChatDraft(profile?.uid, dialogId);
       }
     } catch (err: any) {
-      const msg = err?.message || 'Не удалось отправить сообщение. Попробуйте снова.';
+      const msg = formatFirestoreErrorForUser(
+        err,
+        'Не удалось отправить сообщение. Попробуйте снова.'
+      );
       setErrorMsg(msg);
       throw new Error(msg);
     } finally {
@@ -312,7 +316,7 @@ export const ClientDialogWindow: React.FC = () => {
         isClosed ? 'open' : 'closed'
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Не удалось изменить статус обращения.');
+      setErrorMsg(formatFirestoreErrorForUser(err, 'Не удалось изменить статус обращения.'));
     } finally {
       setStatusBusy(false);
     }
@@ -334,7 +338,7 @@ export const ClientDialogWindow: React.FC = () => {
         await joinCommunity(community.communityId);
       }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Не удалось подписаться на сообщество.');
+      setErrorMsg(formatFirestoreErrorForUser(err, 'Не удалось подписаться на сообщество.'));
     } finally {
       setJoinBusy(false);
     }

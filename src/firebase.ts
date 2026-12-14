@@ -120,6 +120,56 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function formatFirestoreErrorForUser(error: unknown, fallback: string): string {
+  const raw = error instanceof Error ? error.message : String(error || '');
+  let inner = raw;
+  let code = String((error as any)?.code || '').toLowerCase();
+
+  if (raw.trim().startsWith('{')) {
+    try {
+      const parsed = JSON.parse(raw) as Partial<FirestoreErrorInfo>;
+      if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+        inner = parsed.error;
+      }
+    } catch {
+      // ignore JSON parse failure
+    }
+  }
+
+  const lower = `${code} ${inner}`.toLowerCase();
+  if (lower.includes('permission-denied') || lower.includes('missing or insufficient permissions')) {
+    return 'Недостаточно прав для отправки в этот чат или сессия устарела. Обновите страницу или перевойдите в чат.';
+  }
+  if (lower.includes('unauthenticated')) {
+    return 'Сессия авторизации истекла. Войдите в аккаунт заново.';
+  }
+  if (lower.includes('quota') || lower.includes('resource-exhausted')) {
+    return 'Превышен лимит запросов к базе данных. Попробуйте немного позже.';
+  }
+  if (
+    lower.includes('unavailable') ||
+    lower.includes('offline') ||
+    lower.includes('network_timeout') ||
+    lower.includes('timeout') ||
+    lower.includes('deadline-exceeded')
+  ) {
+    return 'Проблема с подключением к серверу. Проверьте интернет и повторите попытку.';
+  }
+  if (lower.includes('not-found')) {
+    return 'Чат не найден или был удалён.';
+  }
+  if (lower.includes('invalid-argument')) {
+    return 'Некорректные данные сообщения. Проверьте текст или вложение.';
+  }
+  if (inner && inner !== raw && !inner.startsWith('{')) {
+    return inner;
+  }
+  if (raw && !raw.trim().startsWith('{')) {
+    return raw;
+  }
+  return fallback;
+}
+
 async function testConnection() {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     // В автономном режиме без интернета работаем из локального кэша IndexedDB

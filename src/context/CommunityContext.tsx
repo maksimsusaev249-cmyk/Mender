@@ -24,7 +24,7 @@ import {
   serverTimestamp,
   increment,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType, isRecoverableFirestoreWatchError } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType, isRecoverableFirestoreWatchError } from '../firebase';
 import { useAuth } from './AuthContext';
 import {
   Community,
@@ -2854,29 +2854,50 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         'messages',
         msgId
       );
-      const existingSnap = await Promise.race([
-        getDoc(threadRef),
-        new Promise<null>((res) => setTimeout(() => res(null), 1800)),
-      ]).catch(() => null);
-      const existingThread = existingSnap?.exists()
-        ? (existingSnap.data() as CommunityClientThread)
-        : myClientThreadsRef.current[communityId] ||
-          (staffThreadsRef.current[communityId] || []).find((t) => t.clientId === clientId) ||
-          null;
 
-      const buildThreadDoc = (forRelay = false): Record<string, any> | null => {
+      const hasCloudAuth = Boolean(auth.currentUser && auth.currentUser.uid === firebaseUser.uid);
+
+      const safeClientName =
+        (profile.displayName || profile.username || 'Клиент').trim().slice(0, 80) || 'Клиент';
+      const safeClientUsername =
+        (profile.username || 'client').trim().slice(0, 40) || 'client';
+      const safeSenderName =
+        (profile.displayName || profile.username || 'Пользователь').trim().slice(0, 80) ||
+        'Пользователь';
+      const safeAvatar = (profile.avatarUrl || '').slice(0, 2000);
+      const safePreviewText = previewText.trim().slice(0, 1000) || cleanContent.slice(0, 1000) || 'Сообщение';
+
+      let existingThread: CommunityClientThread | null =
+        myClientThreadsRef.current[communityId] ||
+        (staffThreadsRef.current[communityId] || []).find((t) => t.clientId === clientId) ||
+        null;
+
+      if (hasCloudAuth) {
+        const existingSnap = await Promise.race([
+          getDoc(threadRef),
+          new Promise<null>((res) => setTimeout(() => res(null), 5000)),
+        ]).catch(() => null);
+        if (existingSnap?.exists()) {
+          existingThread = existingSnap.data() as CommunityClientThread;
+        }
+      }
+
+      const buildThreadDoc = (
+        forRelay = false,
+        threadOverride: CommunityClientThread | null = existingThread
+      ): Record<string, any> | null => {
         const tsVal = forRelay ? '__SERVER_TIMESTAMP__' : serverTimestamp();
-        if (!existingThread) {
+        if (!threadOverride) {
           if (asStaff) return null;
           return {
             threadId: clientId,
             communityId,
             clientId,
-            clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
-            clientUsername: (profile.username || 'client').slice(0, 40),
-            clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+            clientName: safeClientName,
+            clientUsername: safeClientUsername,
+            clientAvatar: safeAvatar,
             status: 'open',
-            lastMessageText: previewText.slice(0, 1000),
+            lastMessageText: safePreviewText,
             lastMessageType: finalType,
             lastMessageSenderId: firebaseUser.uid,
             unreadByStaffCount: 1,
@@ -2887,40 +2908,41 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
         return {
           status: 'open',
-          lastMessageText: previewText.slice(0, 1000),
+          lastMessageText: safePreviewText,
           lastMessageType: finalType,
           lastMessageSenderId: firebaseUser.uid,
           ...(asStaff
             ? {
-                lastStaffResponderName: (profile.displayName || profile.username || 'Сотрудник').slice(
-                  0,
-                  80
-                ),
+                lastStaffResponderName: safeSenderName,
                 unreadByStaffCount: 0,
                 unreadByClientCount: Math.min(
                   9999,
-                  (existingThread.unreadByClientCount || 0) + 1
+                  (threadOverride.unreadByClientCount || 0) + 1
                 ),
               }
             : {
                 clientName: (
                   profile.displayName ||
-                  existingThread.clientName ||
+                  threadOverride.clientName ||
                   'Клиент'
-                ).slice(0, 80),
+                )
+                  .trim()
+                  .slice(0, 80) || 'Клиент',
                 clientUsername: (
                   profile.username ||
-                  existingThread.clientUsername ||
+                  threadOverride.clientUsername ||
                   'client'
-                ).slice(0, 40),
+                )
+                  .trim()
+                  .slice(0, 40) || 'client',
                 clientAvatar: (
                   profile.avatarUrl ||
-                  existingThread.clientAvatar ||
+                  threadOverride.clientAvatar ||
                   ''
                 ).slice(0, 2000),
                 unreadByStaffCount: Math.min(
                   9999,
-                  (existingThread.unreadByStaffCount || 0) + 1
+                  (threadOverride.unreadByStaffCount || 0) + 1
                 ),
                 unreadByClientCount: 0,
               }),
@@ -2936,10 +2958,10 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           communityId,
           senderId: firebaseUser.uid,
           senderRole: asStaff ? 'staff' : 'client',
-          senderName: (profile.displayName || profile.username || 'Пользователь').slice(0, 80),
-          senderAvatar: (profile.avatarUrl || '').slice(0, 2000),
+          senderName: safeSenderName,
+          senderAvatar: safeAvatar,
           type: finalType,
-          content: cleanContent,
+          content: cleanContent || 'Сообщение',
           createdAt: tsVal,
         };
         if (mediaUrl) msgPayload.mediaUrl = mediaUrl.slice(0, 800000);
@@ -2976,9 +2998,9 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               threadId: clientId,
               communityId,
               clientId,
-              clientName: (profile.displayName || profile.username || 'Клиент').slice(0, 80),
-              clientUsername: (profile.username || 'client').slice(0, 40),
-              clientAvatar: (profile.avatarUrl || '').slice(0, 2000),
+              clientName: safeClientName,
+              clientUsername: safeClientUsername,
+              clientAvatar: safeAvatar,
               status: 'open',
               unreadByStaffCount: 0,
               unreadByClientCount: 0,
@@ -3012,6 +3034,11 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         }
       };
 
+      if (!hasCloudAuth) {
+        applyOptimisticClientMsg();
+        return;
+      }
+
       const sendViaRelay = async (): Promise<boolean> => {
         const tDoc = buildThreadDoc(true);
         if (!tDoc) throw new Error('Обращение клиента ещё не создано.');
@@ -3037,33 +3064,54 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         if (relayed) return;
       }
 
-      const tDoc = buildThreadDoc(false);
-      if (!tDoc) {
-        throw new Error('Обращение клиента ещё не создано.');
-      }
-
-      const batch = writeBatch(db);
-      if (!existingThread) {
-        batch.set(threadRef, tDoc);
-      } else {
-        batch.update(threadRef, tDoc);
-      }
-      batch.set(msgRef, buildMsgDoc(false));
+      const commitClientBatch = (threadOverride: CommunityClientThread | null) => {
+        const tDoc = buildThreadDoc(false, threadOverride);
+        if (!tDoc) {
+          throw new Error('Обращение клиента ещё не создано.');
+        }
+        const batch = writeBatch(db);
+        if (!threadOverride) {
+          batch.set(threadRef, tDoc);
+        } else {
+          batch.update(threadRef, tDoc);
+        }
+        batch.set(msgRef, buildMsgDoc(false));
+        return Promise.race([
+          batch.commit(),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 10000)),
+        ]);
+      };
 
       const startMs = performance.now();
       try {
-        await Promise.race([
-          batch.commit(),
-          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 2600)),
-        ]);
+        await commitClientBatch(existingThread);
         markFirebaseLatency(performance.now() - startMs);
-      } catch (err) {
+      } catch (err: any) {
         if (isFirebaseDegradedError(err)) {
           markFirebaseFailure(err);
           const relayed = await sendViaRelay();
           if (relayed) return;
         }
-        throw err;
+        const errCode = String(err?.code || '').toLowerCase();
+        if (
+          !existingThread &&
+          (errCode.includes('already-exists') || errCode.includes('permission-denied'))
+        ) {
+          const freshSnap = await getDoc(threadRef).catch(() => null);
+          if (freshSnap?.exists()) {
+            const freshThread = freshSnap.data() as CommunityClientThread;
+            await commitClientBatch(freshThread);
+            if (!asStaff && uid && clientId === uid) {
+              rememberClientThreadCommunityId(communityId);
+            }
+            return;
+          }
+        }
+        handleFirestoreError(
+          err,
+          OperationType.WRITE,
+          `communities/${communityId}/client_threads/${clientId}/messages/${msgId}`
+        );
       }
 
       if (!asStaff && uid && clientId === uid) {

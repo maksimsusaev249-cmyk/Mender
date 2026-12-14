@@ -29,6 +29,7 @@ import { UserProfileModal } from './components/profile/UserProfileModal';
 import { InviteJoinModal } from './components/chats/InviteJoinModal';
 import { PeopleView } from './components/people/PeopleView';
 import { Avatar } from './components/common/Avatar';
+import { MenderLogo } from './components/common/MenderLogo';
 import { DesktopTitleBar } from './components/desktop/DesktopTitleBar';
 import { Toggle } from './components/common/Toggle';
 
@@ -428,9 +429,7 @@ const MainMessenger: React.FC = () => {
 
       {!isAuthReady ? (
         <div className="flex-1 min-h-0 w-full bg-[#F7F9FC] flex flex-col items-center justify-center text-[#18191C] gap-3">
-          <div className="w-11 h-11 rounded-2xl bg-[#0077FF] flex items-center justify-center shadow-sm animate-pulse">
-            <span className="text-white font-extrabold text-lg">M</span>
-          </div>
+          <MenderLogo className="w-11 h-11 rounded-2xl shadow-sm animate-pulse" />
           <span className="text-xs font-medium text-[#717B8C]">
             Подключение к Mender...
           </span>
@@ -459,9 +458,7 @@ const MainMessenger: React.FC = () => {
           onClick={() => setActiveTab('chats')}
           className="flex items-center gap-2 sm:gap-2.5 cursor-pointer group shrink-0"
         >
-          <div className="w-7.5 h-7.5 rounded-xl bg-[#0077FF] group-hover:bg-[#0066EA] flex items-center justify-center text-white font-extrabold text-sm tracking-tight transition-colors">
-            M
-          </div>
+          <MenderLogo className="w-7.5 h-7.5 shrink-0 transition-transform group-hover:scale-105" />
           <span className="md:hidden font-bold text-[16px] tracking-tight text-[#18191C] whitespace-nowrap">
             {mobileTitle}
           </span>
@@ -782,9 +779,7 @@ const MainMessenger: React.FC = () => {
           <div className="bg-white border border-[#E1E3E6] rounded-2xl w-full max-w-xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden text-[#19191A]">
             <div className="px-4 sm:px-5 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between gap-3 bg-[#F7F8FA]">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-[#0077FF] text-white font-extrabold text-xs flex items-center justify-center shrink-0">
-                  M
-                </div>
+                <MenderLogo className="w-8 h-8 shrink-0" />
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="text-sm font-extrabold text-[#19191A]">

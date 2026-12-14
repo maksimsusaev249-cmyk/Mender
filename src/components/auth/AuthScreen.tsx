@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { useAuth, QrLinkSessionChallenge, RecoveryChallengeInfo } from '../../context/AuthContext';
 import { normalizeRecoveryCodeInput, isValidRecoveryCodeFormat } from '../../utils/crypto';
+import { MenderLogo } from '../common/MenderLogo';
 import {
   Shield,
   Phone,
@@ -1477,9 +1478,7 @@ export const AuthScreen: React.FC = () => {
         {/* Шапка с логотипом Mender и быстрым переключателем темы (Светлая / Тёмная / Свой) */}
         <div className="flex items-center justify-between gap-2 mb-4">
           <div className="flex items-center gap-3">
-            <div className="w-10.5 h-10.5 rounded-2xl bg-[#0077FF] flex items-center justify-center text-white font-black text-xl shrink-0">
-              M
-            </div>
+            <MenderLogo className="w-10.5 h-10.5 shrink-0 shadow-xs rounded-2xl" />
             <div>
               <div className="text-lg font-bold tracking-tight text-[#18191C] leading-none">
                 Mender

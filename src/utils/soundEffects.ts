@@ -119,6 +119,23 @@ function getAudioContext(): AudioContext | null {
   return sharedAudioCtx;
 }
 
+export function unlockCallAudioPlayback(): void {
+  try {
+    const ctx = getAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    const buffer = ctx.createBuffer(1, 1, 22050);
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+    source.connect(ctx.destination);
+    source.start(0);
+  } catch {
+    // ignore Web Audio unlock failures
+  }
+}
+
 function scheduleTone(
   ctx: AudioContext,
   freq: number,

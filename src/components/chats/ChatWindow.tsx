@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { useCommunities } from '../../context/CommunityContext';
+import { formatFirestoreErrorForUser } from '../../firebase';
 import {
   Phone,
   Video,
@@ -963,7 +964,7 @@ export const ChatWindow: React.FC = () => {
     activeChat.ownerId === profile?.uid;
   const isModerator = myMemberRecord?.role === 'moderator';
   const canManageMembers = isOwnerOrAdmin || isModerator;
-  const canPostInChannel = activeChat.type !== 'channel' || isOwnerOrAdmin || isModerator;
+  const canPostInChannel = activeChat.type !== 'channel' || isOwnerOrAdmin;
   const isMember =
     Boolean(myMemberRecord) ||
     activeChat.ownerId === profile?.uid ||
@@ -1110,7 +1111,7 @@ export const ChatWindow: React.FC = () => {
       } catch (err: any) {
         setInputText(text);
         setEditingMessage(targetMsg);
-        setRecordingError(err?.message || 'Не удалось изменить сообщение.');
+        setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось изменить сообщение.'));
       }
       return;
     }
@@ -1152,7 +1153,10 @@ export const ChatWindow: React.FC = () => {
       if (mediaToUpload.length > 0) setPendingMediaFiles(mediaToUpload);
       if (replyTarget) setReplyingToMessage(replyTarget);
       setRecordingError(
-        err?.message || 'Не удалось отправить сообщение. Проверьте подключение и повторите попытку.'
+        formatFirestoreErrorForUser(
+          err,
+          'Не удалось отправить сообщение. Проверьте подключение и повторите попытку.'
+        )
       );
     } finally {
       if (mediaToUpload.length > 0) {
@@ -1187,7 +1191,7 @@ export const ChatWindow: React.FC = () => {
       });
     } catch (err: any) {
       if (replyTarget) setReplyingToMessage(replyTarget);
-      setRecordingError(err?.message || 'Не удалось отправить стикер.');
+      setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось отправить стикер.'));
     }
   };
 
@@ -1216,7 +1220,7 @@ export const ChatWindow: React.FC = () => {
       });
     } catch (err: any) {
       if (replyTarget) setReplyingToMessage(replyTarget);
-      setRecordingError(err?.message || 'Не удалось отправить GIF.');
+      setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось отправить GIF.'));
     }
   };
 
@@ -1291,7 +1295,7 @@ export const ChatWindow: React.FC = () => {
         mediaSize: file.size || 0,
       });
     } catch (err: any) {
-      setRecordingError(err?.message || 'Не удалось отправить файл.');
+      setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось отправить файл.'));
     } finally {
       setUploadingMedia(false);
     }
@@ -1425,10 +1429,12 @@ export const ChatWindow: React.FC = () => {
       });
     } catch (err: any) {
       setRecordingError(
-        err?.message ||
-          (isVideo
+        formatFirestoreErrorForUser(
+          err,
+          isVideo
             ? 'Не удалось отправить видеокружочек. Проверьте подключение.'
-            : 'Не удалось отправить голосовое сообщение. Проверьте подключение.')
+            : 'Не удалось отправить голосовое сообщение. Проверьте подключение.'
+        )
       );
     } finally {
       setUploadingMedia(false);

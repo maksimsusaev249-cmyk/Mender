@@ -5,6 +5,11 @@ import { ScreenShareOptions } from '../../types';
 import { Toggle } from '../common/Toggle';
 import { saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import {
+  stopIncomingCallRingtone,
+  unlockCallAudioPlayback,
+} from '../../utils/soundEffects';
+import { formatFirestoreErrorForUser } from '../../firebase';
+import {
   Phone,
   PhoneOff,
   Mic,
@@ -56,6 +61,7 @@ export const CallModal: React.FC = () => {
     selectedCameraId,
     availableMics,
     selectedMicId,
+    callMicError,
     callConnectionState,
     isCallMinimized,
     setIsCallMinimized,
@@ -71,6 +77,7 @@ export const CallModal: React.FC = () => {
     refreshAvailableCameras,
     switchMicrophone,
     refreshAvailableMics,
+    retryMicrophoneAccess,
     reconnectCall,
     toggleSpeakerphone,
     activeCallChat,
@@ -96,6 +103,8 @@ export const CallModal: React.FC = () => {
   const [isRecordingCall, setIsRecordingCall] = useState(false);
   const [callRecordSeconds, setCallRecordSeconds] = useState(0);
   const [callRecordNotice, setCallRecordNotice] = useState<string | null>(null);
+  const [isAudioAutoplayBlocked, setIsAudioAutoplayBlocked] = useState(false);
+  const [acceptCallError, setAcceptCallError] = useState<string | null>(null);
   const callMenuRef = useRef<HTMLDivElement | null>(null);
   const callRecorderRef = useRef<MediaRecorder | null>(null);
   const callRecordChunksRef = useRef<BlobPart[]>([]);
@@ -539,29 +548,14 @@ export const CallModal: React.FC = () => {
     activeCall?.updatedAt,
   ]);
 
-  // Attach remote audio tracks to dedicated audio element and enforce 100% silence when mic or speaker is off
-  useEffect(() => {
+  // Attach remote audio tracks to dedicated audio element without pausing on mute toggles (prevents autoplay blocks)
+  const tryPlayRemoteAudio = useCallback(async () => {
     const audioEl = remoteAudioRef.current;
-    if (!audioEl) return;
-
-    const shouldSilenceRemote = !isSpeakerOn || remoteAudioMuted;
-
-    if (!remoteStream || shouldSilenceRemote) {
-      audioEl.muted = true;
-      audioEl.volume = 0;
-      audioEl.pause();
-      return;
-    }
-
+    if (!audioEl || !remoteStream) return;
     const liveAudioTracks = remoteStream
       .getAudioTracks()
-      .filter(t => t.readyState === 'live' && t.enabled);
-
-    if (liveAudioTracks.length === 0) {
-      audioEl.muted = true;
-      audioEl.volume = 0;
-      return;
-    }
+      .filter(t => t.readyState === 'live');
+    if (liveAudioTracks.length === 0) return;
 
     const currentAudioTracks = (audioEl.srcObject as MediaStream | null)?.getAudioTracks() || [];
     const sameAudio =
@@ -572,25 +566,53 @@ export const CallModal: React.FC = () => {
       audioEl.srcObject = new MediaStream(liveAudioTracks);
     }
 
+    const shouldSilence = !isSpeakerOn || remoteAudioMuted;
+    if (shouldSilence) {
+      audioEl.muted = true;
+      audioEl.volume = 0;
+      setIsAudioAutoplayBlocked(false);
+      return;
+    }
+
     audioEl.muted = false;
     audioEl.volume = 1.0;
-    audioEl.play().catch(() => {});
-  }, [remoteStream, activeCall, isSpeakerOn, remoteAudioMuted]);
+    try {
+      await audioEl.play();
+      setIsAudioAutoplayBlocked(false);
+    } catch {
+      setIsAudioAutoplayBlocked(true);
+    }
+  }, [remoteStream, isSpeakerOn, remoteAudioMuted]);
+
+  useEffect(() => {
+    const audioEl = remoteAudioRef.current;
+    if (!audioEl) return;
+
+    if (!remoteStream) {
+      audioEl.muted = true;
+      audioEl.volume = 0;
+      audioEl.pause();
+      setIsAudioAutoplayBlocked(false);
+      return;
+    }
+
+    const liveAudioTracks = remoteStream
+      .getAudioTracks()
+      .filter(t => t.readyState === 'live');
+
+    if (liveAudioTracks.length === 0) {
+      audioEl.muted = true;
+      audioEl.volume = 0;
+      return;
+    }
+
+    void tryPlayRemoteAudio();
+  }, [remoteStream, activeCall?.callId, activeCall?.status, isSpeakerOn, remoteAudioMuted, tryPlayRemoteAudio]);
 
   useEffect(() => {
     const resumeRemoteAudio = () => {
-      const audioEl = remoteAudioRef.current;
-      if (!audioEl || !activeCall || !remoteStream) return;
-      if (!isSpeakerOn || remoteAudioMuted) return;
-      const hasLive = remoteStream
-        .getAudioTracks()
-        .some(t => t.readyState === 'live' && t.enabled);
-      if (!hasLive) return;
-      audioEl.muted = false;
-      audioEl.volume = 1.0;
-      if (audioEl.paused) {
-        audioEl.play().catch(() => {});
-      }
+      unlockCallAudioPlayback();
+      void tryPlayRemoteAudio();
     };
     window.addEventListener('mender:call-foreground-resume', resumeRemoteAudio);
     window.addEventListener('mender:visibility-resume', resumeRemoteAudio);
@@ -598,7 +620,27 @@ export const CallModal: React.FC = () => {
       window.removeEventListener('mender:call-foreground-resume', resumeRemoteAudio);
       window.removeEventListener('mender:visibility-resume', resumeRemoteAudio);
     };
-  }, [activeCall, remoteStream, isSpeakerOn, remoteAudioMuted]);
+  }, [tryPlayRemoteAudio]);
+
+  useEffect(() => {
+    if (!activeCall || !isAudioAutoplayBlocked) return;
+    const handleUnlockGesture = () => {
+      unlockCallAudioPlayback();
+      void tryPlayRemoteAudio();
+    };
+    window.addEventListener('pointerdown', handleUnlockGesture, { passive: true });
+    window.addEventListener('keydown', handleUnlockGesture, { passive: true });
+    return () => {
+      window.removeEventListener('pointerdown', handleUnlockGesture);
+      window.removeEventListener('keydown', handleUnlockGesture);
+    };
+  }, [activeCall, isAudioAutoplayBlocked, tryPlayRemoteAudio]);
+
+  useEffect(() => {
+    if (!incomingCall) {
+      setAcceptCallError(null);
+    }
+  }, [incomingCall?.callId]);
 
   // Incoming Call Banner (shows caller name, avatar, and Accept / Decline buttons)
   if (incomingCall && !activeCall) {
@@ -618,6 +660,11 @@ export const CallModal: React.FC = () => {
             <h4 className="text-base font-bold truncate">{incomingCall.callerName}</h4>
           </div>
         </div>
+        {acceptCallError && (
+          <div className="mb-3 px-3 py-2 rounded-xl bg-rose-500/20 border border-rose-400/40 text-[11px] text-rose-200">
+            {acceptCallError}
+          </div>
+        )}
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -630,7 +677,12 @@ export const CallModal: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              void acceptIncomingCall().catch(() => {});
+              setAcceptCallError(null);
+              unlockCallAudioPlayback();
+              stopIncomingCallRingtone();
+              void acceptIncomingCall().catch(err => {
+                setAcceptCallError(formatFirestoreErrorForUser(err, 'Не удалось принять звонок'));
+              });
             }}
             className="flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
           >
@@ -684,19 +736,19 @@ export const CallModal: React.FC = () => {
 
   return (
     <>
-      {/* Dedicated hidden audio element kept mounted even when call UI is minimized or tab switches */}
+      {/* Dedicated offscreen audio element kept mounted (never display:none so WebKit/Safari allows audio playback) */}
       <audio
         ref={remoteAudioRef}
         autoPlay
         playsInline
-        className="hidden"
+        className="sr-only"
         onPause={e => {
           if (activeCall && remoteStream && !shouldSilenceRemoteAudio) {
             const hasLive = remoteStream
               .getAudioTracks()
-              .some(t => t.readyState === 'live' && t.enabled);
+              .some(t => t.readyState === 'live');
             if (hasLive) {
-              e.currentTarget.play().catch(() => {});
+              e.currentTarget.play().catch(() => setIsAudioAutoplayBlocked(true));
             }
           }
         }}
@@ -794,6 +846,33 @@ export const CallModal: React.FC = () => {
               </button>
             </div>
           </div>
+          {(isAudioAutoplayBlocked || callMicError) && (
+            <div className="mt-2 flex flex-col gap-1.5">
+              {isAudioAutoplayBlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockCallAudioPlayback();
+                    void tryPlayRemoteAudio();
+                  }}
+                  className="w-full py-1.5 px-2.5 rounded-xl bg-amber-500/25 hover:bg-amber-500/35 border border-amber-400/50 text-[11px] font-semibold text-amber-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Нажмите, чтобы включить звук</span>
+                </button>
+              )}
+              {callMicError && (
+                <button
+                  type="button"
+                  onClick={() => void retryMicrophoneAccess()}
+                  className="w-full py-1.5 px-2.5 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-400/50 text-[11px] font-semibold text-rose-100 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Mic className="w-3.5 h-3.5 shrink-0" />
+                  <span>Повторить доступ к микрофону</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       ) : (
         <div
@@ -1103,6 +1182,36 @@ export const CallModal: React.FC = () => {
             <X className="w-5 h-5" />
           </button>
         </div>
+
+        {(isAudioAutoplayBlocked || callMicError) && (
+          <div className="relative z-20 mx-auto max-w-md px-4 flex flex-col gap-2">
+            {isAudioAutoplayBlocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  unlockCallAudioPlayback();
+                  void tryPlayRemoteAudio();
+                }}
+                className="px-4 py-2 rounded-2xl bg-amber-500/90 hover:bg-amber-400 text-[#070814] font-bold text-xs shadow-xl flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Volume2 className="w-4 h-4 shrink-0" />
+                <span>Нажмите, чтобы включить звук собеседника</span>
+              </button>
+            )}
+            {callMicError && (
+              <div className="px-3.5 py-2 rounded-2xl bg-rose-950/90 border border-rose-500/50 backdrop-blur-xl text-xs text-rose-100 flex items-center justify-between gap-2.5 shadow-xl">
+                <span className="leading-snug">{callMicError}</span>
+                <button
+                  type="button"
+                  onClick={() => void retryMicrophoneAccess()}
+                  className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-semibold shrink-0 cursor-pointer"
+                >
+                  Повторить
+                </button>
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Active Screen Share Floating Banner (Zoom / Discord style) */}
         {isScreenSharing && (

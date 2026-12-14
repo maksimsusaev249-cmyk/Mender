@@ -49,27 +49,74 @@ function createPngChunk(type, data) {
   return Buffer.concat([len, typeBuf, data, crcBuf]);
 }
 
-function createSolidBrandPng(size) {
+function distToSegment(px, py, ax, ay, bx, by) {
+  const vx = bx - ax;
+  const vy = by - ay;
+  const wx = px - ax;
+  const wy = py - ay;
+  const lenSq = vx * vx + vy * vy;
+  let t = lenSq > 0 ? (wx * vx + wy * vy) / lenSq : 0;
+  t = Math.max(0, Math.min(1, t));
+  const cx = ax + t * vx;
+  const cy = ay + t * vy;
+  return Math.hypot(px - cx, py - cy);
+}
+
+function roundedRectSdf(x, y, size, radius) {
+  const cx = x - size / 2;
+  const cy = y - size / 2;
+  const half = size / 2 - radius;
+  const qx = Math.abs(cx) - half;
+  const qy = Math.abs(cy) - half;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - radius;
+}
+
+function createMenderBrandPng(size, opaqueBackground = false) {
   const signature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(size, 0);
   ihdr.writeUInt32BE(size, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
   ihdr[10] = 0;
   ihdr[11] = 0;
   ihdr[12] = 0;
 
-  const rowLen = 1 + size * 3;
+  const scale = size / 512;
+  const cornerRadius = 128 * scale;
+  const strokeHalf = 24 * scale;
+  const pts = [
+    [128 * scale, 384 * scale, 128 * scale, 128 * scale],
+    [128 * scale, 128 * scale, 256 * scale, 280 * scale],
+    [256 * scale, 280 * scale, 384 * scale, 128 * scale],
+    [384 * scale, 128 * scale, 384 * scale, 384 * scale],
+  ];
+  const aa = 0.85;
+
+  const rowLen = 1 + size * 4;
   const raw = Buffer.alloc(rowLen * size);
   for (let y = 0; y < size; y++) {
     const rowStart = y * rowLen;
     raw[rowStart] = 0;
     for (let x = 0; x < size; x++) {
-      const px = rowStart + 1 + x * 3;
-      raw[px] = 0x00;
-      raw[px + 1] = 0x77;
-      raw[px + 2] = 0xff;
+      const pxPos = x + 0.5;
+      const pyPos = y + 0.5;
+      const bgAlpha = opaqueBackground
+        ? 1
+        : Math.max(0, Math.min(1, 0.5 - roundedRectSdf(pxPos, pyPos, size, cornerRadius) / aa));
+
+      let minM = Infinity;
+      for (let i = 0; i < pts.length; i++) {
+        const d = distToSegment(pxPos, pyPos, pts[i][0], pts[i][1], pts[i][2], pts[i][3]);
+        if (d < minM) minM = d;
+      }
+      const mAlpha = Math.max(0, Math.min(1, 0.5 - (minM - strokeHalf) / aa)) * bgAlpha;
+
+      const px = rowStart + 1 + x * 4;
+      raw[px] = Math.round(0 * (1 - mAlpha) + 255 * mAlpha);
+      raw[px + 1] = Math.round(119 * (1 - mAlpha) + 255 * mAlpha);
+      raw[px + 2] = Math.round(255 * (1 - mAlpha) + 255 * mAlpha);
+      raw[px + 3] = Math.round(bgAlpha * 255);
     }
   }
 
@@ -82,12 +129,12 @@ function createSolidBrandPng(size) {
   ]);
 }
 
-for (const [iconName, dim] of [
-  ['pwa-192.png', 192],
-  ['pwa-512.png', 512],
-  ['apple-touch-icon.png', 180],
+for (const [iconName, dim, opaque] of [
+  ['pwa-192.png', 192, false],
+  ['pwa-512.png', 512, false],
+  ['apple-touch-icon.png', 180, true],
 ]) {
-  const pngBuf = createSolidBrandPng(dim);
+  const pngBuf = createMenderBrandPng(dim, opaque);
   fs.writeFileSync(path.join(publicDir, iconName), pngBuf);
   if (fs.existsSync(distDir)) {
     fs.writeFileSync(path.join(distDir, iconName), pngBuf);
