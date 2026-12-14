@@ -184,6 +184,7 @@ export function emitChatUpdatedEvent(detail: {
   membersCount?: number;
   name?: string;
   description?: string;
+  avatarUrl?: string;
 }) {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent('mender:chat-updated', { detail }));

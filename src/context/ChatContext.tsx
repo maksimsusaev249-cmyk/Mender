@@ -146,7 +146,7 @@ async function getDynamicRtcConfig(): Promise<RTCConfiguration> {
     const res = await fetch(resolveApiUrl('/api/turn-credentials'), {
       method: 'GET',
       headers: { Authorization: `Bearer ${idToken}` },
-      signal: AbortSignal.timeout(3000),
+      signal: AbortSignal.timeout(400),
     });
     if (!res.ok) return FALLBACK_RTC_CONFIG;
 
@@ -372,6 +372,7 @@ interface ChatContextType {
     chatId: string,
     params: { visibility: VisibilityType; joinByRequest: boolean }
   ) => Promise<{ visibility: VisibilityType; joinByRequest: boolean; inviteCode: string }>;
+  updateGroupOrChannelAvatar: (chatId: string, avatarFile: File) => Promise<string>;
   joinPublicChat: (chat: Chat) => Promise<void>;
   leaveChat: (chatId: string, opts?: { serverAlreadyHandled?: boolean }) => Promise<void>;
   addMemberToChat: (
@@ -2996,7 +2997,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const cleanName = params.name.trim().slice(0, 100);
     const cleanDescription = (params.description || '').trim().slice(0, 500);
-    const cleanAvatar = avatarUrl.slice(0, 2000);
+    const cleanAvatar = avatarUrl.slice(0, 150000);
 
     if (!hasCloudAuth) {
       const nowTs = { seconds: Math.floor(Date.now() / 1000) };
@@ -3156,6 +3157,44 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       joinByRequest: res.joinByRequest,
       inviteCode: res.inviteCode,
     };
+  };
+
+  const updateGroupOrChannelAvatar = async (chatId: string, avatarFile: File): Promise<string> => {
+    if (!firebaseUser) throw new Error('Требуется авторизация');
+    const myUid = firebaseUser.uid;
+    const targetChat =
+      chats.find(c => c.chatId === chatId) ||
+      ownedChatsMap[chatId] ||
+      memberFetchedChatsMap[chatId] ||
+      publicChatsMap[chatId];
+    if (!targetChat) throw new Error('Чат не найден');
+
+    const uploadedUrl = await uploadMediaFile(avatarFile, myUid, 'avatars', avatarFile.name);
+    const cleanAvatar = uploadedUrl.slice(0, 150000);
+
+    const patch = { avatarUrl: cleanAvatar, updatedAt: serverTimestamp() };
+    setOwnedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+    setPeerChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+    setMemberFetchedChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+    setPublicChatsMap(prev => (prev[chatId] ? { ...prev, [chatId]: { ...prev[chatId], ...patch } } : prev));
+    setActiveCallChatDirect(prev => (prev?.chatId === chatId ? { ...prev, ...patch } : prev));
+
+    emitChatUpdatedEvent({ chatId, avatarUrl: cleanAvatar });
+
+    if (hasCloudAuth && auth.currentUser) {
+      await updateDoc(doc(db, 'chats', chatId), {
+        avatarUrl: cleanAvatar,
+        updatedAt: serverTimestamp(),
+      });
+      if (targetChat.inviteCode) {
+        await setDoc(
+          doc(db, 'chat_invites', targetChat.inviteCode),
+          { avatarUrl: cleanAvatar, updatedAt: serverTimestamp() },
+          { merge: true }
+        ).catch(() => {});
+      }
+    }
+    return cleanAvatar;
   };
 
   const joinPublicChat = async (chat: Chat) => {
@@ -7926,6 +7965,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         startDirectChatByContact,
         createGroupOrChannel,
         updateGroupOrChannelSettings,
+        updateGroupOrChannelAvatar,
         joinPublicChat,
         leaveChat,
         addMemberToChat,

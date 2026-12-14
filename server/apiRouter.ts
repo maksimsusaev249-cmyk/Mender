@@ -630,8 +630,8 @@ function sanitizeRelayProfile(raw: unknown, verifiedUid: string): RelayQrProfile
     .slice(0, 40) || `user_${verifiedUid.slice(0, 6)}`;
   const rawAvatar = typeof src.avatarUrl === 'string' ? src.avatarUrl.trim() : '';
   const safeAvatar =
-    rawAvatar.startsWith('https://') || rawAvatar.startsWith('http://') || rawAvatar.startsWith('/')
-      ? rawAvatar.slice(0, 2000)
+    rawAvatar.startsWith('https://') || rawAvatar.startsWith('http://') || rawAvatar.startsWith('/') || rawAvatar.startsWith('data:image/')
+      ? rawAvatar.slice(0, 150000)
       : `https://ui-avatars.com/api/?name=${encodeURIComponent(cleanName)}&background=0077FF&color=fff&bold=true`;
   const cleanEmail = String(src.email || '').trim().slice(0, 254);
   const cleanPhone = String(src.phone || '').trim().slice(0, 32);

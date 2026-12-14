@@ -35,6 +35,7 @@ import {
   EyeOff,
   MessageSquare,
   MessageSquareOff,
+  Camera,
 } from 'lucide-react';
 import { Chat, ChatInvite, ChatJoinRequest, ChatMember, Message, UserPublic, VisibilityType } from '../../types';
 import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
@@ -168,8 +169,11 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
     text: string;
   } | null>(null);
 
-  const { setChatCallChatEnabled } = useChat();
+  const { setChatCallChatEnabled, updateGroupOrChannelAvatar } = useChat();
   const [savingCallChatSetting, setSavingCallChatSetting] = useState(false);
+  const [uploadingGroupAvatar, setUploadingGroupAvatar] = useState(false);
+  const [groupAvatarError, setGroupAvatarError] = useState<string | null>(null);
+  const groupAvatarInputRef = React.useRef<HTMLInputElement>(null);
   const [callChatFeedback, setCallChatFeedback] = useState<{
     type: 'ok' | 'err';
     text: string;
@@ -669,13 +673,63 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         {/* Profile summary + quick action strip */}
         <div className="px-5 pt-5 pb-4 border-b border-[#E1E3E6] bg-[#F7F8FA] shrink-0">
           <div className="flex items-center gap-3.5">
-            <img
-              src={activeChat.avatarUrl}
-              alt={activeChat.name}
-              className="w-16 h-16 rounded-full object-cover border border-[#E1E3E6] shrink-0 bg-white"
-            />
+            <div
+              onClick={() => {
+                if (isOwnerOrAdmin && activeChat.type !== 'direct' && !isSystemChat) {
+                  groupAvatarInputRef.current?.click();
+                }
+              }}
+              className={`relative w-16 h-16 rounded-full overflow-hidden border border-[#E1E3E6] shrink-0 bg-white ${
+                isOwnerOrAdmin && activeChat.type !== 'direct' && !isSystemChat ? 'cursor-pointer group' : ''
+              }`}
+              title={
+                isOwnerOrAdmin && activeChat.type !== 'direct' && !isSystemChat
+                  ? 'Нажмите, чтобы сменить аватар группы/канала'
+                  : undefined
+              }
+            >
+              <img
+                src={activeChat.avatarUrl}
+                alt={activeChat.name}
+                className="w-full h-full object-cover"
+              />
+              {isOwnerOrAdmin && activeChat.type !== 'direct' && !isSystemChat && (
+                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center text-white transition-opacity">
+                  {uploadingGroupAvatar ? (
+                    <Loader2 className="w-5 h-5 animate-spin" />
+                  ) : (
+                    <Camera className="w-5 h-5" />
+                  )}
+                </div>
+              )}
+              <input
+                ref={groupAvatarInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  setUploadingGroupAvatar(true);
+                  setGroupAvatarError(null);
+                  try {
+                    await updateGroupOrChannelAvatar(activeChat.chatId, file);
+                  } catch (err: any) {
+                    setGroupAvatarError(err?.message || 'Не удалось обновить аватар');
+                  } finally {
+                    setUploadingGroupAvatar(false);
+                    if (groupAvatarInputRef.current) groupAvatarInputRef.current.value = '';
+                  }
+                }}
+              />
+            </div>
             <div className="min-w-0 flex-1">
               <h4 className="text-base font-bold text-[#19191A] truncate">{activeChat.name}</h4>
+              {groupAvatarError && (
+                <div className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md mt-1">
+                  {groupAvatarError}
+                </div>
+              )}
               <div className="text-xs text-[#818C99] flex items-center gap-1.5 mt-0.5">
                 <span>
                   {activeChat.type === 'direct'

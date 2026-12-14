@@ -604,14 +604,22 @@ export const SettingsView: React.FC = () => {
     }
   }, [section, profileTab, displayedProfilePostIdsKey, loadCommentsForPost]);
 
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+
   const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file || !profile) return;
     setUploadingAvatar(true);
+    setAvatarUploadError(null);
     try {
       await updatePublicProfile({ avatarFile: file });
+    } catch (err: any) {
+      setAvatarUploadError(
+        err?.message || 'Не удалось загрузить аватарку. Попробуйте изображение меньшего размера.'
+      );
     } finally {
       setUploadingAvatar(false);
+      if (avatarInputRef.current) avatarInputRef.current.value = '';
     }
   };
 
@@ -2124,6 +2132,11 @@ export const SettingsView: React.FC = () => {
                               </button>
                             )}
                           </div>
+                          {avatarUploadError && (
+                            <div className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mt-2">
+                              {avatarUploadError}
+                            </div>
+                          )}
                         </div>
                       </div>
                     )}
