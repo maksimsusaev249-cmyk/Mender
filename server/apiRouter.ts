@@ -2341,6 +2341,7 @@ async function handleApiRequestInner(
         privacyLastSeen: 'everyone',
         privacyPhoto: 'everyone',
         privacyCalls: 'everyone',
+        privacyFriends: 'everyone',
         followersCount: 0,
         followingCount: 0,
         createdAt: SERVER_TIMESTAMP_SENTINEL,
@@ -2464,6 +2465,7 @@ async function handleApiRequestInner(
           privacyLastSeen: 'everyone',
           privacyPhoto: 'everyone',
           privacyCalls: 'everyone',
+          privacyFriends: 'everyone',
           followersCount: 0,
           followingCount: 0,
           createdAt: SERVER_TIMESTAMP_SENTINEL,
@@ -2591,6 +2593,86 @@ async function handleApiRequestInner(
         mode: 'relay',
         sessionsRevokedBeforeMs: updated.sessionsRevokedBeforeMs,
         latestRecoverySessionId: updated.latestRecoverySessionId || '',
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/auth/delete-account (Server cleanup for deleted user account)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/delete-account') {
+      const ctx = await resolveRecoveryBackendContext(env, deps);
+      const authHeader = request.headers.get('Authorization') || '';
+      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, ctx.projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+      const uid = verified.uid;
+
+      if (ctx.mode === 'relay') {
+        ctx.accounts.delete(uid);
+        const relayQr = getRelayQrStore();
+        for (const [sid, session] of relayQr.entries()) {
+          if (session.scannedByUid === uid || session.approvedUid === uid) {
+            relayQr.delete(sid);
+          }
+        }
+        return jsonResponse({ ok: true, mode: 'relay', uid });
+      }
+
+      await Promise.all([
+        ctx.db.deleteDoc(`users_private/${uid}`).catch(() => {}),
+        ctx.db.deleteDoc(`users/${uid}`).catch(() => {}),
+      ]);
+
+      try {
+        const [outReqs, inReqs] = await Promise.all([
+          ctx.db.runStructuredQuery('friend_requests', 'fromUid', 'EQUAL', uid, 200).catch(() => []),
+          ctx.db.runStructuredQuery('friend_requests', 'toUid', 'EQUAL', uid, 200).catch(() => []),
+        ]);
+        await Promise.all(
+          [...outReqs, ...inReqs]
+            .map(docRow => String(docRow?._docName || ''))
+            .filter(Boolean)
+            .map(docPath => ctx.db.deleteDoc(docPath).catch(() => {}))
+        );
+      } catch {
+        // ignore query errors
+      }
+
+      let authDeletedOnServer = false;
+      if (body.deleteAuthUser === true && ctx.sa) {
+        try {
+          const accessToken = await getGoogleAccessToken(ctx.sa);
+          const fetchFn = deps?.fetchFn || fetch;
+          const delRes = await fetchFn(
+            `https://identitytoolkit.googleapis.com/v1/projects/${encodeURIComponent(
+              ctx.projectId
+            )}/accounts:delete`,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({ localId: uid }),
+            }
+          );
+          authDeletedOnServer = delRes.ok;
+        } catch {
+          authDeletedOnServer = false;
+        }
+      }
+
+      return jsonResponse({
+        ok: true,
+        mode: 'admin',
+        uid,
+        authDeletedOnServer,
       });
     }
 
@@ -5870,6 +5952,81 @@ async function handleApiRequestInner(
       }
 
       return jsonResponse({ ok: true, docs: docsOut, mode: 'mender_relay' });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/calls/end-beacon (Graceful keepalive call termination on unload/exit)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/calls/end-beacon') {
+      const authHeader = request.headers.get('Authorization') || '';
+      const headerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const bodyToken = typeof body.idToken === 'string' ? body.idToken.trim() : '';
+      const bearerToken = headerToken || bodyToken;
+      if (!bearerToken) {
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
+      }
+
+      const { db, projectId } = await getAdminContext(env, deps);
+      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+      const verified = await verifier(bearerToken, projectId);
+      if (!verified?.uid) {
+        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+      }
+
+      const rawIds = [
+        typeof body.callId === 'string' ? body.callId.trim() : '',
+        ...(Array.isArray(body.extraCallIds)
+          ? body.extraCallIds.map((id: unknown) => String(id || '').trim())
+          : []),
+      ].filter(id => /^[a-zA-Z0-9_-]{3,128}$/.test(id));
+      const uniqueIds = Array.from(new Set(rawIds)).slice(0, 25);
+
+      if (uniqueIds.length === 0) {
+        return jsonResponse({ error: 'Не указан callId' }, 400);
+      }
+
+      const endedIds: string[] = [];
+      let unauthorizedSingle = false;
+
+      for (const cid of uniqueIds) {
+        const callDoc = await db.getDoc(`calls/${cid}`).catch(() => null);
+        if (!callDoc) continue;
+        const isParticipant =
+          String(callDoc.callerId || '') === verified.uid ||
+          String(callDoc.calleeId || '') === verified.uid;
+        if (!isParticipant) {
+          if (uniqueIds.length === 1) unauthorizedSingle = true;
+          continue;
+        }
+        if (callDoc.status !== 'ended') {
+          await db
+            .setDoc(
+              `calls/${cid}`,
+              {
+                status: 'ended',
+                isScreenSharing: false,
+                callerScreenSharing: false,
+                calleeScreenSharing: false,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+              [
+                'status',
+                'isScreenSharing',
+                'callerScreenSharing',
+                'calleeScreenSharing',
+                'updatedAt',
+              ]
+            )
+            .catch(() => {});
+        }
+        endedIds.push(cid);
+      }
+
+      if (unauthorizedSingle && endedIds.length === 0) {
+        return jsonResponse({ error: 'Нет доступа к завершению этого звонка' }, 403);
+      }
+
+      return jsonResponse({ ok: true, endedIds });
     }
 
     return jsonResponse({ error: 'Неизвестный API-маршрут' }, 404);

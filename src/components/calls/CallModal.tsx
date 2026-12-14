@@ -57,6 +57,8 @@ export const CallModal: React.FC = () => {
     availableMics,
     selectedMicId,
     callConnectionState,
+    isCallMinimized,
+    setIsCallMinimized,
     groupCallParticipants,
     usersDirectory,
     acceptIncomingCall,
@@ -541,6 +543,29 @@ export const CallModal: React.FC = () => {
     audioEl.play().catch(() => {});
   }, [remoteStream, activeCall, isSpeakerOn, remoteAudioMuted]);
 
+  useEffect(() => {
+    const resumeRemoteAudio = () => {
+      const audioEl = remoteAudioRef.current;
+      if (!audioEl || !activeCall || !remoteStream) return;
+      if (!isSpeakerOn || remoteAudioMuted) return;
+      const hasLive = remoteStream
+        .getAudioTracks()
+        .some(t => t.readyState === 'live' && t.enabled);
+      if (!hasLive) return;
+      audioEl.muted = false;
+      audioEl.volume = 1.0;
+      if (audioEl.paused) {
+        audioEl.play().catch(() => {});
+      }
+    };
+    window.addEventListener('mender:call-foreground-resume', resumeRemoteAudio);
+    window.addEventListener('mender:visibility-resume', resumeRemoteAudio);
+    return () => {
+      window.removeEventListener('mender:call-foreground-resume', resumeRemoteAudio);
+      window.removeEventListener('mender:visibility-resume', resumeRemoteAudio);
+    };
+  }, [activeCall, remoteStream, isSpeakerOn, remoteAudioMuted]);
+
   // Incoming Call Banner (shows caller name, avatar, and Accept / Decline buttons)
   if (incomingCall && !activeCall) {
     return (
@@ -619,21 +644,133 @@ export const CallModal: React.FC = () => {
     await startScreenShare(screenOptions);
   };
 
-  return (
-    <div
-      onDoubleClick={() => {
-        if (!document.fullscreenElement) {
-          document.documentElement.requestFullscreen?.().catch(() => {});
-        } else {
-          document.exitFullscreen?.().catch(() => {});
-        }
-      }}
-      className="fixed inset-0 w-screen h-[100dvh] bg-[#070814] z-50 text-white select-none overflow-hidden"
-    >
-      {/* Dedicated hidden audio element so WebRTC voice audio always plays in real time */}
-      <audio ref={remoteAudioRef} autoPlay playsInline className="hidden" />
+  const shouldSilenceRemoteAudio = !isSpeakerOn || remoteAudioMuted;
 
-      <div className="relative w-full h-full overflow-hidden bg-gradient-to-b from-[#1A133B] via-[#11132E] to-[#090B1A] flex flex-col justify-between">
+  return (
+    <>
+      {/* Dedicated hidden audio element kept mounted even when call UI is minimized or tab switches */}
+      <audio
+        ref={remoteAudioRef}
+        autoPlay
+        playsInline
+        className="hidden"
+        onPause={e => {
+          if (activeCall && remoteStream && !shouldSilenceRemoteAudio) {
+            const hasLive = remoteStream
+              .getAudioTracks()
+              .some(t => t.readyState === 'live' && t.enabled);
+            if (hasLive) {
+              e.currentTarget.play().catch(() => {});
+            }
+          }
+        }}
+      />
+
+      {isCallMinimized ? (
+        <div
+          className="fixed bottom-16 md:bottom-5 right-3 sm:right-5 z-50 w-[min(340px,calc(100vw-24px))] rounded-2xl bg-[#10132C]/95 backdrop-blur-xl border border-[#6351FF]/45 shadow-2xl shadow-black/60 text-white p-3 select-none"
+          role="region"
+          aria-label="Активный звонок"
+        >
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setIsCallMinimized(false)}
+              className="relative shrink-0 cursor-pointer group"
+              title="Развернуть окно звонка"
+            >
+              <img
+                src={displayPeerAvatar || '/icon.svg'}
+                alt={displayPeerName}
+                className="w-11 h-11 rounded-full object-cover ring-2 ring-[#7C3AED] group-hover:ring-white transition-all"
+              />
+              <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-[#10132C] animate-pulse" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsCallMinimized(false)}
+              className="flex-1 min-w-0 text-left cursor-pointer"
+              title="Вернуться к звонку"
+            >
+              <div className="text-xs font-bold truncate">{displayPeerName}</div>
+              <div className="text-[11px] text-[#B4BCE6] flex items-center gap-1.5 font-mono">
+                <span className="truncate">
+                  {activeCall.status === 'connected'
+                    ? formatDuration(durationSeconds)
+                    : 'Вызов...'}
+                </span>
+                {callConnectionState === 'reconnecting' && (
+                  <span className="text-amber-300 font-sans">· Сеть…</span>
+                )}
+                {callConnectionState === 'failed' && (
+                  <span className="text-rose-400 font-sans">· Потеряна</span>
+                )}
+              </div>
+            </button>
+
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={toggleMuteAudio}
+                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  isAudioMuted
+                    ? 'bg-red-500 text-white'
+                    : 'bg-white/10 hover:bg-white/20 text-white'
+                }`}
+                title={isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон'}
+              >
+                {isAudioMuted ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={toggleSpeakerphone}
+                className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  isSpeakerOn
+                    ? 'bg-[#6351FF]/80 hover:bg-[#6351FF] text-white'
+                    : 'bg-white/10 hover:bg-white/20 text-white/70'
+                }`}
+                title={isSpeakerOn ? 'Выключить динамик' : 'Включить динамик'}
+              >
+                {isSpeakerOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsCallMinimized(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
+                title="Развернуть звонок"
+              >
+                <Maximize2 className="w-3.5 h-3.5" />
+              </button>
+
+              <button
+                type="button"
+                onClick={async () => {
+                  if (isRecordingCall) await stopCallRecording();
+                  await declineOrEndCall();
+                }}
+                className="w-8 h-8 rounded-full bg-[#EF4444] hover:bg-[#DC2626] text-white flex items-center justify-center transition-colors cursor-pointer"
+                title="Завершить звонок"
+              >
+                <PhoneOff className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div
+          onDoubleClick={() => {
+            if (!document.fullscreenElement) {
+              document.documentElement.requestFullscreen?.().catch(() => {});
+            } else {
+              document.exitFullscreen?.().catch(() => {});
+            }
+          }}
+          className="fixed inset-0 w-screen h-[100dvh] bg-[#070814] z-50 text-white select-none overflow-hidden"
+        >
+          <div className="relative w-full h-full overflow-hidden bg-gradient-to-b from-[#1A133B] via-[#11132E] to-[#090B1A] flex flex-col justify-between">
         {/* Main Stage / Grid Backdrop */}
         <div className="absolute inset-0">
           {layoutMode === 'grid' && !isGroupCall ? (
@@ -791,9 +928,9 @@ export const CallModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={declineOrEndCall}
+              onClick={() => setIsCallMinimized(true)}
               className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-              title="Свернуть / Выйти"
+              title="Свернуть окно звонка — разговор продолжится"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -923,9 +1060,9 @@ export const CallModal: React.FC = () => {
 
           <button
             type="button"
-            onClick={declineOrEndCall}
+            onClick={() => setIsCallMinimized(true)}
             className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/20 backdrop-blur-md flex items-center justify-center text-white transition-colors cursor-pointer"
-            title="Закрыть"
+            title="Свернуть окно звонка — разговор продолжится"
           >
             <X className="w-5 h-5" />
           </button>
@@ -1750,5 +1887,7 @@ export const CallModal: React.FC = () => {
 
       </div>
     </div>
+      )}
+    </>
   );
 };

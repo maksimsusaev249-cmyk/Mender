@@ -63,6 +63,28 @@ export interface MenderDesktopBridge {
   openExternalUrl?: (url: string) => Promise<boolean>;
   readStorageBackupSync?: () => Record<string, string> | null;
   writeStorageBackup?: (entries: Record<string, string>) => Promise<boolean>;
+  updateCallState?: (payload: {
+    active: boolean;
+    callId: string;
+    peerName: string;
+    callType: 'audio' | 'video';
+    status: string;
+    statusText: string;
+    isAudioMuted: boolean;
+    isVideoMuted: boolean;
+    isSpeakerOn: boolean;
+    isScreenSharing: boolean;
+    startedAtMs: number;
+  }) => Promise<boolean>;
+  clearCallState?: () => Promise<boolean>;
+  onCallAction?: (
+    cb: (payload: {
+      action?: 'toggle_mute' | 'toggle_speaker' | 'end_call' | 'open_call' | 'app_quitting';
+    }) => void
+  ) => () => void;
+  onPowerEvent?: (
+    cb: (payload: { event?: 'lock-screen' | 'unlock-screen' | 'suspend' | 'resume' }) => void
+  ) => () => void;
 }
 
 declare global {

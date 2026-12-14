@@ -15,6 +15,8 @@ const {
   desktopCapturer,
   nativeImage,
   screen,
+  powerSaveBlocker,
+  powerMonitor,
 } = isElectronRuntime ? electronApi : {};
 const fs = require('node:fs');
 const path = require('node:path');
@@ -70,11 +72,33 @@ let mainWindow = null;
 let tray = null;
 let localServer = null;
 let isQuitting = false;
+let appSuspensionBlockerId = null;
+let displaySleepBlockerId = null;
+
+let activeCallState = {
+  active: false,
+  callId: '',
+  peerName: 'Собеседник',
+  callType: 'audio',
+  status: 'idle',
+  statusText: '',
+  isAudioMuted: false,
+  isVideoMuted: true,
+  isSpeakerOn: true,
+  isScreenSharing: false,
+  startedAtMs: 0,
+};
 
 if (isElectronRuntime) {
   if (process.platform === 'win32') {
     app.setAppUserModelId(APP_ID);
   }
+
+  // Prevent Chromium/Windows occlusion and timer throttling during background audio/video calls
+  app.commandLine.appendSwitch('disable-background-timer-throttling');
+  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+  app.commandLine.appendSwitch('disable-renderer-backgrounding');
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock();
   if (!gotSingleInstanceLock) {
@@ -579,26 +603,79 @@ function resolveAppIcon() {
   return undefined;
 }
 
-function createTray() {
-  if (tray) return;
-  const icon = resolveAppIcon();
-  if (!icon) return;
+function createThumbarCircleIcon(r, g, b) {
+  if (!nativeImage?.createFromBitmap) return resolveAppIcon();
+  const size = 24;
+  const buf = Buffer.alloc(size * size * 4);
+  const cx = (size - 1) / 2;
+  const cy = (size - 1) / 2;
+  const outerR = 10.5;
+  const innerR = 4.2;
 
-  const trayImg = process.platform === 'win32' ? icon.resize({ width: 16, height: 16 }) : icon;
-  tray = new Tray(trayImg);
-  tray.setToolTip('Mender Desktop');
+  for (let y = 0; y < size; y += 1) {
+    for (let x = 0; x < size; x += 1) {
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.sqrt(dx * dx + dy * dy);
+      const idx = (y * size + x) * 4;
+      if (dist <= outerR) {
+        const isCenter = dist <= innerR;
+        buf[idx] = isCenter ? 255 : b;
+        buf[idx + 1] = isCenter ? 255 : g;
+        buf[idx + 2] = isCenter ? 255 : r;
+        buf[idx + 3] = 255;
+      }
+    }
+  }
+  return nativeImage.createFromBitmap(buf, { width: size, height: size });
+}
 
-  const restoreApp = () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (mainWindow.isMinimized()) mainWindow.restore();
-    mainWindow.show();
-    mainWindow.focus();
-  };
+function restoreMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
 
-  const contextMenu = Menu.buildFromTemplate([
+function rebuildTrayMenu() {
+  if (!tray) return;
+
+  const template = [];
+  if (activeCallState.active) {
+    template.push(
+      {
+        label: `Вернуться к звонку (${activeCallState.peerName || 'Собеседник'})`,
+        click: () => {
+          restoreMainWindow();
+          mainWindow?.webContents.send('mender:call-action', { action: 'open_call' });
+        },
+      },
+      {
+        label: activeCallState.isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон',
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'toggle_mute' });
+        },
+      },
+      {
+        label: activeCallState.isSpeakerOn ? 'Выключить динамик' : 'Включить динамик',
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'toggle_speaker' });
+        },
+      },
+      {
+        label: 'Завершить звонок',
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'end_call' });
+        },
+      },
+      { type: 'separator' }
+    );
+  }
+
+  template.push(
     {
       label: 'Открыть Mender',
-      click: restoreApp,
+      click: restoreMainWindow,
     },
     {
       label: 'Перезагрузить окно',
@@ -613,14 +690,139 @@ function createTray() {
       label: 'Выйти из Mender',
       click: () => {
         isQuitting = true;
-        app.quit();
+        if (activeCallState.active && mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('mender:call-action', { action: 'app_quitting' });
+          setTimeout(() => app.quit(), 180);
+        } else {
+          app.quit();
+        }
       },
-    },
-  ]);
+    }
+  );
 
-  tray.setContextMenu(contextMenu);
-  tray.on('click', restoreApp);
-  tray.on('double-click', restoreApp);
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+  tray.setToolTip(
+    activeCallState.active
+      ? `Mender — В звонке с ${activeCallState.peerName || 'собеседником'}`
+      : 'Mender Desktop'
+  );
+}
+
+function syncCallPowerSaveBlockers() {
+  if (!powerSaveBlocker) return;
+  if (activeCallState.active) {
+    if (appSuspensionBlockerId === null || !powerSaveBlocker.isStarted(appSuspensionBlockerId)) {
+      appSuspensionBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+    }
+    const wantsDisplayAwake = Boolean(
+      (!activeCallState.isVideoMuted || activeCallState.isScreenSharing) &&
+        mainWindow &&
+        !mainWindow.isDestroyed() &&
+        mainWindow.isVisible()
+    );
+    if (wantsDisplayAwake) {
+      if (displaySleepBlockerId === null || !powerSaveBlocker.isStarted(displaySleepBlockerId)) {
+        displaySleepBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+      }
+    } else if (displaySleepBlockerId !== null) {
+      try {
+        powerSaveBlocker.stop(displaySleepBlockerId);
+      } catch {
+        // ignore
+      }
+      displaySleepBlockerId = null;
+    }
+  } else {
+    if (appSuspensionBlockerId !== null) {
+      try {
+        powerSaveBlocker.stop(appSuspensionBlockerId);
+      } catch {
+        // ignore
+      }
+      appSuspensionBlockerId = null;
+    }
+    if (displaySleepBlockerId !== null) {
+      try {
+        powerSaveBlocker.stop(displaySleepBlockerId);
+      } catch {
+        // ignore
+      }
+      displaySleepBlockerId = null;
+    }
+  }
+}
+
+function syncWindowsThumbarButtons() {
+  if (process.platform !== 'win32' || !mainWindow || mainWindow.isDestroyed()) return;
+  if (typeof mainWindow.setThumbarButtons !== 'function') return;
+
+  if (!activeCallState.active) {
+    try {
+      mainWindow.setThumbarButtons([]);
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  try {
+    const micIcon = activeCallState.isAudioMuted
+      ? createThumbarCircleIcon(239, 68, 68)
+      : createThumbarCircleIcon(0, 119, 255);
+    const spkIcon = activeCallState.isSpeakerOn
+      ? createThumbarCircleIcon(99, 81, 255)
+      : createThumbarCircleIcon(113, 123, 140);
+    const endIcon = createThumbarCircleIcon(220, 38, 38);
+
+    mainWindow.setThumbarButtons([
+      {
+        tooltip: activeCallState.isAudioMuted ? 'Включить микрофон' : 'Выключить микрофон',
+        icon: micIcon,
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'toggle_mute' });
+        },
+      },
+      {
+        tooltip: activeCallState.isSpeakerOn ? 'Выключить динамик' : 'Включить динамик',
+        icon: spkIcon,
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'toggle_speaker' });
+        },
+      },
+      {
+        tooltip: 'Завершить звонок',
+        icon: endIcon,
+        click: () => {
+          mainWindow?.webContents.send('mender:call-action', { action: 'end_call' });
+        },
+      },
+    ]);
+  } catch {
+    // ignore thumbar errors
+  }
+}
+
+function syncDesktopCallSystemUi() {
+  syncCallPowerSaveBlockers();
+  rebuildTrayMenu();
+  syncWindowsThumbarButtons();
+}
+
+function createTray() {
+  if (tray) return;
+  const icon = resolveAppIcon();
+  if (!icon) return;
+
+  const trayImg = process.platform === 'win32' ? icon.resize({ width: 16, height: 16 }) : icon;
+  tray = new Tray(trayImg);
+  rebuildTrayMenu();
+  tray.on('click', () => {
+    restoreMainWindow();
+    if (activeCallState.active) {
+      mainWindow?.webContents.send('mender:call-action', { action: 'open_call' });
+    }
+  });
+  tray.on('double-click', restoreMainWindow);
 }
 
 function configurePermissionsAndScreenCapture() {
@@ -731,11 +933,30 @@ async function createMainWindow() {
     saveWindowState(mainWindow);
   });
 
+  mainWindow.on('hide', () => syncCallPowerSaveBlockers());
+  mainWindow.on('show', () => syncCallPowerSaveBlockers());
   mainWindow.on('resize', () => saveWindowState(mainWindow));
   mainWindow.on('move', () => saveWindowState(mainWindow));
 
-  mainWindow.on('close', () => {
+  mainWindow.on('close', event => {
     saveWindowState(mainWindow);
+    if (activeCallState.active && !isQuitting) {
+      event.preventDefault();
+      mainWindow?.hide();
+      if (Notification?.isSupported?.()) {
+        try {
+          new Notification({
+            title: 'Звонок продолжается в фоне',
+            body: `Разговор с ${activeCallState.peerName || 'собеседником'} активен. Нажмите на Mender в трее, чтобы вернуться.`,
+            icon: resolveAppIcon(),
+            silent: true,
+          }).show();
+        } catch {
+          // ignore
+        }
+      }
+      return;
+    }
     try {
       session.fromPartition(DESKTOP_PARTITION).flushStorageData();
     } catch {
@@ -843,6 +1064,8 @@ if (isElectronRuntime) {
 
   app.on('before-quit', () => {
     isQuitting = true;
+    activeCallState = { ...activeCallState, active: false };
+    syncCallPowerSaveBlockers();
     try {
       session.fromPartition(DESKTOP_PARTITION).flushStorageData();
     } catch {
@@ -1064,6 +1287,11 @@ if (isElectronRuntime) {
   });
 
   ipcMain.handle('mender:window-close', () => {
+    if (activeCallState.active && mainWindow && !mainWindow.isDestroyed()) {
+      saveWindowState(mainWindow);
+      mainWindow.hide();
+      return;
+    }
     isQuitting = true;
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.close();
@@ -1072,8 +1300,45 @@ if (isElectronRuntime) {
   });
 
   ipcMain.handle('mender:app-quit', () => {
+    if (activeCallState.active && mainWindow && !mainWindow.isDestroyed()) {
+      saveWindowState(mainWindow);
+      mainWindow.hide();
+      return;
+    }
     isQuitting = true;
     app.quit();
+  });
+
+  ipcMain.handle('mender:call-update-state', (_event, nextState) => {
+    if (!nextState || typeof nextState !== 'object') return false;
+    activeCallState = {
+      ...activeCallState,
+      active: Boolean(nextState.active),
+      callId: String(nextState.callId || ''),
+      peerName: String(nextState.peerName || 'Собеседник').slice(0, 80),
+      callType: nextState.callType === 'video' ? 'video' : 'audio',
+      status: String(nextState.status || 'idle'),
+      statusText: String(nextState.statusText || ''),
+      isAudioMuted: Boolean(nextState.isAudioMuted),
+      isVideoMuted: Boolean(nextState.isVideoMuted),
+      isSpeakerOn: nextState.isSpeakerOn !== false,
+      isScreenSharing: Boolean(nextState.isScreenSharing),
+      startedAtMs: Number(nextState.startedAtMs || 0),
+    };
+    syncDesktopCallSystemUi();
+    return true;
+  });
+
+  ipcMain.handle('mender:call-clear-state', () => {
+    activeCallState = {
+      ...activeCallState,
+      active: false,
+      callId: '',
+      status: 'idle',
+      startedAtMs: 0,
+    };
+    syncDesktopCallSystemUi();
+    return true;
   });
 
   ipcMain.handle('mender:window-is-maximized', () => {
@@ -1177,6 +1442,16 @@ if (isElectronRuntime) {
     configurePermissionsAndScreenCapture();
     createTray();
     await createMainWindow();
+
+    if (powerMonitor) {
+      for (const evtName of ['lock-screen', 'unlock-screen', 'suspend', 'resume']) {
+        powerMonitor.on(evtName, () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send('mender:power-event', { event: evtName });
+          }
+        });
+      }
+    }
   });
 }
 

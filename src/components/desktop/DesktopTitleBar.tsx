@@ -41,7 +41,10 @@ export const DesktopTitleBar: React.FC = () => {
     syncOfflineOutboxNow,
     setActiveTab,
     setActiveChatId,
+    activeCall,
+    setIsCallMinimized,
   } = useChat();
+  const hasOngoingCall = Boolean(activeCall && activeCall.status !== 'ended');
   const inElectron = isElectronApp();
   const isSignedIn = Boolean(firebaseUser && !needsOnboarding && isPinVerified);
   const remoteHost = (() => {
@@ -233,12 +236,29 @@ export const DesktopTitleBar: React.FC = () => {
         >
           {isMaximized ? <Copy className="w-3 h-3" /> : <Square className="w-3 h-3" />}
         </button>
+        {hasOngoingCall && (
+          <button
+            type="button"
+            onClick={() => setIsCallMinimized(false)}
+            className="hidden sm:flex h-full px-2.5 items-center gap-1.5 text-[11px] font-semibold text-emerald-600 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+            title="Вернуться к активному звонку"
+          >
+            <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+            <span className="truncate max-w-[120px]">В звонке</span>
+          </button>
+        )}
         <button
           type="button"
-          onClick={() => void (bridge?.quitApp ? bridge.quitApp() : bridge?.closeWindow?.())}
+          onClick={() => {
+            if (hasOngoingCall) {
+              void (bridge?.minimizeToTray ? bridge.minimizeToTray() : bridge?.closeWindow?.());
+              return;
+            }
+            void (bridge?.quitApp ? bridge.quitApp() : bridge?.closeWindow?.());
+          }}
           className="h-full w-10 flex items-center justify-center text-[#717B8C] hover:bg-[#E81123] hover:text-white transition-colors cursor-pointer"
-          title="Закрыть Mender"
-          aria-label="Закрыть"
+          title={hasOngoingCall ? 'Скрыть в трей (звонок продолжится в фоне)' : 'Закрыть Mender'}
+          aria-label={hasOngoingCall ? 'Скрыть в трей' : 'Закрыть'}
         >
           <X className="w-3.5 h-3.5" />
         </button>

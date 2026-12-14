@@ -248,3 +248,82 @@ export function clearChatDraft(uid: string | undefined | null, chatId: string | 
   saveChatDraft(uid, chatId, '');
 }
 
+export async function clearUserOfflineSnapshots(uid: string): Promise<void> {
+  if (!uid) return;
+  try {
+    const db = await openOfflineSyncDb();
+    await new Promise<void>(resolve => {
+      try {
+        const tx = db.transaction([SNAPSHOT_STORE, OUTBOX_STORE], 'readwrite');
+        const snapStore = tx.objectStore(SNAPSHOT_STORE);
+        const keyReq = snapStore.getAllKeys();
+        keyReq.onsuccess = () => {
+          const keys = (keyReq.result || []) as IDBValidKey[];
+          for (const k of keys) {
+            const ks = String(k);
+            if (ks.endsWith(`_${uid}`) || ks.includes(`_${uid}_`)) {
+              snapStore.delete(k);
+            }
+          }
+        };
+        const outboxStore = tx.objectStore(OUTBOX_STORE);
+        const outReq = outboxStore.getAll();
+        outReq.onsuccess = () => {
+          const items = (outReq.result || []) as OfflineOutboxMessage[];
+          for (const item of items) {
+            if (item?.senderId === uid) {
+              outboxStore.delete(item.messageId);
+            }
+          }
+        };
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  } catch {
+    // ignore IndexedDB errors
+  }
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const toRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key) continue;
+        if (
+          key.endsWith(`_${uid}`) ||
+          key.includes(`_${uid}_`) ||
+          key.startsWith(`mender_idb_snap_chat_messages_${uid}_`)
+        ) {
+          toRemove.push(key);
+        }
+      }
+      toRemove.forEach(k => {
+        try {
+          localStorage.removeItem(k);
+        } catch {
+          // ignore
+        }
+      });
+
+      const rawOutbox = localStorage.getItem('mender_offline_outbox_fallback');
+      if (rawOutbox) {
+        try {
+          const parsed = JSON.parse(rawOutbox) as OfflineOutboxMessage[];
+          if (Array.isArray(parsed)) {
+            localStorage.setItem(
+              'mender_offline_outbox_fallback',
+              JSON.stringify(parsed.filter(m => m?.senderId !== uid))
+            );
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+}

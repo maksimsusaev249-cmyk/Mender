@@ -41,4 +41,16 @@ contextBridge.exposeInMainWorld('menderDesktop', {
     }
   },
   writeStorageBackup: entries => ipcRenderer.invoke('mender:kv-sync-all', entries),
+  updateCallState: payload => ipcRenderer.invoke('mender:call-update-state', payload),
+  clearCallState: () => ipcRenderer.invoke('mender:call-clear-state'),
+  onCallAction: callback => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('mender:call-action', listener);
+    return () => ipcRenderer.removeListener('mender:call-action', listener);
+  },
+  onPowerEvent: callback => {
+    const listener = (_event, payload) => callback(payload || {});
+    ipcRenderer.on('mender:power-event', listener);
+    return () => ipcRenderer.removeListener('mender:power-event', listener);
+  },
 });

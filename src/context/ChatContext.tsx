@@ -101,6 +101,12 @@ import {
   relayWriteBatch,
   relayReadCollection,
 } from '../utils/serverFailover';
+import {
+  requestNativeCallPermissions,
+  syncNativeSpeakerphone,
+  syncBackgroundCallPlatforms,
+  subscribeNativeCallPlatformEvents,
+} from '../utils/backgroundCall';
 
 function readUidScopedStorageJson<T>(baseKey: string, uid: string | undefined, fallback: T): T {
   try {
@@ -318,6 +324,8 @@ interface ChatContextType {
   incomingCall: CallSession | null;
   callHistory: CallSession[];
   callConnectionState: CallConnectionState;
+  isCallMinimized: boolean;
+  setIsCallMinimized: (minimized: boolean) => void;
   localStream: MediaStream | null;
   localCameraStream: MediaStream | null;
   localScreenStream: MediaStream | null;
@@ -551,6 +559,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [isVideoMuted, setIsVideoMuted] = useState(false);
   const [isScreenSharing, setIsScreenSharing] = useState(false);
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
+  const [isCallMinimized, setIsCallMinimized] = useState(false);
   const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
   const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
   const [selectedCameraId, setSelectedCameraId] = useState<string>('');
@@ -584,7 +593,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isAudioMutedRef = useRef<boolean>(false);
   const isVideoMutedRef = useRef<boolean>(false);
   const isScreenSharingRef = useRef<boolean>(false);
+  const isSpeakerOnRef = useRef<boolean>(true);
+  const isOnlineRef = useRef<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
+  const groupCallParticipantsRef = useRef<GroupCallParticipant[]>([]);
   const iceRestartAttemptedRef = useRef<boolean>(false);
+  const reconnectRetryTimerRef = useRef<number | null>(null);
+  const reconnectAttemptCountRef = useRef<number>(0);
+  const callConnectedAtMsRef = useRef<number>(0);
+  const latestIdTokenRef = useRef<string>('');
+  const reconnectCallRef = useRef<((forceIceRestart?: boolean) => Promise<void>) | null>(null);
+  const toggleMuteAudioRef = useRef<(() => void) | null>(null);
+  const toggleMuteVideoRef = useRef<(() => Promise<void>) | null>(null);
+  const toggleSpeakerphoneRef = useRef<(() => void) | null>(null);
+  const declineOrEndCallRef = useRef<(() => Promise<void>) | null>(null);
+  const checkNetworkNowRef = useRef<(() => Promise<boolean>) | null>(null);
   const commentUnsubsRef = useRef<Record<string, () => void>>({});
   const callUnsubRef = useRef<(() => void) | null>(null);
   const candidatesUnsubRef = useRef<(() => void) | null>(null);
@@ -821,9 +843,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid) return;
-    if (usersDirectory.length > 0) {
-      void saveOfflineSnapshot(`users_${uid}`, sanitizeForSnapshot(usersDirectory));
-    }
+    void saveOfflineSnapshot(`users_${uid}`, sanitizeForSnapshot(usersDirectory));
   }, [firebaseUser?.uid, usersDirectory]);
 
   useEffect(() => {
@@ -881,6 +901,44 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     isScreenSharingRef.current = isScreenSharing;
   }, [isScreenSharing]);
+
+  useEffect(() => {
+    isSpeakerOnRef.current = isSpeakerOn;
+  }, [isSpeakerOn]);
+
+  useEffect(() => {
+    isOnlineRef.current = isOnline;
+  }, [isOnline]);
+
+  useEffect(() => {
+    groupCallParticipantsRef.current = groupCallParticipants;
+  }, [groupCallParticipants]);
+
+  useEffect(() => {
+    checkNetworkNowRef.current = checkNetworkNow;
+  }, [checkNetworkNow]);
+
+  useEffect(() => {
+    if (!hasCloudAuth || !auth.currentUser) {
+      latestIdTokenRef.current = '';
+      return;
+    }
+    let active = true;
+    const refreshToken = () => {
+      auth.currentUser
+        ?.getIdToken?.()
+        .then(tok => {
+          if (active && tok) latestIdTokenRef.current = tok;
+        })
+        .catch(() => {});
+    };
+    refreshToken();
+    const timer = window.setInterval(refreshToken, 15 * 60 * 1000);
+    return () => {
+      active = false;
+      window.clearInterval(timer);
+    };
+  }, [hasCloudAuth, firebaseUser?.uid, activeCall?.callId]);
 
   useEffect(() => {
     if (!firebaseUser?.uid) {
@@ -1007,8 +1065,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         onSnapshot(
           usersQuery,
           snap => {
-            const byUid = getLocalUsersMap();
-            byUid.set(uid, profile);
+            const byUid = new Map<string, UserPublic>();
+            if (profile?.uid === uid) {
+              byUid.set(uid, profile);
+            }
             snap.docs.forEach(d => {
               const u = d.data() as UserPublic;
               if (u?.uid) {
@@ -3818,14 +3878,35 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (onlineNow && uid && hasCloudAuth) {
           await syncOfflineOutboxNow().catch(() => {});
 
-          const [pubSnap, ownSnap] = await Promise.all([
+          const [pubSnap, ownSnap, usersSnap] = await Promise.all([
             getDocs(
               query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(100))
             ).catch(() => null),
             getDocs(
               query(collection(db, 'posts'), where('authorId', '==', uid), limit(100))
             ).catch(() => null),
+            getDocs(
+              query(
+                collection(db, 'users'),
+                where('status', 'in', ['online', 'offline', 'busy']),
+                limit(500)
+              )
+            ).catch(() => null),
           ]);
+
+          if (usersSnap) {
+            const byUid = new Map<string, UserPublic>();
+            if (profile?.uid === uid) {
+              byUid.set(uid, profile);
+            }
+            usersSnap.docs.forEach(d => {
+              const u = d.data() as UserPublic;
+              if (u?.uid) {
+                byUid.set(u.uid, u);
+              }
+            });
+            setUsersDirectory(Array.from(byUid.values()));
+          }
 
           if (pubSnap || ownSnap) {
             const mergedMap = new Map<string, Post>();
@@ -3861,8 +3942,28 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isRefreshingPageRef.current = false;
       }
     },
-    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, syncOfflineOutboxNow]
+    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, profile, syncOfflineOutboxNow]
   );
+
+  // Immediately purge deleted user state from directory and chats on account deletion
+  useEffect(() => {
+    const handleUserDeleted = (e: Event) => {
+      const deletedUid = String((e as CustomEvent)?.detail?.uid || '').trim();
+      if (!deletedUid) return;
+      setUsersDirectory(prev => prev.filter(u => u.uid !== deletedUid));
+      if (firebaseUser?.uid === deletedUid) {
+        setOwnedChatsMap({});
+        setPeerChatsMap({});
+        setPublicChatsMap({});
+        setMemberFetchedChatsMap({});
+        setMemberships({});
+        setPosts([]);
+        setActiveChatId(null);
+      }
+    };
+    window.addEventListener('mender:user-deleted', handleUserDeleted);
+    return () => window.removeEventListener('mender:user-deleted', handleUserDeleted);
+  }, [firebaseUser?.uid]);
 
   // Automatically refresh page data on app entry and when returning to the app
   useEffect(() => {
@@ -5795,6 +5896,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [selectedMicId]);
 
   const cleanupCallResources = useCallback(() => {
+    if (reconnectRetryTimerRef.current !== null) {
+      window.clearTimeout(reconnectRetryTimerRef.current);
+      reconnectRetryTimerRef.current = null;
+    }
+    reconnectAttemptCountRef.current = 0;
+    callConnectedAtMsRef.current = 0;
     if (callUnsubRef.current) {
       callUnsubRef.current();
       callUnsubRef.current = null;
@@ -5810,6 +5917,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingCandidatesRef.current = [];
     iceRestartAttemptedRef.current = false;
     setCallConnectionState('idle');
+    setIsCallMinimized(false);
     if (peerConnectionRef.current) {
       try {
         peerConnectionRef.current.close();
@@ -5846,6 +5954,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     isVideoMutedRef.current = false;
     setIsScreenSharing(false);
     isScreenSharingRef.current = false;
+    void syncBackgroundCallPlatforms(null);
   }, []);
 
   const acquireMediaStreamSafe = async (
@@ -6037,6 +6146,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     call: CallSession,
     options: {
       forceRenegotiate?: boolean;
+      iceRestart?: boolean;
       videoEnabled?: boolean;
       audioMuted?: boolean;
       screenSharing?: boolean;
@@ -6077,9 +6187,15 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let nextAnswerType = call.answerType;
     let nextOfferSenderId = call.offerSenderId || call.callerId;
 
-    if (options.forceRenegotiate && pc && pc.signalingState === 'stable') {
+    if (
+      options.forceRenegotiate &&
+      pc &&
+      pc.signalingState !== 'closed' &&
+      (pc.signalingState === 'stable' || options.iceRestart)
+    ) {
       try {
         const offer = await pc.createOffer({
+          iceRestart: Boolean(options.iceRestart),
           offerToReceiveAudio: true,
           offerToReceiveVideo: true,
         });
@@ -6153,15 +6269,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const offerSender = data.offerSenderId || data.callerId;
 
       // Case 1: The remote peer sent a new SDP Offer (initial or mid-call renegotiation)
+      // Use polite-peer rollback on callee when both sides initiate ICE restart simultaneously (glare)
+      const isPolitePeer = myUid !== data.callerId;
       if (
         data.offerSdp &&
         data.offerSdp !== lastHandledOfferSdp &&
         offerSender !== myUid &&
         !data.answerSdp &&
-        pc.signalingState === 'stable'
+        (pc.signalingState === 'stable' || isPolitePeer)
       ) {
         lastHandledOfferSdp = data.offerSdp;
         try {
+          if (pc.signalingState !== 'stable' && isPolitePeer) {
+            await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
+          }
           await pc.setRemoteDescription(
             new RTCSessionDescription({
               type: 'offer',
@@ -6258,26 +6379,73 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
     }, () => {});
 
+    const scheduleAutoReconnectRetry = () => {
+      if (reconnectRetryTimerRef.current !== null) {
+        window.clearTimeout(reconnectRetryTimerRef.current);
+        reconnectRetryTimerRef.current = null;
+      }
+      if (!activeCallRef.current || activeCallRef.current.status === 'ended') return;
+      if (!isOnlineRef.current) return;
+
+      const attemptIdx = reconnectAttemptCountRef.current;
+      const delaysMs = [2500, 6000, 12000];
+      if (attemptIdx >= delaysMs.length) {
+        if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
+          setCallConnectionState('failed');
+        }
+        return;
+      }
+
+      const waitMs = delaysMs[attemptIdx];
+      reconnectRetryTimerRef.current = window.setTimeout(() => {
+        reconnectRetryTimerRef.current = null;
+        if (
+          !activeCallRef.current ||
+          activeCallRef.current.status === 'ended' ||
+          peerConnectionRef.current !== pc
+        ) {
+          return;
+        }
+        const curState = pc.connectionState || pc.iceConnectionState;
+        if (curState === 'connected' || pc.iceConnectionState === 'completed') {
+          return;
+        }
+        reconnectAttemptCountRef.current += 1;
+        void reconnectCallRef.current?.(true);
+      }, waitMs);
+    };
+
     const syncConnectionState = () => {
       const cState = pc.connectionState || pc.iceConnectionState;
       if (cState === 'connected' || pc.iceConnectionState === 'completed') {
+        if (reconnectRetryTimerRef.current !== null) {
+          window.clearTimeout(reconnectRetryTimerRef.current);
+          reconnectRetryTimerRef.current = null;
+        }
+        reconnectAttemptCountRef.current = 0;
         iceRestartAttemptedRef.current = false;
+        if (!callConnectedAtMsRef.current) {
+          callConnectedAtMsRef.current = Date.now();
+        }
         setCallConnectionState('connected');
       } else if (cState === 'connecting' || pc.iceConnectionState === 'checking' || cState === 'new') {
         setCallConnectionState('connecting');
       } else if (cState === 'disconnected') {
         setCallConnectionState('reconnecting');
-        if (!iceRestartAttemptedRef.current && activeCallRef.current?.status === 'connected') {
+        if (!iceRestartAttemptedRef.current && activeCallRef.current?.status !== 'ended') {
           iceRestartAttemptedRef.current = true;
-          try {
-            pc.restartIce?.();
-            void updateCallSignalingState(activeCallRef.current, { forceRenegotiate: true });
-          } catch {
-            // ignore
+          if (isOnlineRef.current) {
+            void reconnectCallRef.current?.(true);
           }
         }
+        scheduleAutoReconnectRetry();
       } else if (cState === 'failed') {
-        setCallConnectionState('failed');
+        if (isOnlineRef.current && reconnectAttemptCountRef.current < 3) {
+          setCallConnectionState('reconnecting');
+          scheduleAutoReconnectRetry();
+        } else {
+          setCallConnectionState('failed');
+        }
       } else if (cState === 'closed') {
         setCallConnectionState('idle');
       }
@@ -6338,6 +6506,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const callId = sanitizeId(`call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
 
+    await requestNativeCallPermissions(type === 'video');
     const stream = await acquireMediaStreamSafe(type === 'video', cameraFacingMode, selectedCameraId || undefined);
     localStreamRef.current = stream;
     cameraStreamRef.current = stream;
@@ -6345,9 +6514,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLocalCameraStream(stream);
 
     const hasInitialVideo = type === 'video' && stream.getVideoTracks().length > 0;
+    setIsCallMinimized(false);
     setIsAudioMuted(false);
     setIsVideoMuted(!hasInitialVideo);
     isVideoMutedRef.current = !hasInitialVideo;
+    void syncNativeSpeakerphone(isSpeakerOnRef.current);
 
     const rtcConfig = await getDynamicRtcConfig();
     const pc = new RTCPeerConnection(rtcConfig);
@@ -6478,6 +6649,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     cleanupCallResources();
 
+    await requestNativeCallPermissions(call.type === 'video');
     const stream = await acquireMediaStreamSafe(call.type === 'video', cameraFacingMode, selectedCameraId || undefined);
     localStreamRef.current = stream;
     cameraStreamRef.current = stream;
@@ -6485,9 +6657,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLocalCameraStream(stream);
 
     const hasInitialVideo = call.type === 'video' && stream.getVideoTracks().length > 0;
+    setIsCallMinimized(false);
+    callConnectedAtMsRef.current = Date.now();
     setIsAudioMuted(false);
     setIsVideoMuted(!hasInitialVideo);
     isVideoMutedRef.current = !hasInitialVideo;
+    void syncNativeSpeakerphone(isSpeakerOnRef.current);
 
     const rtcConfig = await getDynamicRtcConfig();
     const pc = new RTCPeerConnection(rtcConfig);
@@ -6992,23 +7167,302 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const reconnectCall = async () => {
+  const reconnectCall = async (forceIceRestart = true) => {
     const pc = peerConnectionRef.current;
     const currentCall = activeCallRef.current || activeCall;
-    if (!pc || !currentCall) return;
+    if (!pc || !currentCall || currentCall.status === 'ended') return;
     setCallConnectionState('reconnecting');
     iceRestartAttemptedRef.current = true;
     try {
+      const freshConfig = await getDynamicRtcConfig();
+      if (typeof pc.setConfiguration === 'function') {
+        try {
+          pc.setConfiguration(freshConfig);
+        } catch {
+          // ignore if ICE server update unsupported mid-session
+        }
+      }
       pc.restartIce?.();
-      await updateCallSignalingState(currentCall, { forceRenegotiate: true });
+      await updateCallSignalingState(currentCall, {
+        forceRenegotiate: true,
+        iceRestart: forceIceRestart,
+      });
     } catch {
       // ignore transient ICE restart race
     }
   };
 
   const toggleSpeakerphone = () => {
-    setIsSpeakerOn(prev => !prev);
+    const nextSpeaker = !isSpeakerOnRef.current;
+    isSpeakerOnRef.current = nextSpeaker;
+    setIsSpeakerOn(nextSpeaker);
+    void syncNativeSpeakerphone(nextSpeaker);
   };
+
+  useEffect(() => {
+    reconnectCallRef.current = reconnectCall;
+    toggleMuteAudioRef.current = toggleMuteAudio;
+    toggleMuteVideoRef.current = toggleMuteVideo;
+    toggleSpeakerphoneRef.current = toggleSpeakerphone;
+    declineOrEndCallRef.current = declineOrEndCall;
+  });
+
+  // Sync active call state to Android Foreground Service, Windows Tray/Thumbar/PowerSaveBlocker & MediaSession
+  useEffect(() => {
+    if (!activeCall || activeCall.status === 'ended') {
+      void syncBackgroundCallPlatforms(null);
+      return;
+    }
+
+    const myUid = firebaseUser?.uid;
+    const isCallerSide = Boolean(myUid && activeCall.callerId === myUid);
+    const peerUid = isCallerSide ? activeCall.calleeId : activeCall.callerId;
+    const peerUser = usersDirectory.find(u => u.uid === peerUid);
+    const peerName =
+      groupCallParticipants.length > 1
+        ? activeCall.callerName
+        : peerUser?.displayName || activeCall.callerName || 'Собеседник';
+    const peerAvatar =
+      groupCallParticipants.length > 1
+        ? activeCall.callerAvatar
+        : peerUser?.avatarUrl || activeCall.callerAvatar || '';
+
+    const statusText =
+      activeCall.status === 'ringing'
+        ? 'Вызов...'
+        : callConnectionState === 'reconnecting'
+        ? 'Переподключение...'
+        : callConnectionState === 'connecting'
+        ? 'Соединение...'
+        : callConnectionState === 'failed'
+        ? 'Связь прервана'
+        : 'На связи';
+
+    const startedAtMs =
+      callConnectedAtMsRef.current ||
+      extractTimestampMs(activeCall.createdAt, activeCall.callId) ||
+      Date.now();
+
+    void syncBackgroundCallPlatforms(
+      {
+        callId: activeCall.callId,
+        peerName,
+        peerAvatar,
+        callType: activeCall.type,
+        status: activeCall.status,
+        statusText,
+        isAudioMuted,
+        isVideoMuted,
+        isSpeakerOn,
+        isScreenSharing,
+        startedAtMs,
+      },
+      {
+        onToggleMute: () => toggleMuteAudioRef.current?.(),
+        onToggleCamera: () => void toggleMuteVideoRef.current?.(),
+        onEndCall: () => void declineOrEndCallRef.current?.(),
+      }
+    );
+  }, [
+    activeCall,
+    firebaseUser?.uid,
+    usersDirectory,
+    groupCallParticipants.length,
+    callConnectionState,
+    isAudioMuted,
+    isVideoMuted,
+    isSpeakerOn,
+    isScreenSharing,
+  ]);
+
+  // Automatic WebRTC ICE restart when network connectivity is restored
+  useEffect(() => {
+    if (!isOnline) return;
+    const currentCall = activeCallRef.current;
+    const pc = peerConnectionRef.current;
+    if (!currentCall || currentCall.status === 'ended' || !pc) return;
+
+    const cState = pc.connectionState;
+    const iState = pc.iceConnectionState;
+    if (
+      cState !== 'connected' &&
+      iState !== 'connected' &&
+      iState !== 'completed'
+    ) {
+      iceRestartAttemptedRef.current = false;
+      reconnectAttemptCountRef.current = 0;
+      const timer = window.setTimeout(() => {
+        if (activeCallRef.current && peerConnectionRef.current === pc && isOnlineRef.current) {
+          void reconnectCallRef.current?.(true);
+        }
+      }, 400);
+      return () => window.clearTimeout(timer);
+    }
+  }, [isOnline, activeCall?.callId]);
+
+  // Recover mic track, audio element playback & ICE health on foreground resume / unlock / Windows power events + unload beacon
+  useEffect(() => {
+    const sendCallEndBeacon = () => {
+      const targetCall = activeCallRef.current;
+      if (!targetCall || targetCall.status === 'ended') return;
+      const token = latestIdTokenRef.current;
+      const extraIds = groupCallParticipantsRef.current
+        .map(p => p.callId)
+        .filter(id => id && id !== targetCall.callId);
+
+      if (token) {
+        try {
+          void fetch(resolveApiUrl('/api/calls/end-beacon'), {
+            method: 'POST',
+            keepalive: true,
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              callId: targetCall.callId,
+              extraCallIds: extraIds,
+            }),
+          });
+        } catch {
+          // ignore network unload errors
+        }
+      }
+    };
+
+    const recoverAudioAndConnectionOnResume = async () => {
+      const currentCall = activeCallRef.current;
+      const pc = peerConnectionRef.current;
+      if (!currentCall || currentCall.status === 'ended') return;
+
+      // Re-acquire microphone track if OS suspended/killed it while app was paused in background
+      if (!isAudioMutedRef.current && navigator.mediaDevices?.getUserMedia) {
+        const currentTracks = [
+          ...(localStreamRef.current?.getAudioTracks() || []),
+          ...(cameraStreamRef.current?.getAudioTracks() || []),
+        ];
+        const hasLiveAudio = currentTracks.some(t => t.readyState === 'live');
+        if (!hasLiveAudio) {
+          try {
+            const recovered = await navigator.mediaDevices.getUserMedia({
+              audio: {
+                echoCancellation: true,
+                noiseSuppression: true,
+                autoGainControl: true,
+              },
+              video: false,
+            });
+            const newTrack = recovered.getAudioTracks()[0];
+            if (newTrack) {
+              newTrack.enabled = !isAudioMutedRef.current;
+              if (localStreamRef.current) {
+                localStreamRef.current.getAudioTracks().forEach(t => {
+                  try {
+                    t.stop();
+                  } catch {
+                    // ignore
+                  }
+                  localStreamRef.current?.removeTrack(t);
+                });
+                localStreamRef.current.addTrack(newTrack);
+                setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
+              }
+              if (cameraStreamRef.current) {
+                cameraStreamRef.current.getAudioTracks().forEach(t => {
+                  try {
+                    t.stop();
+                  } catch {
+                    // ignore
+                  }
+                  cameraStreamRef.current?.removeTrack(t);
+                });
+                cameraStreamRef.current.addTrack(newTrack);
+                setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
+              }
+              if (pc) {
+                await setOutgoingAudioTrack(pc, newTrack);
+              }
+            }
+          } catch {
+            // ignore if hardware temporarily busy
+          }
+        }
+      }
+
+      window.dispatchEvent(new CustomEvent('mender:call-foreground-resume'));
+      void syncNativeSpeakerphone(isSpeakerOnRef.current);
+
+      const onlineNow = await (checkNetworkNowRef.current?.() ?? Promise.resolve(isOnlineRef.current));
+      if (onlineNow && pc) {
+        const cState = pc.connectionState;
+        const iState = pc.iceConnectionState;
+        if (
+          cState === 'disconnected' ||
+          cState === 'failed' ||
+          iState === 'disconnected' ||
+          iState === 'failed'
+        ) {
+          iceRestartAttemptedRef.current = false;
+          reconnectAttemptCountRef.current = 0;
+          void reconnectCallRef.current?.(true);
+        }
+      }
+    };
+
+    const unsubPlatform = subscribeNativeCallPlatformEvents({
+      onCallAction: action => {
+        if (action === 'toggle_mute') {
+          toggleMuteAudioRef.current?.();
+        } else if (action === 'toggle_speaker') {
+          toggleSpeakerphoneRef.current?.();
+        } else if (action === 'toggle_camera') {
+          void toggleMuteVideoRef.current?.();
+        } else if (action === 'end_call') {
+          void declineOrEndCallRef.current?.();
+        } else if (action === 'open_call') {
+          setIsCallMinimized(false);
+        } else if (action === 'app_quitting') {
+          sendCallEndBeacon();
+          void declineOrEndCallRef.current?.();
+        }
+      },
+      onPowerEvent: event => {
+        if (event === 'resume' || event === 'unlock-screen') {
+          void recoverAudioAndConnectionOnResume();
+        }
+      },
+      onTaskRemoved: () => {
+        sendCallEndBeacon();
+        cleanupCallResources();
+      },
+    });
+
+    const handleResumeEvent = () => {
+      void recoverAudioAndConnectionOnResume();
+    };
+
+    const handleBeforeUnload = () => {
+      sendCallEndBeacon();
+      void syncBackgroundCallPlatforms(null);
+    };
+
+    const handlePageHide = (e: PageTransitionEvent) => {
+      if (e.persisted) return; // Do NOT end call on bfcache/tab suspend — only real process unload
+      sendCallEndBeacon();
+      void syncBackgroundCallPlatforms(null);
+    };
+
+    window.addEventListener('mender:visibility-resume', handleResumeEvent);
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      unsubPlatform();
+      window.removeEventListener('mender:visibility-resume', handleResumeEvent);
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      window.removeEventListener('pagehide', handlePageHide);
+    };
+  }, [cleanupCallResources]);
 
   // Live real-time listener for active call chat metadata & callChatEnabled flag
   useEffect(() => {
@@ -7384,6 +7838,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         incomingCall,
         callHistory,
         callConnectionState,
+        isCallMinimized,
+        setIsCallMinimized,
         localStream,
         localCameraStream,
         localScreenStream,

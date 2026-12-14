@@ -113,6 +113,9 @@ const MainMessenger: React.FC = () => {
     checkNetworkNow,
     syncOfflineOutboxNow,
     refreshPageDataNow,
+    activeCall,
+    isCallMinimized,
+    setIsCallMinimized,
   } = useChat();
   const { activeClientDialog, openClientDialogInChats, closeClientDialog } = useCommunities();
 
@@ -326,7 +329,9 @@ const MainMessenger: React.FC = () => {
     let stateListenerHandle: { remove: () => Promise<void> } | null = null;
 
     CapApp.addListener('backButton', () => {
-      if (showVersionModal) {
+      if (activeCall && !isCallMinimized) {
+        setIsCallMinimized(true);
+      } else if (showVersionModal) {
         setShowVersionModal(false);
       } else if (showSearchModal) {
         setShowSearchModal(false);
@@ -353,6 +358,7 @@ const MainMessenger: React.FC = () => {
 
     CapApp.addListener('appStateChange', state => {
       if (state.isActive) {
+        window.dispatchEvent(new CustomEvent('mender:visibility-resume'));
         void refreshPageDataNow();
       }
     })
@@ -380,6 +386,9 @@ const MainMessenger: React.FC = () => {
     };
   }, [
     themeMode,
+    activeCall,
+    isCallMinimized,
+    setIsCallMinimized,
     showVersionModal,
     showSearchModal,
     showWallpaperModal,
