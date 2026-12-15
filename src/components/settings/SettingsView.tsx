@@ -59,6 +59,7 @@ import {
   Users,
   UserPlus,
   UserCheck,
+  RefreshCw,
 } from 'lucide-react';
 import {
   CALL_RINGTONES,
@@ -188,6 +189,9 @@ export const SettingsView: React.FC = () => {
     remoteOrigin,
     pendingOutboxCount,
     isSyncingOutbox,
+    isAutoSyncing,
+    autoSyncEnabled,
+    setAutoSyncEnabled,
     lastSyncedAt,
     checkNetworkNow,
     syncOfflineOutboxNow,
@@ -3736,16 +3740,25 @@ export const SettingsView: React.FC = () => {
                               setServerOriginBusy(true);
                               setServerOriginNotice(null);
                               try {
-                                await Promise.all([checkNetworkNow(), refreshBackendHealth()]);
+                                const [online] = await Promise.all([
+                                  checkNetworkNow(),
+                                  refreshBackendHealth(),
+                                ]);
                                 await syncOfflineOutboxNow();
+                                await refreshPageDataNow({ force: true });
+                                setServerOriginNotice(
+                                  online
+                                    ? `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}). Чаты, папки, лента, видео и музыка обновлены.`
+                                    : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
+                                );
                               } finally {
                                 setServerOriginBusy(false);
                               }
                             }}
-                            disabled={serverOriginBusy || isSyncingOutbox}
+                            disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
                             className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
                           >
-                            {serverOriginBusy || isSyncingOutbox ? (
+                            {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
                               <Loader2 className="w-3.5 h-3.5 animate-spin" />
                             ) : (
                               <CheckCircle2 className="w-3.5 h-3.5" />
@@ -3798,6 +3811,16 @@ export const SettingsView: React.FC = () => {
                               : ''}
                           </div>
                         </div>
+                      </div>
+
+                      <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                        <ToggleRow
+                          label="Автоматическая синхронизация"
+                          description="Автоматически синхронизирует чаты, сообщения, папки, ленту, видео и музыку при входе, возврате в приложение, восстановлении сети и каждые 45 сек."
+                          icon={<RefreshCw className={`w-4 h-4 text-[#0077FF] ${isAutoSyncing ? 'animate-spin' : ''}`} />}
+                          checked={autoSyncEnabled}
+                          onChange={setAutoSyncEnabled}
+                        />
                       </div>
 
                       <div className="space-y-2 pt-1">

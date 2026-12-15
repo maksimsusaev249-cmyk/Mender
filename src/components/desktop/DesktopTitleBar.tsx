@@ -38,8 +38,11 @@ export const DesktopTitleBar: React.FC = () => {
     remoteOrigin,
     pendingOutboxCount,
     isSyncingOutbox,
+    isAutoSyncing,
+    autoSyncEnabled,
     checkNetworkNow,
     syncOfflineOutboxNow,
+    refreshPageDataNow,
     setActiveTab,
     setActiveChatId,
     activeCall,
@@ -102,9 +105,12 @@ export const DesktopTitleBar: React.FC = () => {
           ) : !isOnline ? (
             <button
               type="button"
-              onClick={() => void checkNetworkNow()}
+              onClick={() => {
+                void checkNetworkNow();
+                window.dispatchEvent(new CustomEvent('mender:open-connector'));
+              }}
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-amber-600 hover:bg-amber-500/10 text-[11px] font-medium cursor-pointer transition-colors"
-              title={`Нет связи с ${remoteHost}. Нажмите, чтобы переподключиться.`}
+              title={`Нет связи с ${remoteHost}. Нажмите, чтобы открыть подключалку и переподключиться.`}
             >
               <WifiOff className="w-3 h-3 shrink-0" />
               <span>
@@ -114,14 +120,11 @@ export const DesktopTitleBar: React.FC = () => {
           ) : isSignedIn && !isCloudSession ? (
             <button
               type="button"
-              onClick={() => {
-                setActiveTab('settings');
-                window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'sessions' }));
-              }}
+              onClick={() => window.dispatchEvent(new CustomEvent('mender:open-connector'))}
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-amber-600 hover:text-[#0077FF] hover:bg-[#F3F5F8] text-[11px] font-medium cursor-pointer transition-colors"
               title={
                 isRelayLocalSession
-                  ? `QR-вход без серверного Custom Token (${remoteHost}). Нажмите, чтобы открыть настройки подключения и синхронизации.`
+                  ? `QR-вход без серверного Custom Token (${remoteHost}). Нажмите, чтобы открыть подключалку.`
                   : serverReachable
                   ? `Сеть найдена (${remoteHost}), открыт локальный профиль ПК. Нажмите для настройки синхронизации.`
                   : 'Локальный профиль ПК. Нажмите для настройки подключения.'
@@ -132,26 +135,43 @@ export const DesktopTitleBar: React.FC = () => {
                 {isRelayLocalSession ? 'Локальный (QR)' : 'Локальный ПК'}
               </span>
             </button>
-          ) : isSyncingOutbox || pendingOutboxCount > 0 ? (
+          ) : isSyncingOutbox || isAutoSyncing || pendingOutboxCount > 0 ? (
             <button
               type="button"
-              onClick={() => void syncOfflineOutboxNow()}
+              onClick={() => {
+                void syncOfflineOutboxNow();
+                void refreshPageDataNow({ force: true });
+              }}
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[#0077FF] hover:bg-[#0077FF]/10 text-[11px] font-medium cursor-pointer transition-colors tabular-nums"
               title="Синхронизация с облаком"
             >
-              <RefreshCw className={`w-3 h-3 shrink-0 ${isSyncingOutbox ? 'animate-spin' : ''}`} />
-              <span>Синхронизация · {pendingOutboxCount}</span>
+              <RefreshCw
+                className={`w-3 h-3 shrink-0 ${
+                  isSyncingOutbox || isAutoSyncing ? 'animate-spin' : ''
+                }`}
+              />
+              <span>
+                {pendingOutboxCount > 0
+                  ? `Синхронизация · ${pendingOutboxCount}`
+                  : 'Автосинхронизация…'}
+              </span>
             </button>
           ) : (
             <button
               type="button"
-              onClick={() => void checkNetworkNow()}
+              onClick={() => window.dispatchEvent(new CustomEvent('mender:open-connector'))}
               className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg text-[#717B8C] hover:text-[#18191C] hover:bg-[#F3F5F8] text-[11px] font-medium cursor-pointer transition-colors"
-              title="Сеть активна"
+              title="Подключалка и автосинхронизация"
             >
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 shrink-0" />
+              <span
+                className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                  autoSyncEnabled ? 'bg-emerald-500' : 'bg-[#818C99]'
+                }`}
+              />
               <Wifi className="w-3 h-3 text-emerald-600 shrink-0 hidden sm:inline" />
-              <span className="hidden lg:inline">Онлайн</span>
+              <span className="hidden lg:inline">
+                {autoSyncEnabled ? 'Авто · Онлайн' : 'Онлайн'}
+              </span>
             </button>
           )}
         </div>

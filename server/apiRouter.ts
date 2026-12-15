@@ -1232,6 +1232,7 @@ async function handleApiRequestInner(
       ok: true,
       service: 'mender-api',
       version: '7.8.0',
+      serverTimeMs: Date.now(),
       firebaseProjectId: saTargets.projectId,
       firestoreDatabaseId: saTargets.databaseId,
       customAuthConfigured,

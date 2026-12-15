@@ -682,7 +682,7 @@ export const ClientDialogComposer: React.FC<ClientDialogComposerProps> = ({
             }
           }}
           placeholder={placeholder}
-          className="flex-1 min-h-[40px] max-h-[120px] resize-none rounded-2xl bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 px-3.5 py-2.5 text-[14px] sm:text-xs text-[#18191C] placeholder-[#818C99] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/12 transition-all"
+          className="flex-1 min-h-[40px] max-h-[120px] resize-none rounded-2xl bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 px-3.5 py-2.5 text-[16px] md:text-xs text-[#18191C] placeholder-[#818C99] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/12 transition-all"
         />
 
         <button

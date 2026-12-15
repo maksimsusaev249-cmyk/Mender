@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -126,6 +126,7 @@ export const ClientDialogWindow: React.FC = () => {
   const [lightboxState, setLightboxState] = useState<{ urls: string[]; index: number } | null>(null);
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
   const messagesScrollRef = useRef<HTMLDivElement | null>(null);
+  const messagesContentRef = useRef<HTMLDivElement | null>(null);
   const isNearBottomRef = useRef<boolean>(true);
   const prevDialogIdRef = useRef<string>('');
   const prevLastMsgIdRef = useRef<string | null>(null);
@@ -140,9 +141,11 @@ export const ClientDialogWindow: React.FC = () => {
     }
     setDraft(getChatDraft(profile?.uid, dialogId));
     setErrorMsg(null);
-    window.setTimeout(() => {
-      textareaRef.current?.focus();
-    }, 40);
+    if (typeof window !== 'undefined' && window.innerWidth >= 768) {
+      window.setTimeout(() => {
+        textareaRef.current?.focus();
+      }, 40);
+    }
   }, [dialogId, profile?.uid]);
 
   useEffect(() => {
@@ -178,6 +181,17 @@ export const ClientDialogWindow: React.FC = () => {
     isNearBottomRef.current = distanceFromBottom < 140;
   };
 
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const container = messagesScrollRef.current;
+    if (!container) return;
+    const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (behavior === 'smooth') {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      container.scrollTop = targetTop;
+    }
+  }, []);
+
   useEffect(() => {
     const lastMsg =
       activeClientDialogMessages.length > 0
@@ -189,21 +203,56 @@ export const ClientDialogWindow: React.FC = () => {
       prevDialogIdRef.current = dialogId;
       prevLastMsgIdRef.current = lastMsgId;
       isNearBottomRef.current = true;
-      messagesEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
-      return;
+      const rafId = window.requestAnimationFrame(() => {
+        scrollMessagesToBottom('auto');
+      });
+      return () => window.cancelAnimationFrame(rafId);
     }
 
     if (lastMsgId && lastMsgId !== prevLastMsgIdRef.current) {
+      const hadPrevMsg = Boolean(prevLastMsgIdRef.current);
       prevLastMsgIdRef.current = lastMsgId;
       const myRole = activeClientDialog?.viewerRole === 'staff' ? 'staff' : 'client';
       const isOwnNewMsg = lastMsg?.senderRole === myRole;
       if (isOwnNewMsg || isNearBottomRef.current) {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+        const useSmooth = hadPrevMsg && isOwnNewMsg && !isNearBottomRef.current;
+        const rafId = window.requestAnimationFrame(() => {
+          scrollMessagesToBottom(useSmooth ? 'smooth' : 'auto');
+        });
+        return () => window.cancelAnimationFrame(rafId);
       }
     } else {
       prevLastMsgIdRef.current = lastMsgId;
     }
-  }, [dialogId, activeClientDialogMessages, activeClientDialog?.viewerRole]);
+  }, [dialogId, activeClientDialogMessages, activeClientDialog?.viewerRole, scrollMessagesToBottom]);
+
+  useEffect(() => {
+    const container = messagesScrollRef.current;
+    const contentEl = messagesContentRef.current;
+    if (!container || typeof window === 'undefined') return;
+    let rafId: number | null = null;
+    const pinIfNearBottom = () => {
+      if (!isNearBottomRef.current) return;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        scrollMessagesToBottom('auto');
+      });
+    };
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pinIfNearBottom) : null;
+    resizeObserver?.observe(container);
+    if (contentEl) resizeObserver?.observe(contentEl);
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', pinIfNearBottom);
+    window.addEventListener('resize', pinIfNearBottom);
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      vv?.removeEventListener('resize', pinIfNearBottom);
+      window.removeEventListener('resize', pinIfNearBottom);
+    };
+  }, [dialogId, scrollMessagesToBottom]);
 
   useEffect(() => {
     if (!dialogId) return;
@@ -504,10 +553,11 @@ export const ClientDialogWindow: React.FC = () => {
       <div
         ref={messagesScrollRef}
         onScroll={handleMessagesScroll}
-        className="relative z-10 flex-1 overflow-y-auto px-3 sm:px-5 py-4 space-y-2.5"
+        className="relative z-10 flex-1 overflow-y-auto overscroll-contain px-3 sm:px-5 py-4"
       >
+        <div ref={messagesContentRef} className="min-h-full flex flex-col space-y-2.5">
         {activeClientDialogMessages.length === 0 ? (
-          <div className="h-full min-h-[220px] flex flex-col items-center justify-center text-center p-6">
+          <div className="flex-1 min-h-[220px] flex flex-col items-center justify-center text-center p-6">
             <div className="max-w-sm bg-white/95 border border-[#ECEFF4] rounded-2xl p-5 shadow-xs space-y-2">
               <div className="w-10 h-10 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
                 <Building2 className="w-5 h-5" />
@@ -609,6 +659,7 @@ export const ClientDialogWindow: React.FC = () => {
           })
         )}
         <div ref={messagesEndRef} />
+        </div>
       </div>
 
       {/* Bottom Rich Media Message Composer */}

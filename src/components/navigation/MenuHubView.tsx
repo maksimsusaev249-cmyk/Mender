@@ -34,6 +34,7 @@ import {
   Bot,
   Moon,
   LayoutGrid,
+  RefreshCw,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -92,6 +93,10 @@ export const MenuHubView: React.FC = () => {
     startDirectChatWithUser,
     toggleLikePost,
     refreshPageDataNow,
+    isOnline,
+    autoSyncEnabled,
+    isAutoSyncing,
+    pendingOutboxCount,
   } = useChat();
 
   const {
@@ -806,6 +811,24 @@ export const MenuHubView: React.FC = () => {
           color: 'bg-[#0077FF]/12 text-[#0077FF]',
           meta: 'Сканер QR',
           onClick: () => setShowQrScannerModal(true),
+        },
+        {
+          id: 'connector_sync',
+          title: 'Подключалка и автосинхронизация',
+          subtitle: 'Автоматическое сохранение чатов, папок, ленты и статуса сети',
+          icon: RefreshCw,
+          color: isOnline
+            ? 'bg-[#4BB34B]/14 text-[#2E7D32]'
+            : 'bg-[#F59E0B]/14 text-[#D97706]',
+          meta: isAutoSyncing
+            ? 'Синхронизация…'
+            : !isOnline
+            ? 'Офлайн'
+            : autoSyncEnabled
+            ? 'Авто · Онлайн'
+            : 'Вручную',
+          badge: pendingOutboxCount > 0 ? String(pendingOutboxCount) : undefined,
+          onClick: () => window.dispatchEvent(new CustomEvent('mender:open-connector')),
         },
         {
           id: 'notes_8',

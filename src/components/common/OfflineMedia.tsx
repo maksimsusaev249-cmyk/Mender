@@ -50,7 +50,14 @@ export const OfflineMediaImage: React.FC<OfflineMediaImageProps> = ({
     };
   }, [src, mediaId]);
 
-  if (!resolvedSrc) return null;
+  if (!resolvedSrc) {
+    return (
+      <div
+        className={`${rest.className || ''} bg-black/5`}
+        aria-hidden="true"
+      />
+    );
+  }
 
   return (
     <img

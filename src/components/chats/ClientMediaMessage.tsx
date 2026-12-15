@@ -170,7 +170,7 @@ export const ClientMediaMessage: React.FC<ClientMediaMessageProps> = ({
               onOpenLightbox([resolvedUrl], 0);
             }
           }}
-          className="rounded-xl max-h-72 object-cover w-full cursor-zoom-in hover:opacity-95 transition-opacity"
+          className="rounded-xl min-h-[140px] max-h-72 object-cover w-full bg-black/5 cursor-zoom-in hover:opacity-95 transition-opacity"
         />
         {isGif && (
           <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/60 text-white text-[10px] font-bold tracking-wide pointer-events-none">
@@ -214,7 +214,7 @@ export const ClientMediaMessage: React.FC<ClientMediaMessageProps> = ({
           src={message.mediaUrl}
           mediaId={message.messageId}
           controls
-          className="rounded-xl max-h-72 w-full bg-black"
+          className="rounded-xl aspect-video max-h-72 w-full bg-black"
         />
         {message.content && message.content !== 'Видеозапись' && (
           <div className="text-[13.5px] sm:text-[13px] whitespace-pre-wrap break-words leading-relaxed">

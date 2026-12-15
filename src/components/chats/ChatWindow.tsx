@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
@@ -296,6 +296,7 @@ export const ChatWindow: React.FC = () => {
   const textInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const messagesScrollRef = useRef<HTMLDivElement>(null);
+  const messagesContentRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const touchStartPosRef = useRef<{ x: number; y: number } | null>(null);
   const typingStopTimerRef = useRef<number | null>(null);
@@ -413,6 +414,17 @@ export const ChatWindow: React.FC = () => {
     return visibleMessages.find(m => m.messageId === pinnedMessageId) || null;
   }, [pinnedMessageId, visibleMessages]);
 
+  const scrollMessagesToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const container = messagesScrollRef.current;
+    if (!container) return;
+    const targetTop = Math.max(0, container.scrollHeight - container.clientHeight);
+    if (behavior === 'smooth') {
+      container.scrollTo({ top: targetTop, behavior: 'smooth' });
+    } else {
+      container.scrollTop = targetTop;
+    }
+  }, []);
+
   useEffect(() => {
     const chatId = activeChat?.chatId || null;
     const lastMsg =
@@ -424,20 +436,59 @@ export const ChatWindow: React.FC = () => {
       prevChatIdRef.current = chatId;
       prevLastMsgIdRef.current = lastMsgId;
       isNearBottomRef.current = true;
-      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
-      return;
+      const rafId = window.requestAnimationFrame(() => {
+        scrollMessagesToBottom('auto');
+      });
+      return () => window.cancelAnimationFrame(rafId);
     }
 
     if (lastMsgId && lastMsgId !== prevLastMsgIdRef.current) {
+      const hadPrevMsg = Boolean(prevLastMsgIdRef.current);
       prevLastMsgIdRef.current = lastMsgId;
       const isOwnNewMsg = Boolean(profile?.uid && lastMsg?.senderId === profile.uid);
       if (isOwnNewMsg || isNearBottomRef.current) {
-        messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+        const useSmooth = hadPrevMsg && isOwnNewMsg && !isNearBottomRef.current;
+        const rafId = window.requestAnimationFrame(() => {
+          scrollMessagesToBottom(useSmooth ? 'smooth' : 'auto');
+        });
+        return () => window.cancelAnimationFrame(rafId);
       }
     } else {
       prevLastMsgIdRef.current = lastMsgId;
     }
-  }, [activeChat?.chatId, visibleMessages, profile?.uid]);
+  }, [activeChat?.chatId, visibleMessages, profile?.uid, scrollMessagesToBottom]);
+
+  useEffect(() => {
+    const container = messagesScrollRef.current;
+    const contentEl = messagesContentRef.current;
+    if (!container || typeof window === 'undefined') return;
+
+    let rafId: number | null = null;
+    const pinIfNearBottom = () => {
+      if (!isNearBottomRef.current) return;
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        scrollMessagesToBottom('auto');
+      });
+    };
+
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(pinIfNearBottom) : null;
+    resizeObserver?.observe(container);
+    if (contentEl) resizeObserver?.observe(contentEl);
+
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', pinIfNearBottom);
+    window.addEventListener('resize', pinIfNearBottom);
+
+    return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      vv?.removeEventListener('resize', pinIfNearBottom);
+      window.removeEventListener('resize', pinIfNearBottom);
+    };
+  }, [activeChat?.chatId, scrollMessagesToBottom]);
 
   useEffect(() => {
     setEditingMessage(null);
@@ -783,8 +834,17 @@ export const ChatWindow: React.FC = () => {
 
   const jumpToMessage = (messageId: string) => {
     const el = document.getElementById(`msg-item-${messageId}`);
+    const container = messagesScrollRef.current;
     if (!el) return;
-    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    if (container) {
+      const elRect = el.getBoundingClientRect();
+      const cRect = container.getBoundingClientRect();
+      const targetTop =
+        container.scrollTop + (elRect.top - cRect.top) - container.clientHeight / 2 + elRect.height / 2;
+      container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+    } else {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
     setHighlightedMessageId(messageId);
     window.setTimeout(() => {
       setHighlightedMessageId(prev => (prev === messageId ? null : prev));
@@ -2261,8 +2321,9 @@ export const ChatWindow: React.FC = () => {
       <div
         ref={messagesScrollRef}
         onScroll={handleMessagesScroll}
-        className="flex-1 min-h-0 overflow-y-auto px-3 py-4 md:px-5 space-y-1 z-10 relative"
+        className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-3 py-4 md:px-5 z-10 relative"
       >
+        <div ref={messagesContentRef} className="min-h-full flex flex-col space-y-1">
         {hasMoreMessages && visibleMessages.length > 0 && (
           <div className="flex justify-center pt-1 pb-2">
             <button
@@ -2275,7 +2336,7 @@ export const ChatWindow: React.FC = () => {
           </div>
         )}
         {visibleMessages.length === 0 ? (
-          <div className="h-full flex flex-col items-center justify-center text-center py-12">
+          <div className="flex-1 flex flex-col items-center justify-center text-center py-12">
             <div className="bg-white/95 backdrop-blur-md border border-[#ECEFF4] rounded-3xl px-6 py-5 max-w-sm shadow-sm">
               <h4 className="text-sm font-bold text-[#18191C] mb-1">Сообщений пока нет</h4>
               <p className="text-xs text-[#717B8C] leading-relaxed">
@@ -2895,7 +2956,7 @@ export const ChatWindow: React.FC = () => {
                               e.stopPropagation();
                               if (resolvedUrl) setLightboxImageUrl(resolvedUrl);
                             }}
-                            className="rounded-xl max-h-72 object-cover w-full cursor-zoom-in hover:opacity-95 transition-opacity"
+                            className="rounded-xl min-h-[140px] max-h-72 object-cover w-full bg-black/5 cursor-zoom-in hover:opacity-95 transition-opacity"
                           />
                           {(msg.mediaName?.toLowerCase().endsWith('.gif') ||
                             msg.mediaUrl?.startsWith('data:image/gif') ||
@@ -2933,7 +2994,7 @@ export const ChatWindow: React.FC = () => {
                             src={msg.mediaUrl}
                             mediaId={msg.messageId}
                             controls
-                            className="rounded-xl max-h-72 w-full bg-black"
+                            className="rounded-xl aspect-video max-h-72 w-full bg-black"
                           />
                         </div>
                       )}
@@ -3196,13 +3257,14 @@ export const ChatWindow: React.FC = () => {
           </div>
         )}
         <div ref={messagesEndRef} />
+        </div>
       </div>
 
       {/* Floating Scroll to Bottom Button */}
       {showScrollBottom && (
         <button
           type="button"
-          onClick={() => messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })}
+          onClick={() => scrollMessagesToBottom('smooth')}
           className="absolute bottom-20 right-5 z-20 w-10 h-10 rounded-full bg-white border border-[#E1E3E6] text-[#0077FF] shadow-md hover:bg-[#F7F8FA] flex items-center justify-center cursor-pointer transition-transform active:scale-95"
           title="Вниз к последним сообщениям"
         >
@@ -3504,7 +3566,7 @@ export const ChatWindow: React.FC = () => {
                 value={inputText}
                 onChange={e => setInputText(e.target.value)}
                 placeholder="Команда («статус», «код <ваш 6-код>») — просто слово «код» защищено от взлома…"
-                className="flex-1 min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 px-4 text-[#18191C] placeholder-[#828C9D] text-[14px] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
+                className="flex-1 min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 px-4 text-[#18191C] placeholder-[#828C9D] text-[16px] md:text-[14px] focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
               />
               <button
                 type="submit"
@@ -3667,7 +3729,7 @@ export const ChatWindow: React.FC = () => {
                       ? `Ответить ${replyingToMessage.senderName}…`
                       : 'Написать сообщение…'
                   }
-                  className="w-full min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 pl-4 pr-10 text-[#18191C] placeholder-[#828C9D] text-[15px] sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
+                  className="w-full min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 pl-4 pr-10 text-[#18191C] placeholder-[#828C9D] text-[16px] md:text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
                 />
                 <button
                   type="button"

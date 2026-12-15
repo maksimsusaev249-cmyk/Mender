@@ -218,6 +218,21 @@ function extractTimestampMs(ts: any, idWithTimestamp?: string): number {
   return 0;
 }
 
+function toTimestampObject(ms: number): { seconds: number; nanoseconds: number } {
+  const safeMs = Math.max(0, Math.round(ms));
+  return {
+    seconds: Math.floor(safeMs / 1000),
+    nanoseconds: (safeMs % 1000) * 1e6,
+  };
+}
+
+function compareMessagesChronologically(a: Message, b: Message): number {
+  const ta = extractTimestampMs(a.createdAt, a.messageId);
+  const tb = extractTimestampMs(b.createdAt, b.messageId);
+  if (ta !== tb) return ta - tb;
+  return a.messageId.localeCompare(b.messageId);
+}
+
 function subscribeWithRecovery<T>(
   subscribeFn: (onError: (err: unknown) => void) => () => void,
   onFatalError?: (err: unknown) => void,
@@ -373,6 +388,9 @@ interface ChatContextType {
   remoteOrigin: string;
   pendingOutboxCount: number;
   isSyncingOutbox: boolean;
+  isAutoSyncing: boolean;
+  autoSyncEnabled: boolean;
+  setAutoSyncEnabled: (enabled: boolean) => void;
   lastSyncedAt: number | null;
   checkNetworkNow: () => Promise<boolean>;
   syncOfflineOutboxNow: () => Promise<void>;
@@ -525,6 +543,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [customStickers, setCustomStickers] = useState<CustomSticker[]>([]);
 
   const [activeChatId, setActiveChatId] = useState<string | null>(null);
+  const activeChatIdRef = useRef<string | null>(null);
+  useEffect(() => {
+    activeChatIdRef.current = activeChatId;
+  }, [activeChatId]);
   const [activeChatMembers, setActiveChatMembers] = useState<ChatMember[]>([]);
   const [rawMessages, setRawMessages] = useState<Message[]>([]);
   const [messagesLimit, setMessagesLimit] = useState<number>(80);
@@ -607,6 +629,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [remoteOrigin, setRemoteOrigin] = useState<string>(() => getActiveApiOrigin());
   const [pendingOutbox, setPendingOutbox] = useState<OfflineOutboxMessage[]>([]);
   const [isSyncingOutbox, setIsSyncingOutbox] = useState(false);
+  const [isAutoSyncing, setIsAutoSyncing] = useState(false);
+  const [autoSyncEnabled, setAutoSyncEnabledState] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('mender_auto_sync_global');
+      return saved !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [hydratedSnapshotUid, setHydratedSnapshotUid] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<number | null>(null);
   const [visibilityTick, setVisibilityTick] = useState<number>(0);
   const [secChatPreview, setSecChatPreview] = useState<{
@@ -652,6 +684,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isCheckingNetworkRef = useRef<boolean>(false);
   const isRefreshingPageRef = useRef<boolean>(false);
   const lastAutoRefreshMsRef = useRef<number>(0);
+  const lastPassiveSyncStampRef = useRef<number>(0);
   const wasOfflineRef = useRef<boolean>(
     typeof navigator !== 'undefined' ? !navigator.onLine : false
   );
@@ -674,9 +707,84 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     >
   >({});
 
+  const serverClockOffsetMsRef = useRef<number>((() => {
+    try {
+      const raw = localStorage.getItem('mender_server_clock_offset_ms');
+      const parsed = raw ? Number(raw) : 0;
+      return Number.isFinite(parsed) ? parsed : 0;
+    } catch {
+      return 0;
+    }
+  })());
+  const onlineSendClientMsRef = useRef<Map<string, number>>(new Map());
+  const committedOptimisticMsgsRef = useRef<
+    Map<string, { msg: Message; committedAtMs: number }>
+  >(new Map());
+
+  const calibrateServerClockOffset = useCallback((serverMs: number, clientSampleMs = Date.now()) => {
+    if (!Number.isFinite(serverMs) || serverMs < 1_700_000_000_000) return;
+    const rawOffset = Math.round(serverMs - clientSampleMs);
+    const maxOffset = 30 * 24 * 60 * 60 * 1000;
+    if (Math.abs(rawOffset) > maxOffset) return;
+    const nextOffset = Math.abs(rawOffset) <= 1500 ? 0 : rawOffset;
+    if (Math.abs(nextOffset - serverClockOffsetMsRef.current) >= 1000 || (nextOffset === 0 && serverClockOffsetMsRef.current !== 0)) {
+      serverClockOffsetMsRef.current = nextOffset;
+      try {
+        localStorage.setItem('mender_server_clock_offset_ms', String(nextOffset));
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }, []);
+
+  const getSyncedNowMs = useCallback(() => {
+    return Date.now() + serverClockOffsetMsRef.current;
+  }, []);
+
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  const markCloudSynced = useCallback(
+    (force = false) => {
+      const now = Date.now();
+      if (!force && now - lastPassiveSyncStampRef.current < 2500) {
+        return;
+      }
+      lastPassiveSyncStampRef.current = now;
+      setLastSyncedAt(now);
+      const uid = firebaseUser?.uid;
+      if (uid) {
+        try {
+          localStorage.setItem(`mender_last_synced_${uid}`, String(now));
+        } catch {
+          // ignore storage errors
+        }
+      }
+    },
+    [firebaseUser?.uid]
+  );
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) {
+      setLastSyncedAt(null);
+      return;
+    }
+    try {
+      const savedPref = localStorage.getItem(`mender_auto_sync_${uid}`);
+      if (savedPref === '0' || savedPref === '1') {
+        setAutoSyncEnabledState(savedPref !== '0');
+      } else {
+        const globalPref = localStorage.getItem('mender_auto_sync_global');
+        setAutoSyncEnabledState(globalPref !== '0');
+      }
+      const savedSynced = Number(localStorage.getItem(`mender_last_synced_${uid}`) || '0');
+      setLastSyncedAt(Number.isFinite(savedSynced) && savedSynced > 0 ? savedSynced : null);
+    } catch {
+      // ignore storage errors
+    }
+  }, [firebaseUser?.uid]);
 
   const checkNetworkNow = useCallback(async (): Promise<boolean> => {
     if (isCheckingNetworkRef.current) {
@@ -702,16 +810,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       const tryHealthFetch = async (url: string): Promise<boolean> => {
         try {
+          const reqStartMs = Date.now();
           const r = await fetch(url, {
             method: 'GET',
             cache: 'no-store',
             signal: AbortSignal.timeout(4500),
           });
+          const reqEndMs = Date.now();
           if (!r.ok) return false;
           const ct = (r.headers.get('content-type') || '').toLowerCase();
           if (ct.includes('application/json')) {
             const j = (await r.json().catch(() => null)) as Record<string, any> | null;
             if (j && (j.offline === true || j.ok === false)) return false;
+            if (j && typeof j.serverTimeMs === 'number') {
+              calibrateServerClockOffset(j.serverTimeMs, Math.round((reqStartMs + reqEndMs) / 2));
+            }
           }
           return true;
         } catch {
@@ -840,8 +953,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Hydrate saved chats, users, memberships, and feed posts immediately from local IndexedDB snapshots for offline startup
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
+    if (!uid) {
+      setHydratedSnapshotUid(null);
+      return;
+    }
     let active = true;
+    setHydratedSnapshotUid(null);
     Promise.all([
       loadOfflineSnapshot<UserPublic[]>(`users_${uid}`),
       loadOfflineSnapshot<Record<string, UserMembership>>(`memberships_${uid}`),
@@ -851,59 +968,66 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loadOfflineSnapshot<Record<string, Chat>>(`public_chats_${uid}`),
       loadOfflineSnapshot<Post[]>(`posts_${uid}`),
       loadOfflineSnapshot<ChatFolder[]>(`chat_folders_${uid}`),
-    ]).then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap, chatFoldersSnap]) => {
-      if (!active) return;
-      if (uSnap?.length) setUsersDirectory(prev => (prev.length === 0 ? uSnap : prev));
-      if (mSnap && Object.keys(mSnap).length > 0) {
-        setMemberships(prev => (Object.keys(prev).length === 0 ? mSnap : prev));
-      }
-      if (ownSnap && Object.keys(ownSnap).length > 0) {
-        setOwnedChatsMap(prev => (Object.keys(prev).length === 0 ? ownSnap : prev));
-      }
-      if (peerSnap && Object.keys(peerSnap).length > 0) {
-        setPeerChatsMap(prev => (Object.keys(prev).length === 0 ? peerSnap : prev));
-      }
-      if (memChatSnap && Object.keys(memChatSnap).length > 0) {
-        setMemberFetchedChatsMap(prev => (Object.keys(prev).length === 0 ? memChatSnap : prev));
-      }
-      if (pubChatSnap && Object.keys(pubChatSnap).length > 0) {
-        setPublicChatsMap(prev => (Object.keys(prev).length === 0 ? pubChatSnap : prev));
-      }
-      if (postSnap?.length) {
-        setPosts(prev => (prev.length === 0 ? postSnap : prev));
-      }
-      if (chatFoldersSnap?.length) {
-        setChatFolders(prev => (prev.length === 0 ? chatFoldersSnap : prev));
-      } else {
-        const localFolders = readUidScopedStorageJson<ChatFolder[]>('mender_chat_folders', uid, []);
-        if (localFolders.length > 0) {
-          setChatFolders(prev => (prev.length === 0 ? localFolders : prev));
+    ])
+      .then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap, chatFoldersSnap]) => {
+        if (!active) return;
+        if (uSnap?.length) setUsersDirectory(prev => (prev.length === 0 ? uSnap : prev));
+        if (mSnap && Object.keys(mSnap).length > 0) {
+          setMemberships(prev => (Object.keys(prev).length === 0 ? mSnap : prev));
         }
-      }
-    });
+        if (ownSnap && Object.keys(ownSnap).length > 0) {
+          setOwnedChatsMap(prev => (Object.keys(prev).length === 0 ? ownSnap : prev));
+        }
+        if (peerSnap && Object.keys(peerSnap).length > 0) {
+          setPeerChatsMap(prev => (Object.keys(prev).length === 0 ? peerSnap : prev));
+        }
+        if (memChatSnap && Object.keys(memChatSnap).length > 0) {
+          setMemberFetchedChatsMap(prev => (Object.keys(prev).length === 0 ? memChatSnap : prev));
+        }
+        if (pubChatSnap && Object.keys(pubChatSnap).length > 0) {
+          setPublicChatsMap(prev => (Object.keys(prev).length === 0 ? pubChatSnap : prev));
+        }
+        if (postSnap?.length) {
+          setPosts(prev => (prev.length === 0 ? postSnap : prev));
+        }
+        if (chatFoldersSnap?.length) {
+          setChatFolders(prev => (prev.length === 0 ? chatFoldersSnap : prev));
+        } else {
+          const localFolders = readUidScopedStorageJson<ChatFolder[]>('mender_chat_folders', uid, []);
+          if (localFolders.length > 0) {
+            setChatFolders(prev => (prev.length === 0 ? localFolders : prev));
+          }
+        }
+        setHydratedSnapshotUid(uid);
+      })
+      .catch(() => {
+        if (active) setHydratedSnapshotUid(uid);
+      });
     return () => {
       active = false;
     };
   }, [firebaseUser?.uid]);
 
-  // Persist local snapshots whenever live Firestore data updates
+  // Persist local snapshots whenever live Firestore data updates (never overwrite saved data before hydration completes)
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
-    void saveOfflineSnapshot(`users_${uid}`, sanitizeForSnapshot(usersDirectory));
-  }, [firebaseUser?.uid, usersDirectory]);
+    if (!uid || hydratedSnapshotUid !== uid) return;
+    if (usersDirectory.length > 0) {
+      void saveOfflineSnapshot(`users_${uid}`, sanitizeForSnapshot(usersDirectory));
+    }
+  }, [firebaseUser?.uid, hydratedSnapshotUid, usersDirectory]);
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
+    if (!uid || hydratedSnapshotUid !== uid) return;
     if (Object.keys(memberships).length > 0) {
       void saveOfflineSnapshot(`memberships_${uid}`, sanitizeForSnapshot(memberships));
     }
-  }, [firebaseUser?.uid, memberships]);
+  }, [firebaseUser?.uid, hydratedSnapshotUid, memberships]);
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
+    if (!uid || hydratedSnapshotUid !== uid) return;
     if (Object.keys(ownedChatsMap).length > 0) {
       void saveOfflineSnapshot(`owned_chats_${uid}`, sanitizeForSnapshot(ownedChatsMap));
     }
@@ -916,22 +1040,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (Object.keys(publicChatsMap).length > 0) {
       void saveOfflineSnapshot(`public_chats_${uid}`, sanitizeForSnapshot(publicChatsMap));
     }
-  }, [firebaseUser?.uid, ownedChatsMap, peerChatsMap, memberFetchedChatsMap, publicChatsMap]);
+  }, [firebaseUser?.uid, hydratedSnapshotUid, ownedChatsMap, peerChatsMap, memberFetchedChatsMap, publicChatsMap]);
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
+    if (!uid || hydratedSnapshotUid !== uid) return;
     if (posts.length > 0) {
       void saveOfflineSnapshot(`posts_${uid}`, sanitizeForSnapshot(posts.slice(0, 60)));
     }
-  }, [firebaseUser?.uid, posts]);
+  }, [firebaseUser?.uid, hydratedSnapshotUid, posts]);
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid) return;
+    if (!uid || hydratedSnapshotUid !== uid) return;
     writeUidScopedStorageJson('mender_chat_folders', uid, chatFolders);
     void saveOfflineSnapshot(`chat_folders_${uid}`, sanitizeForSnapshot(chatFolders));
-  }, [firebaseUser?.uid, chatFolders]);
+  }, [firebaseUser?.uid, hydratedSnapshotUid, chatFolders]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -1125,6 +1249,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             });
             setUsersDirectory(Array.from(byUid.values()));
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1147,6 +1272,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               map[data.chatId] = data;
             });
             setMemberships(map);
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1234,6 +1360,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               map[data.chatId] = data;
             });
             setOwnedChatsMap(map);
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1253,6 +1380,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               map[data.chatId] = data;
             });
             setPeerChatsMap(map);
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1272,6 +1400,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               map[data.chatId] = data;
             });
             setPublicChatsMap(map);
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1436,6 +1565,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               .map(d => d.data() as ChatFolder)
               .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
             setChatFolders(list);
+            if (!snap.metadata?.fromCache) markCloudSynced();
           },
           onErr
         ),
@@ -1567,11 +1697,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           // Latency-compensated write with pending serverTimestamp(): keep previous sort position unless a new message was written
           stableSortMs =
             msgSig !== prevStable.msgSig
-              ? Math.max(prevStable.sortMs, Date.now())
+              ? Math.max(prevStable.sortMs, getSyncedNowMs())
               : prevStable.sortMs;
           stableUpdatedAt =
             msgSig !== prevStable.msgSig
-              ? { seconds: Math.floor(stableSortMs / 1000) }
+              ? toTimestampObject(stableSortMs)
               : prevStable.updatedAt;
         } else if (
           metaSig !== prevStable.metaSig &&
@@ -1716,7 +1846,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             lastMessageText: `⏳ ${outItem.content.slice(0, 480)}`,
             lastMessageType: outItem.type,
             lastMessageSenderId: outItem.senderId,
-            updatedAt: { seconds: Math.floor(outItem.createdAtMs / 1000) },
+            updatedAt: toTimestampObject(outItem.createdAtMs),
           });
         }
       }
@@ -1795,7 +1925,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!uid || !chatId) return;
       const targetChat = chatsRef.current.find(c => c.chatId === chatId);
       const chatUpdatedMs = targetChat?.updatedAt ? extractTimestampMs(targetChat.updatedAt) : 0;
-      const nowReadMs = Math.max(Date.now(), chatUpdatedMs);
+      const nowReadMs = Math.max(getSyncedNowMs(), chatUpdatedMs);
 
       readAtMsByChatRef.current[chatId] = nowReadMs;
       if (chatUpdatedMs > 0) {
@@ -1837,7 +1967,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!readAtBaselineInitRef.current) {
       const seededReadMap: Record<string, number> = { ...readAtMsByChatRef.current };
       const seededSeenMap: Record<string, number> = { ...lastSeenIncomingMsgMsRef.current };
-      const nowMs = Date.now();
+      const nowMs = getSyncedNowMs();
       for (const c of chats) {
         const msgMs = c.updatedAt ? extractTimestampMs(c.updatedAt) : 0;
         seededReadMap[c.chatId] = Math.max(seededReadMap[c.chatId] || 0, msgMs, nowMs);
@@ -1865,7 +1995,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isCurrentlyViewing) {
         const prevReadMs = readAtMsByChatRef.current[c.chatId] || 0;
         if (msgMs > prevReadMs) {
-          readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
+          readAtMsByChatRef.current[c.chatId] = Math.max(getSyncedNowMs(), msgMs);
           readMapDirty = true;
         }
         if (msgMs > (lastSeenIncomingMsgMsRef.current[c.chatId] || 0)) {
@@ -1877,7 +2007,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (!c.lastMessageSenderId || c.lastMessageSenderId === uid || msgMs <= 0) {
         if (!(c.chatId in readAtMsByChatRef.current)) {
-          readAtMsByChatRef.current[c.chatId] = Math.max(Date.now(), msgMs);
+          readAtMsByChatRef.current[c.chatId] = Math.max(getSyncedNowMs(), msgMs);
           readMapDirty = true;
         }
         if (msgMs > (lastSeenIncomingMsgMsRef.current[c.chatId] || 0)) {
@@ -1977,11 +2107,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const incomingMsg = detail.message as Message;
         setRawMessages(prev => {
           if (prev.some(m => m.messageId === incomingMsg.messageId)) return prev;
-          return [...prev, incomingMsg].sort(
-            (a, b) =>
-              extractTimestampMs(a.createdAt, a.messageId) -
-              extractTimestampMs(b.createdAt, b.messageId)
-          );
+          return [...prev, incomingMsg].sort(compareMessagesChronologically);
         });
       }
     };
@@ -2050,15 +2176,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         replyToSender: item.replyTo?.senderName,
         replyToText: item.replyTo?.content,
         forwardedFromName: item.forwardedFromName,
-        createdAt: { seconds: Math.floor(item.createdAtMs / 1000) },
-        updatedAt: { seconds: Math.floor(item.createdAtMs / 1000) },
+        createdAt: toTimestampObject(item.createdAtMs),
+        updatedAt: toTimestampObject(item.createdAtMs),
       }));
 
-    const combined = [...rawMessages, ...queuedForActive].sort(
-      (a, b) =>
-        extractTimestampMs(a.createdAt, a.messageId) -
-        extractTimestampMs(b.createdAt, b.messageId)
-    );
+    const combined = [...rawMessages, ...queuedForActive].sort(compareMessagesChronologically);
 
     if (!clearedAtMs) return combined;
     return combined.filter(m => extractTimestampMs(m.createdAt, m.messageId) > clearedAtMs);
@@ -2352,13 +2474,53 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     let receivedMsgs: Message[] = [];
     let cloudSnapshotReceived = false;
 
-    const persistAndCacheMessages = (list: Message[], allowPersist = true) => {
+    const persistAndCacheMessages = (
+      list: Message[],
+      allowPersist = true,
+      serverConfirmedIds?: Set<string>
+    ) => {
       if (!isCurrentEffect) return;
-      setRawMessages(list);
-      if (allowPersist && list.length > 0) {
-        void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(list.slice(-150)));
+
+      const listIds = new Set<string>();
+      const nowRealMs = Date.now();
+      for (const m of list) {
+        listIds.add(m.messageId);
+        if (committedOptimisticMsgsRef.current.has(m.messageId)) {
+          committedOptimisticMsgsRef.current.delete(m.messageId);
+        }
+        const sentClientMs = onlineSendClientMsRef.current.get(m.messageId);
+        if (sentClientMs && (!serverConfirmedIds || serverConfirmedIds.has(m.messageId))) {
+          const serverCreatedMs = extractTimestampMs(m.createdAt);
+          if (serverCreatedMs > 0) {
+            onlineSendClientMsRef.current.delete(m.messageId);
+            if (nowRealMs - sentClientMs < 15000) {
+              calibrateServerClockOffset(serverCreatedMs, Math.round((sentClientMs + nowRealMs) / 2));
+            }
+          }
+        }
+      }
+
+      const bufferedForChat: Message[] = [];
+      committedOptimisticMsgsRef.current.forEach((entry, id) => {
+        if (nowRealMs - entry.committedAtMs > 25000) {
+          committedOptimisticMsgsRef.current.delete(id);
+          return;
+        }
+        if (entry.msg.chatId === chatId && !listIds.has(id)) {
+          bufferedForChat.push(entry.msg);
+        }
+      });
+
+      const finalList =
+        bufferedForChat.length > 0
+          ? [...list, ...bufferedForChat].sort(compareMessagesChronologically)
+          : list;
+
+      setRawMessages(finalList);
+      if (allowPersist && finalList.length > 0) {
+        void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(finalList.slice(-150)));
         if (typeof navigator === 'undefined' || navigator.onLine) {
-          list.slice(-30).forEach(m => {
+          finalList.slice(-30).forEach(m => {
             if (m.mediaUrl && /^https?:\/\//i.test(m.mediaUrl)) {
               const fallbackMime =
                 m.type === 'image'
@@ -2375,15 +2537,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const mergePrivateMsgs = () => {
+    const mergePrivateMsgs = (serverConfirmedIds?: Set<string>) => {
       const map = new Map<string, Message>();
       if (isSystemSecChat) {
         secLocalMap.forEach((m, id) => map.set(id, m));
       }
       [...sentMsgs, ...receivedMsgs].forEach(m => map.set(m.messageId, m));
-      let sorted = Array.from(map.values()).sort(
-        (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
-      );
+      let sorted = Array.from(map.values()).sort(compareMessagesChronologically);
       if (isSystemChannelsChat && sorted.length === 0) {
         sorted = [
           {
@@ -2415,7 +2575,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           },
         ];
       }
-      persistAndCacheMessages(sorted, cachedSecLoaded);
+      persistAndCacheMessages(sorted, cachedSecLoaded, serverConfirmedIds);
     };
 
     const onSecEffectMessage = (e: Event) => {
@@ -2455,9 +2615,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isSystemSecChat) {
         mergePrivateMsgs();
       } else {
-        const initialList = Array.from(secLocalMap.values()).sort(
-          (a, b) => extractTimestampMs(a.createdAt, a.messageId) - extractTimestampMs(b.createdAt, b.messageId)
-        );
+        const initialList = Array.from(secLocalMap.values()).sort(compareMessagesChronologically);
         if (!cloudSnapshotReceived && initialList.length > 0) {
           setRawMessages(initialList);
         }
@@ -2530,8 +2688,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               sentQuery,
               snap => {
                 cloudSnapshotReceived = true;
-                sentMsgs = snap.docs.map(d => d.data() as Message);
-                mergePrivateMsgs();
+                const confirmed = new Set<string>();
+                sentMsgs = snap.docs.map(d => {
+                  const data = d.data() as Message;
+                  if (!d.metadata?.hasPendingWrites) confirmed.add(data.messageId);
+                  return data;
+                });
+                mergePrivateMsgs(confirmed);
+                if (!snap.metadata?.fromCache) markCloudSynced();
               },
               onErr
             ),
@@ -2545,8 +2709,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             recQuery,
             snap => {
               cloudSnapshotReceived = true;
-              receivedMsgs = snap.docs.map(d => d.data() as Message);
-              mergePrivateMsgs();
+              const confirmed = new Set<string>();
+              receivedMsgs = snap.docs.map(d => {
+                const data = d.data() as Message;
+                if (!d.metadata?.hasPendingWrites) confirmed.add(data.messageId);
+                return data;
+              });
+              mergePrivateMsgs(confirmed);
+              if (!snap.metadata?.fromCache) markCloudSynced();
             },
             onErr
           ),
@@ -2578,14 +2748,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             memberMsgQuery,
             snap => {
               cloudSnapshotReceived = true;
+              const confirmed = new Set<string>();
               const list = snap.docs
-                .map(d => d.data() as Message)
-                .sort(
-                  (a, b) =>
-                    extractTimestampMs(a.createdAt, a.messageId) -
-                    extractTimestampMs(b.createdAt, b.messageId)
-                );
-              persistAndCacheMessages(list);
+                .map(d => {
+                  const data = d.data() as Message;
+                  if (!d.metadata?.hasPendingWrites) confirmed.add(data.messageId);
+                  return data;
+                })
+                .sort(compareMessagesChronologically);
+              persistAndCacheMessages(list, true, confirmed);
+              if (!snap.metadata?.fromCache) markCloudSynced();
             },
             onErr
           ),
@@ -2626,14 +2798,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               pubMsgQuery,
               snap => {
                 cloudSnapshotReceived = true;
+                const confirmed = new Set<string>();
                 const list = snap.docs
-                  .map(d => d.data() as Message)
-                  .sort(
-                    (a, b) =>
-                      extractTimestampMs(a.createdAt, a.messageId) -
-                      extractTimestampMs(b.createdAt, b.messageId)
-                  );
-                persistAndCacheMessages(list);
+                  .map(d => {
+                    const data = d.data() as Message;
+                    if (!d.metadata?.hasPendingWrites) confirmed.add(data.messageId);
+                    return data;
+                  })
+                  .sort(compareMessagesChronologically);
+                persistAndCacheMessages(list, true, confirmed);
+                if (!snap.metadata?.fromCache) markCloudSynced();
               },
               onErr
             ),
@@ -2694,11 +2868,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         relayMsgs.forEach(m => {
           if (m?.messageId) merged.set(m.messageId, m);
         });
-        const sorted = Array.from(merged.values()).sort(
-          (a, b) =>
-            extractTimestampMs(a.createdAt, a.messageId) -
-            extractTimestampMs(b.createdAt, b.messageId)
-        );
+        const sorted = Array.from(merged.values()).sort(compareMessagesChronologically);
         void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(sorted.slice(-150)));
         return sorted;
       });
@@ -3983,6 +4153,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const queued = await listOutboxMessages(uid);
     if (queued.length === 0) {
       setPendingOutbox([]);
+      if (isOnlineRef.current) {
+        markCloudSynced(true);
+      }
       return;
     }
 
@@ -4172,6 +4345,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
+          const committedLocalMsg: Message = {
+            messageId: item.messageId,
+            chatId: item.chatId,
+            senderId: uid,
+            senderName: (item.senderName || 'Пользователь').trim().slice(0, 80) || 'Пользователь',
+            senderAvatar: (item.senderAvatar || '').slice(0, 2000),
+            recipientId: sanitizeId(item.recipientId || uid),
+            chatVisibility: item.chatVisibility || 'private',
+            type: item.type,
+            content: safeContent,
+            mediaUrl: uploadedUrl.slice(0, 800000),
+            ...(uploadedMediaItems ? { mediaItems: uploadedMediaItems } : {}),
+            ...(item.mediaFilename ? { mediaName: item.mediaFilename.slice(0, 255) } : {}),
+            ...(typeof item.mediaSize === 'number' ? { mediaSize: Math.round(item.mediaSize) } : {}),
+            duration: Math.max(0, Math.min(3600, Math.round(item.duration || 0))),
+            status: 'sent',
+            likesCount: 0,
+            ...(item.replyTo?.messageId
+              ? {
+                  replyToId: sanitizeId(item.replyTo.messageId),
+                  replyToSender: (item.replyTo.senderName || 'Собеседник').slice(0, 80),
+                  replyToText: (item.replyTo.content || 'Сообщение').slice(0, 500),
+                }
+              : {}),
+            ...(item.forwardedFromName ? { forwardedFromName: item.forwardedFromName.slice(0, 80) } : {}),
+            createdAt: toTimestampObject(item.createdAtMs),
+            updatedAt: toTimestampObject(item.createdAtMs),
+          };
+          committedOptimisticMsgsRef.current.set(item.messageId, {
+            msg: committedLocalMsg,
+            committedAtMs: Date.now(),
+          });
+          if (activeChatIdRef.current === item.chatId) {
+            setRawMessages(prev =>
+              prev.some(m => m.messageId === item.messageId)
+                ? prev
+                : [...prev, committedLocalMsg].sort(compareMessagesChronologically)
+            );
+          }
           await removeOutboxMessage(item.messageId);
           setPendingOutbox(prev => prev.filter(x => x.messageId !== item.messageId));
           setLastSyncedAt(Date.now());
@@ -4237,6 +4449,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (isRefreshingPageRef.current) return;
       isRefreshingPageRef.current = true;
       lastAutoRefreshMsRef.current = now;
+      setIsAutoSyncing(true);
 
       try {
         if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator && !import.meta.env.DEV) {
@@ -4252,7 +4465,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         if (onlineNow && uid && hasCloudAuth) {
           await syncOfflineOutboxNow().catch(() => {});
 
-          const [pubSnap, ownSnap, usersSnap] = await Promise.all([
+          const [
+            pubSnap,
+            ownSnap,
+            usersSnap,
+            ownedChatsSnap,
+            peerChatsSnap,
+            publicChatsSnap,
+            membershipsSnap,
+            chatFoldersSnap,
+            profileFoldersSnap,
+          ] = await Promise.all([
             getDocs(
               query(collection(db, 'posts'), where('visibility', '==', 'public'), limit(100))
             ).catch(() => null),
@@ -4265,6 +4488,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 where('status', 'in', ['online', 'offline', 'busy']),
                 limit(2000)
               )
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'chats'), where('ownerId', '==', uid), limit(200))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'chats'), where('peerUserId', '==', uid), limit(200))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'chats'), where('visibility', '==', 'public'), limit(150))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'users', uid, 'memberships'), where('userId', '==', uid))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'users', uid, 'chat_folders'), where('userId', '==', uid), limit(100))
+            ).catch(() => null),
+            getDocs(
+              query(collection(db, 'users', uid, 'profile_folders'), where('userId', '==', uid), limit(100))
             ).catch(() => null),
           ]);
 
@@ -4281,6 +4522,56 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               }
             });
             setUsersDirectory(Array.from(byUid.values()));
+          }
+
+          if (ownedChatsSnap) {
+            const map: Record<string, Chat> = {};
+            ownedChatsSnap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              if (data?.chatId) map[data.chatId] = data;
+            });
+            setOwnedChatsMap(map);
+          }
+
+          if (peerChatsSnap) {
+            const map: Record<string, Chat> = {};
+            peerChatsSnap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              if (data?.chatId) map[data.chatId] = data;
+            });
+            setPeerChatsMap(map);
+          }
+
+          if (publicChatsSnap) {
+            const map: Record<string, Chat> = {};
+            publicChatsSnap.docs.forEach(d => {
+              const data = d.data() as Chat;
+              if (data?.chatId) map[data.chatId] = data;
+            });
+            setPublicChatsMap(map);
+          }
+
+          if (membershipsSnap) {
+            const map: Record<string, UserMembership> = {};
+            membershipsSnap.docs.forEach(d => {
+              const data = d.data() as UserMembership;
+              if (data?.chatId) map[data.chatId] = data;
+            });
+            setMemberships(map);
+          }
+
+          if (chatFoldersSnap) {
+            const list = chatFoldersSnap.docs
+              .map(d => d.data() as ChatFolder)
+              .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+            setChatFolders(list);
+          }
+
+          if (profileFoldersSnap) {
+            const list = profileFoldersSnap.docs
+              .map(d => d.data() as ProfileFolder)
+              .sort((a, b) => (a.createdAt?.seconds || 0) - (b.createdAt?.seconds || 0));
+            setMyProfileFolders(list);
           }
 
           if (pubSnap || ownSnap) {
@@ -4308,16 +4599,108 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               });
             }
           }
-          setLastSyncedAt(Date.now());
+
+          // On explicit forced sync, also pull fresh messages for the active open chat
+          const openCid = activeChatIdRef.current;
+          if (
+            opts?.force &&
+            openCid &&
+            !openCid.startsWith('local_') &&
+            !openCid.startsWith('chat_system_security_') &&
+            !openCid.startsWith('chat_system_channels_')
+          ) {
+            const openChatObj = chatsRef.current.find(c => c.chatId === openCid) || null;
+            if (openChatObj) {
+              let fetchedMsgs: Message[] = [];
+              if (openChatObj.visibility === 'public') {
+                const mSnap = await getDocs(
+                  query(
+                    collection(db, 'chats', openCid, 'messages'),
+                    where('chatId', '==', openCid),
+                    where('chatVisibility', '==', 'public')
+                  )
+                ).catch(() => null);
+                if (mSnap) fetchedMsgs = mSnap.docs.map(d => d.data() as Message);
+              } else if (openChatObj.type === 'group' || openChatObj.type === 'channel') {
+                const mSnap = await getDocs(
+                  query(collection(db, 'chats', openCid, 'messages'), where('chatId', '==', openCid))
+                ).catch(() => null);
+                if (mSnap) fetchedMsgs = mSnap.docs.map(d => d.data() as Message);
+              } else {
+                const [sSnap, rSnap] = await Promise.all([
+                  getDocs(
+                    query(
+                      collection(db, 'chats', openCid, 'messages'),
+                      where('chatId', '==', openCid),
+                      where('senderId', '==', uid)
+                    )
+                  ).catch(() => null),
+                  getDocs(
+                    query(
+                      collection(db, 'chats', openCid, 'messages'),
+                      where('chatId', '==', openCid),
+                      where('recipientId', '==', uid)
+                    )
+                  ).catch(() => null),
+                ]);
+                const byId = new Map<string, Message>();
+                sSnap?.docs.forEach(d => {
+                  const m = d.data() as Message;
+                  if (m?.messageId) byId.set(m.messageId, m);
+                });
+                rSnap?.docs.forEach(d => {
+                  const m = d.data() as Message;
+                  if (m?.messageId) byId.set(m.messageId, m);
+                });
+                fetchedMsgs = Array.from(byId.values());
+              }
+              if (fetchedMsgs.length > 0 && activeChatIdRef.current === openCid) {
+                setRawMessages(prev => {
+                  const merged = new Map<string, Message>();
+                  prev.forEach(m => merged.set(m.messageId, m));
+                  fetchedMsgs.forEach(m => {
+                    if (m?.messageId) merged.set(m.messageId, m);
+                  });
+                  const sorted = Array.from(merged.values()).sort(compareMessagesChronologically);
+                  void saveOfflineSnapshot(
+                    `chat_messages_${uid}_${openCid}`,
+                    sanitizeForSnapshot(sorted.slice(-150))
+                  );
+                  return sorted;
+                });
+              }
+            }
+          }
+
+          markCloudSynced(true);
         }
 
         setVisibilityTick(t => t + 1);
         window.dispatchEvent(new CustomEvent('mender:app-refreshed'));
       } finally {
         isRefreshingPageRef.current = false;
+        setIsAutoSyncing(false);
       }
     },
-    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, syncOfflineOutboxNow]
+    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, markCloudSynced, syncOfflineOutboxNow]
+  );
+
+  const setAutoSyncEnabled = useCallback(
+    (enabled: boolean) => {
+      setAutoSyncEnabledState(enabled);
+      try {
+        localStorage.setItem('mender_auto_sync_global', enabled ? '1' : '0');
+        if (firebaseUser?.uid) {
+          localStorage.setItem(`mender_auto_sync_${firebaseUser.uid}`, enabled ? '1' : '0');
+        }
+      } catch {
+        // ignore storage errors
+      }
+      if (enabled) {
+        void refreshPageDataNow({ force: true });
+      }
+    },
+    [firebaseUser?.uid, refreshPageDataNow]
   );
 
   // Immediately sync newly registered or deleted users in usersDirectory and chats
@@ -4355,23 +4738,41 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, [firebaseUser?.uid, refreshPageDataNow]);
 
-  // Automatically refresh page data on app entry and when returning to the app
+  // Automatically synchronize data on app entry, resume, reconnect, and periodic visible heartbeat
   useEffect(() => {
     if (!firebaseUser?.uid || !profileRef.current) return;
-    void refreshPageDataNow();
+    if (autoSyncEnabled) {
+      void refreshPageDataNow();
+    }
 
     const handleResume = () => {
-      void refreshPageDataNow();
+      if (autoSyncEnabled) {
+        void refreshPageDataNow();
+      }
     };
     window.addEventListener('mender:visibility-resume', handleResume);
     window.addEventListener('pageshow', handleResume);
     window.addEventListener('online', handleResume);
+    window.addEventListener('focus', handleResume);
+    window.addEventListener('mender:api-origin-changed', handleResume);
+
+    const periodicTimer =
+      autoSyncEnabled && isOnline && hasCloudAuth
+        ? window.setInterval(() => {
+            if (typeof document !== 'undefined' && document.hidden) return;
+            void refreshPageDataNow();
+          }, 45000)
+        : null;
+
     return () => {
       window.removeEventListener('mender:visibility-resume', handleResume);
       window.removeEventListener('pageshow', handleResume);
       window.removeEventListener('online', handleResume);
+      window.removeEventListener('focus', handleResume);
+      window.removeEventListener('mender:api-origin-changed', handleResume);
+      if (periodicTimer !== null) window.clearInterval(periodicTimer);
     };
-  }, [firebaseUser?.uid, Boolean(profile), refreshPageDataNow]);
+  }, [firebaseUser?.uid, Boolean(profile), autoSyncEnabled, isOnline, hasCloudAuth, refreshPageDataNow]);
 
   // Keep local state synchronized when privacy/invite settings or invite-join events happen
   useEffect(() => {
@@ -4648,11 +5049,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!firebaseUser || !profile || !activeChat) return;
     const myUid = firebaseUser.uid;
     const chatId = activeChat.chatId;
-    const messageId = sanitizeId(`msg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const createdAtMs = getSyncedNowMs();
+    const messageId = sanitizeId(`msg_${createdAtMs}_${Math.random().toString(36).slice(2, 7)}`);
     const rawRecipientId =
       activeChat.ownerId === myUid ? activeChat.peerUserId || myUid : activeChat.ownerId;
     const recipientId = sanitizeId(rawRecipientId || myUid);
-    const createdAtMs = Date.now();
     const msgType: MessageType = params.type || 'text';
 
     const safeMyName =
@@ -4996,7 +5397,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         `chat_messages_${myUid}_${chatId}`,
         sanitizeForSnapshot(updatedMsgs.slice(-150))
       );
-      setOwnedChatsMap(prev =>
+      const patchLocalChatPreview = (prev: Record<string, Chat>): Record<string, Chat> =>
         prev[chatId]
           ? {
               ...prev,
@@ -5008,8 +5409,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
               },
             }
-          : prev
-      );
+          : prev;
+      setOwnedChatsMap(patchLocalChatPreview);
+      setPeerChatsMap(patchLocalChatPreview);
+      setMemberFetchedChatsMap(patchLocalChatPreview);
+      setPublicChatsMap(patchLocalChatPreview);
       return;
     }
 
@@ -5130,14 +5534,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const applyRelayOptimistic = () => {
         const relayLocalMsg: Message = {
           ...(buildMsgRecord(false) as Message),
-          createdAt: { seconds: Math.floor(createdAtMs / 1000) },
-          updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
+          createdAt: toTimestampObject(createdAtMs),
+          updatedAt: toTimestampObject(createdAtMs),
         };
-        setRawMessages(prev => {
-          const next = [...prev.filter(m => m.messageId !== messageId), relayLocalMsg];
-          void saveOfflineSnapshot(`chat_messages_${myUid}_${chatId}`, sanitizeForSnapshot(next.slice(-150)));
-          return next;
+        committedOptimisticMsgsRef.current.set(messageId, {
+          msg: relayLocalMsg,
+          committedAtMs: Date.now(),
         });
+        if (activeChatIdRef.current === chatId) {
+          setRawMessages(prev => {
+            const next = [...prev.filter(m => m.messageId !== messageId), relayLocalMsg].sort(
+              compareMessagesChronologically
+            );
+            void saveOfflineSnapshot(`chat_messages_${myUid}_${chatId}`, sanitizeForSnapshot(next.slice(-150)));
+            return next;
+          });
+        }
         setOwnedChatsMap(prev =>
           prev[chatId]
             ? {
@@ -5204,6 +5616,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ]);
 
       const writeStartMs = performance.now();
+      onlineSendClientMsRef.current.set(messageId, Date.now());
       try {
         await commitWithTimeout();
         markFirebaseLatency(performance.now() - writeStartMs);
@@ -5313,6 +5726,23 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } else {
           throw commitErr;
         }
+      }
+
+      const committedLocalMsg: Message = {
+        ...(buildMsgRecord(false) as Message),
+        createdAt: toTimestampObject(createdAtMs),
+        updatedAt: toTimestampObject(createdAtMs),
+      };
+      committedOptimisticMsgsRef.current.set(messageId, {
+        msg: committedLocalMsg,
+        committedAtMs: Date.now(),
+      });
+      if (activeChatIdRef.current === chatId) {
+        setRawMessages(prev =>
+          prev.some(m => m.messageId === messageId)
+            ? prev
+            : [...prev, committedLocalMsg].sort(compareMessagesChronologically)
+        );
       }
 
       await removeOutboxMessage(messageId);
@@ -8578,6 +9008,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         remoteOrigin,
         pendingOutboxCount: pendingOutbox.length,
         isSyncingOutbox,
+        isAutoSyncing,
+        autoSyncEnabled,
+        setAutoSyncEnabled,
         lastSyncedAt,
         checkNetworkNow,
         syncOfflineOutboxNow,

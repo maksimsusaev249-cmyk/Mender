@@ -90,32 +90,40 @@ export function parseClientDialogId(
   return { communityId, clientId };
 }
 
-function getTimestampMs(ts?: any): number {
-  if (!ts) return 0;
-  try {
-    if (typeof ts === 'number') return Number.isFinite(ts) ? ts : 0;
-    if (ts instanceof Date) {
-      const ms = ts.getTime();
-      return Number.isNaN(ms) ? 0 : ms;
+function getTimestampMs(ts?: any, idWithTimestamp?: string): number {
+  if (ts !== null && ts !== undefined) {
+    try {
+      if (typeof ts === 'number') return Number.isFinite(ts) && ts > 0 ? ts : 0;
+      if (ts instanceof Date) {
+        const ms = ts.getTime();
+        return Number.isNaN(ms) ? 0 : ms;
+      }
+      if (typeof ts.toMillis === 'function') {
+        const ms = ts.toMillis();
+        return Number.isFinite(ms) ? ms : 0;
+      }
+      if (typeof ts.seconds === 'number') {
+        return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts._seconds === 'number') {
+        return ts._seconds * 1000 + Math.floor((ts._nanoseconds || 0) / 1e6);
+      }
+      if (typeof ts === 'string') {
+        const parsed = new Date(ts).getTime();
+        return Number.isNaN(parsed) ? 0 : parsed;
+      }
+    } catch {
+      // fall through to id fallback
     }
-    if (typeof ts.toMillis === 'function') {
-      const ms = ts.toMillis();
-      return Number.isFinite(ms) ? ms : 0;
-    }
-    if (typeof ts.seconds === 'number') {
-      return ts.seconds * 1000 + Math.floor((ts.nanoseconds || 0) / 1e6);
-    }
-    if (typeof ts._seconds === 'number') {
-      return ts._seconds * 1000 + Math.floor((ts._nanoseconds || 0) / 1e6);
-    }
-    if (typeof ts === 'string') {
-      const parsed = new Date(ts).getTime();
-      return Number.isNaN(parsed) ? 0 : parsed;
-    }
-    return 0;
-  } catch {
-    return 0;
   }
+  if (idWithTimestamp) {
+    const match = idWithTimestamp.match(/_(\d{12,14})(?:_|$)/);
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+  }
+  return 0;
 }
 
 export interface ClientDialogSummary {
@@ -1023,8 +1031,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const list = snap.docs
           .map((d) => d.data() as CommunityClientMessage)
           .sort((a, b) => {
-            const msA = getTimestampMs(a.createdAt);
-            const msB = getTimestampMs(b.createdAt);
+            const msA = getTimestampMs(a.createdAt, a.messageId);
+            const msB = getTimestampMs(b.createdAt, b.messageId);
             if (msA !== msB) return msA - msB;
             return a.messageId.localeCompare(b.messageId);
           });
@@ -1049,8 +1057,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (m?.messageId) map.set(m.messageId, m);
         });
         return Array.from(map.values()).sort((a, b) => {
-          const msA = getTimestampMs(a.createdAt);
-          const msB = getTimestampMs(b.createdAt);
+          const msA = getTimestampMs(a.createdAt, a.messageId);
+          const msB = getTimestampMs(b.createdAt, b.messageId);
           if (msA !== msB) return msA - msB;
           return a.messageId.localeCompare(b.messageId);
         });
@@ -1465,8 +1473,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         const list = snap.docs
           .map((d) => d.data() as CommunityClientMessage)
           .sort((a, b) => {
-            const msA = getTimestampMs(a.createdAt);
-            const msB = getTimestampMs(b.createdAt);
+            const msA = getTimestampMs(a.createdAt, a.messageId);
+            const msB = getTimestampMs(b.createdAt, b.messageId);
             if (msA !== msB) return msA - msB;
             return a.messageId.localeCompare(b.messageId);
           });
@@ -1491,8 +1499,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           if (m?.messageId) map.set(m.messageId, m);
         });
         return Array.from(map.values()).sort((a, b) => {
-          const msA = getTimestampMs(a.createdAt);
-          const msB = getTimestampMs(b.createdAt);
+          const msA = getTimestampMs(a.createdAt, a.messageId);
+          const msB = getTimestampMs(b.createdAt, b.messageId);
           if (msA !== msB) return msA - msB;
           return a.messageId.localeCompare(b.messageId);
         });
@@ -2983,10 +2991,14 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       };
 
       const applyOptimisticClientMsg = () => {
-        const nowSec = Math.floor(Date.now() / 1000);
+        const nowMs = Date.now();
+        const tsObj = {
+          seconds: Math.floor(nowMs / 1000),
+          nanoseconds: (nowMs % 1000) * 1e6,
+        };
         const localMsg: CommunityClientMessage = {
           ...(buildMsgDoc(false) as CommunityClientMessage),
-          createdAt: { seconds: nowSec },
+          createdAt: tsObj,
         };
         setActiveClientMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
         setActiveClientDialogMessages((prev) => [...prev.filter((m) => m.messageId !== msgId), localMsg]);
@@ -3004,11 +3016,11 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
               status: 'open',
               unreadByStaffCount: 0,
               unreadByClientCount: 0,
-              createdAt: { seconds: nowSec },
+              createdAt: tsObj,
             }),
             ...rawThreadPatch,
-            createdAt: existingThread?.createdAt || { seconds: nowSec },
-            updatedAt: { seconds: nowSec },
+            createdAt: existingThread?.createdAt || tsObj,
+            updatedAt: tsObj,
           };
           if (asStaff) {
             setStaffThreadsByCommunity((prev) => {

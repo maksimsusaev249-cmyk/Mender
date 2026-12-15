@@ -33,11 +33,14 @@ import { MenderLogo } from './components/common/MenderLogo';
 import { DesktopTitleBar } from './components/desktop/DesktopTitleBar';
 import { Toggle } from './components/common/Toggle';
 
+import { QrLinkScannerModal } from './components/auth/QrLinkScannerModal';
+
 import {
   Search,
   Sun,
   Moon,
   Palette,
+  Wifi,
   WifiOff,
   RefreshCw,
   Monitor,
@@ -53,6 +56,10 @@ import {
   Smartphone,
   Check,
   Bell,
+  QrCode,
+  Laptop,
+  Cloud,
+  CloudOff,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -96,6 +103,10 @@ const MainMessenger: React.FC = () => {
     dismissNewlyIssuedRecoveryCodes,
     pendingRecoveryRequests,
     respondToRecoveryRequest,
+    isCloudSession,
+    isRelayLocalSession,
+    backendHealth,
+    refreshBackendHealth,
   } = useAuth();
   const {
     activeTab,
@@ -109,8 +120,14 @@ const MainMessenger: React.FC = () => {
     usersDirectory,
     isOnline,
     isCheckingNetwork,
+    serverReachable,
+    remoteOrigin,
     pendingOutboxCount,
     isSyncingOutbox,
+    isAutoSyncing,
+    autoSyncEnabled,
+    setAutoSyncEnabled,
+    lastSyncedAt,
     checkNetworkNow,
     syncOfflineOutboxNow,
     refreshPageDataNow,
@@ -125,6 +142,10 @@ const MainMessenger: React.FC = () => {
   const [showWallpaperModal, setShowWallpaperModal] = useState(false);
   const [showSearchModal, setShowSearchModal] = useState(false);
   const [showVersionModal, setShowVersionModal] = useState(false);
+  const [showConnectorModal, setShowConnectorModal] = useState(false);
+  const [showQuickQrScanner, setShowQuickQrScanner] = useState(false);
+  const [connectorSyncBusy, setConnectorSyncBusy] = useState(false);
+  const [connectorNotice, setConnectorNotice] = useState<string | null>(null);
   const [inviteParam, setInviteParam] = useState<string | null>(null);
 
   useEffect(() => {
@@ -230,6 +251,8 @@ const MainMessenger: React.FC = () => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
     const handleOpenSearch = () => setShowSearchModal(true);
+    const handleOpenConnector = () => setShowConnectorModal(true);
+    const handleOpenQrScanner = () => setShowQuickQrScanner(true);
     const handleOpenCommunityTab = () => setActiveTab('channels');
     const handleOpenChannelsBot = () => {
       if (!firebaseUser?.uid) return;
@@ -280,6 +303,8 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-wallpapers', handleOpenWallpapers);
     window.addEventListener('mender:open-versions', handleOpenVersions);
     window.addEventListener('mender:open-search', handleOpenSearch);
+    window.addEventListener('mender:open-connector', handleOpenConnector);
+    window.addEventListener('mender:open-qr-scanner', handleOpenQrScanner);
     window.addEventListener('mender:open-community', handleOpenCommunityTab);
     window.addEventListener('mender:open-channels-bot', handleOpenChannelsBot);
     window.addEventListener('mender:open-security-chat', handleOpenSecurityBot);
@@ -293,6 +318,8 @@ const MainMessenger: React.FC = () => {
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
       window.removeEventListener('mender:open-search', handleOpenSearch);
+      window.removeEventListener('mender:open-connector', handleOpenConnector);
+      window.removeEventListener('mender:open-qr-scanner', handleOpenQrScanner);
       window.removeEventListener('mender:open-community', handleOpenCommunityTab);
       window.removeEventListener('mender:open-channels-bot', handleOpenChannelsBot);
       window.removeEventListener('mender:open-security-chat', handleOpenSecurityBot);
@@ -407,6 +434,38 @@ const MainMessenger: React.FC = () => {
     refreshPageDataNow,
   ]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rootStyle = document.documentElement.style;
+    const syncVisualViewport = () => {
+      const vv = window.visualViewport;
+      const nextHeight = vv && vv.height > 120 ? Math.round(vv.height) : window.innerHeight;
+      if (nextHeight > 0) {
+        rootStyle.setProperty('--mender-app-height', `${nextHeight}px`);
+      }
+      if (window.scrollY !== 0 || window.scrollX !== 0) {
+        window.scrollTo(0, 0);
+      }
+      if (document.documentElement.scrollTop !== 0) {
+        document.documentElement.scrollTop = 0;
+      }
+      if (document.body.scrollTop !== 0) {
+        document.body.scrollTop = 0;
+      }
+    };
+
+    syncVisualViewport();
+    const vv = window.visualViewport;
+    vv?.addEventListener('resize', syncVisualViewport);
+    vv?.addEventListener('scroll', syncVisualViewport);
+    window.addEventListener('resize', syncVisualViewport);
+    return () => {
+      vv?.removeEventListener('resize', syncVisualViewport);
+      vv?.removeEventListener('scroll', syncVisualViewport);
+      window.removeEventListener('resize', syncVisualViewport);
+    };
+  }, []);
+
   const isMobileChatOpen =
     activeTab === 'chats' && Boolean((activeChatId && activeChat) || activeClientDialog);
 
@@ -424,7 +483,10 @@ const MainMessenger: React.FC = () => {
   const mobileTitle = mobileTabTitleMap[activeTab] || 'Mender';
 
   return (
-    <div className="h-[100dvh] w-full overflow-hidden relative flex flex-col bg-[#F7F9FC] text-[#18191C] transition-colors duration-200">
+    <div
+      className="h-[100dvh] w-full overflow-hidden relative flex flex-col bg-[#F7F9FC] text-[#18191C] transition-colors duration-200"
+      style={{ height: 'var(--mender-app-height, 100dvh)' }}
+    >
       <DesktopTitleBar />
 
       {!isAuthReady ? (
@@ -482,7 +544,7 @@ const MainMessenger: React.FC = () => {
           </span>
         </button>
 
-        {/* Zone 3: Mobile Compact Search + Theme Switcher & Profile */}
+        {/* Zone 3: Mobile Compact Search + Connector & Auto-Sync + Theme Switcher & Profile */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
@@ -492,6 +554,55 @@ const MainMessenger: React.FC = () => {
             aria-label="Поиск"
           >
             <Search className="w-[18px] h-[18px]" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowConnectorModal(true)}
+            className={`relative h-9 px-2 sm:px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+              !isOnline
+                ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20'
+                : !isCloudSession
+                ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20'
+                : isAutoSyncing || isSyncingOutbox
+                ? 'bg-[#EBF3FF] text-[#0077FF]'
+                : 'hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+            }`}
+            title="Подключалка: синхронизация, сеть и подключение устройств по QR"
+            aria-label="Подключалка и автосинхронизация"
+          >
+            {isAutoSyncing || isSyncingOutbox || isCheckingNetwork ? (
+              <RefreshCw className="w-4 h-4 text-[#0077FF] animate-spin shrink-0" />
+            ) : !isOnline ? (
+              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
+            ) : (
+              <QrCode className="w-4 h-4 shrink-0" />
+            )}
+            <span
+              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+                !isOnline || !isCloudSession
+                  ? 'bg-amber-500'
+                  : autoSyncEnabled
+                  ? 'bg-emerald-500'
+                  : 'bg-[#818C99]'
+              }`}
+            />
+            <span className="hidden lg:inline whitespace-nowrap">
+              {isAutoSyncing || isSyncingOutbox
+                ? 'Синхр…'
+                : !isOnline
+                ? 'Офлайн'
+                : !isCloudSession
+                ? 'Локально'
+                : autoSyncEnabled
+                ? 'Автосинхр.'
+                : 'Подключить'}
+            </span>
+            {pendingOutboxCount > 0 && (
+              <span className="px-1.5 py-0.2 rounded-full bg-[#0077FF] text-white text-[10px] font-bold leading-4 tabular-nums">
+                {pendingOutboxCount}
+              </span>
+            )}
           </button>
 
           <button
@@ -755,6 +866,191 @@ const MainMessenger: React.FC = () => {
         <WallpaperStudioModal onClose={() => setShowWallpaperModal(false)} />
       )}
       {showSearchModal && <SearchModal onClose={() => setShowSearchModal(false)} />}
+      {showQuickQrScanner && (
+        <QrLinkScannerModal
+          onClose={() => setShowQuickQrScanner(false)}
+          onLinked={res => {
+            setShowQuickQrScanner(false);
+            setConnectorNotice(
+              `Устройство «${res.deviceName || 'Mender'}» подключено. Сеанс активен.`
+            );
+            setShowConnectorModal(true);
+          }}
+          onInviteCodeDetected={code => {
+            setShowQuickQrScanner(false);
+            setInviteParam(code);
+          }}
+        />
+      )}
+      {showConnectorModal && (
+        <div
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+          onClick={() => setShowConnectorModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden text-[#19191A]"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-4 sm:px-5 py-3.5 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-[#0077FF]/12 text-[#0077FF] flex items-center justify-center shrink-0">
+                  <Laptop className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-extrabold text-[#19191A] truncate">
+                    Подключалка и автосинхронизация
+                  </h3>
+                  <p className="text-[11px] text-[#626D7A] truncate">
+                    {remoteOrigin || backendHealth.origin}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowConnectorModal(false)}
+                className="p-1.5 rounded-lg text-[#818C99] hover:bg-[#EDEFEF] hover:text-[#19191A] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 space-y-3.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#626D7A]">
+                    {isOnline ? (
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <WifiOff className="w-3.5 h-3.5 text-amber-600" />
+                    )}
+                    <span>Сеть и сессия</span>
+                  </div>
+                  <div className="font-bold text-[#19191A]">
+                    {!isOnline
+                      ? 'Офлайн-режим'
+                      : isCloudSession
+                      ? 'Облако подключено'
+                      : isRelayLocalSession
+                      ? 'Локально (QR без токена)'
+                      : 'Локальная сессия'}
+                  </div>
+                  <div className="text-[11px] text-[#626D7A] truncate">
+                    {serverReachable ? 'API доступен' : isOnline ? 'Прямая связь с БД' : 'Локальный кэш'}
+                  </div>
+                </div>
+
+                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-[#626D7A]">
+                    {isOnline ? (
+                      <Cloud className="w-3.5 h-3.5 text-[#0077FF]" />
+                    ) : (
+                      <CloudOff className="w-3.5 h-3.5 text-amber-600" />
+                    )}
+                    <span>Сохранение данных</span>
+                  </div>
+                  <div className="font-bold text-[#19191A]">
+                    {isAutoSyncing || isSyncingOutbox
+                      ? 'Синхронизация…'
+                      : lastSyncedAt
+                      ? `В ${new Date(lastSyncedAt).toLocaleTimeString('ru-RU')}`
+                      : 'Готово к обмену'}
+                  </div>
+                  <div className="text-[11px] text-[#626D7A] truncate">
+                    В очереди: {pendingOutboxCount} ·{' '}
+                    {backendHealth.databaseMatch ? 'БД совпадает' : 'Проверьте БД'}
+                  </div>
+                </div>
+              </div>
+
+              <div
+                onClick={() => setAutoSyncEnabled(!autoSyncEnabled)}
+                className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3 cursor-pointer select-none"
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-bold text-[#19191A]">
+                    Автоматическая синхронизация
+                  </div>
+                  <div className="text-[11px] text-[#626D7A] leading-snug mt-0.5">
+                    Обновляет чаты, папки, сообщения, ленту, видео и музыку при входе, возврате в окно и в фоне
+                  </div>
+                </div>
+                <div onClick={e => e.stopPropagation()} className="shrink-0">
+                  <Toggle
+                    size="sm"
+                    checked={autoSyncEnabled}
+                    ariaLabel="Автоматическая синхронизация"
+                    onChange={setAutoSyncEnabled}
+                  />
+                </div>
+              </div>
+
+              {connectorNotice && (
+                <div className="px-3 py-2 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 text-xs font-medium text-[#19191A]">
+                  {connectorNotice}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-0.5">
+                <button
+                  type="button"
+                  disabled={connectorSyncBusy || isSyncingOutbox || isAutoSyncing}
+                  onClick={async () => {
+                    setConnectorSyncBusy(true);
+                    setConnectorNotice(null);
+                    try {
+                      const [online] = await Promise.all([
+                        checkNetworkNow(),
+                        refreshBackendHealth(),
+                      ]);
+                      await syncOfflineOutboxNow();
+                      await refreshPageDataNow({ force: true });
+                      setConnectorNotice(
+                        online
+                          ? `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}).`
+                          : 'Нет сети — изменения сохранены в локальной очереди.'
+                      );
+                    } finally {
+                      setConnectorSyncBusy(false);
+                    }
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066E0] disabled:opacity-60 text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  {connectorSyncBusy || isSyncingOutbox || isAutoSyncing ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <RefreshCw className="w-4 h-4" />
+                  )}
+                  <span>Синхронизировать сейчас</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowConnectorModal(false);
+                    setShowQuickQrScanner(true);
+                  }}
+                  className="py-2.5 px-3 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <QrCode className="w-4 h-4" />
+                  <span>Подключить по QR</span>
+                </button>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setShowConnectorModal(false);
+                  setActiveTab('settings');
+                  window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'sessions' }));
+                }}
+                className="w-full py-2 px-3 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold cursor-pointer transition-colors"
+              >
+                Открыть параметры сервера и активные устройства
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {inviteParam && (
         <InviteJoinModal
           inviteCodeOrChatId={inviteParam}
