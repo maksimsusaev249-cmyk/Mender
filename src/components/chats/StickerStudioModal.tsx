@@ -69,6 +69,34 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
 
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [modalPos, setModalPos] = useState({ x: 0, y: 0 });
+  const dragRef = useRef<{ startX: number; startY: number; initX: number; initY: number } | null>(null);
+
+  const handleHeaderMouseDown = (e: React.MouseEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    dragRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      initX: modalPos.x,
+      initY: modalPos.y,
+    };
+    const onMouseMove = (ev: MouseEvent) => {
+      if (!dragRef.current) return;
+      const dx = ev.clientX - dragRef.current.startX;
+      const dy = ev.clientY - dragRef.current.startY;
+      setModalPos({
+        x: dragRef.current.initX + dx,
+        y: dragRef.current.initY + dy,
+      });
+    };
+    const onMouseUp = () => {
+      dragRef.current = null;
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const photoPreviewCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -416,10 +444,14 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
     >
       <div
         onClick={e => e.stopPropagation()}
-        className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl border border-[#ECEFF4] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh]"
+        style={{ transform: `translate(${modalPos.x}px, ${modalPos.y}px)` }}
+        className="w-full max-w-2xl bg-white rounded-t-3xl sm:rounded-3xl border border-[#ECEFF4] shadow-2xl overflow-hidden flex flex-col max-h-[92dvh] select-none transition-transform duration-75"
       >
         {/* Header */}
-        <div className="px-5 py-3.5 border-b border-[#ECEFF4] flex items-center justify-between gap-3 shrink-0">
+        <div
+          onMouseDown={handleHeaderMouseDown}
+          className="px-5 py-3.5 border-b border-[#ECEFF4] flex items-center justify-between gap-3 shrink-0 cursor-grab active:cursor-grabbing"
+        >
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center">
               <Sparkles className="w-4.5 h-4.5" />
