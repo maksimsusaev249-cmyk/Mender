@@ -2822,6 +2822,37 @@ async function handleApiRequestInner(
     }
 
     // -----------------------------------------------------------------------
+    // POST /api/auth/demo-session
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/auth/demo-session') {
+      const nowMs = Date.now();
+      const randSuffix = Math.floor(1000 + Math.random() * 9000);
+      const randHex = Math.random().toString(36).slice(2, 8);
+      const uid = `u_${nowMs.toString(36)}_${randHex}`;
+      const demoEmail = `user_${randSuffix}@mender.app`;
+      const secret = getFallbackQrRelaySecret(env);
+
+      const relaySyncToken = await signRelaySyncToken(
+        {
+          v: 1,
+          t: 'mender_relay_sync',
+          uid,
+          sid: `demo_${nowMs}_${randHex}`,
+          exp: nowMs + 60 * 24 * 60 * 60 * 1000,
+        },
+        secret
+      );
+
+      return jsonResponse({
+        ok: true,
+        uid,
+        email: demoEmail,
+        relaySyncToken,
+        authMode: 'server_session',
+      });
+    }
+
+    // -----------------------------------------------------------------------
     // POST /api/auth/quick-email
     // -----------------------------------------------------------------------
     if (pathname === '/api/auth/quick-email') {

@@ -32,6 +32,7 @@ import {
   User,
   Mail,
   XCircle,
+  X,
 } from 'lucide-react';
 
 export const AuthScreen: React.FC = () => {
@@ -1085,12 +1086,28 @@ export const AuthScreen: React.FC = () => {
 
     return (
       <div className="h-full overflow-y-auto bg-[#F7F9FC] flex flex-col items-center py-3 sm:py-5 px-3 sm:px-4 text-[#18191C]">
-        <div className="w-full max-w-lg my-auto bg-white rounded-3xl p-5 sm:p-6 shadow-[0_8px_30px_rgba(15,23,42,0.05)] border border-[#ECEFF4]">
-          <div className="text-xs font-semibold text-[#0077FF] mb-1">Настройка страницы</div>
-          <h1 className="text-xl font-bold text-[#19191A] mb-1">Создание профиля Mender</h1>
-          <p className="text-xs text-[#626D7A] mb-5">
-            Укажите ваше имя и @юзернейм, по которым вас смогут находить друзья и по которым вы сможете входить в аккаунт
-          </p>
+        <div className="w-full max-w-lg my-auto bg-white rounded-3xl p-5 sm:p-6 shadow-[0_8px_30px_rgba(15,23,42,0.05)] border border-[#ECEFF4] relative">
+          <div className="flex items-start justify-between gap-3 mb-5">
+            <div>
+              <div className="text-xs font-semibold text-[#0077FF] mb-1">Настройка страницы</div>
+              <h1 className="text-xl font-bold text-[#19191A] mb-1">Создание профиля Mender</h1>
+              <p className="text-xs text-[#626D7A]">
+                Укажите ваше имя и @юзернейм, по которым вас смогут находить друзья и по которым вы сможете входить в аккаунт
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                void logout();
+                setEntryScreen('login');
+              }}
+              title="Закрыть и выйти"
+              aria-label="Закрыть"
+              className="p-2 -mr-1 -mt-1 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
 
           <form onSubmit={handleCompleteOnboarding} className="space-y-3.5">
             <div className="flex items-center gap-4 p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">

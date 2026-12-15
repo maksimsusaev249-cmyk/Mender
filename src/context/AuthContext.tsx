@@ -1989,9 +1989,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       markSessionCreatedNow();
-      const cred = await signInWithCustomToken(auth, data.customToken);
-      setFirebaseUser(cred.user);
-      sendSystemLoginSecurityNotification(data.uid).catch(() => {});
+      try {
+        const cred = await Promise.race([
+          signInWithCustomToken(auth, data.customToken),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('FIREBASE_TIMEOUT')), 3500)),
+        ]);
+        setFirebaseUser(cred.user);
+        sendSystemLoginSecurityNotification(data.uid).catch(() => {});
+      } catch {
+        // Если Firebase тупит или недоступен — мгновенно переходим на проверенную сервером сессию
+        const sessionUser: SessionUser = {
+          uid: data.uid,
+          email: (data as any).email || (trimmed.includes('@') ? trimmed : `${trimmed}@mender.app`),
+          displayName: null,
+          photoURL: null,
+          phoneNumber: null,
+        };
+        persistDirectSessionUser(sessionUser, Boolean(data.requires2FaPin));
+      }
       return;
     }
 
@@ -2244,7 +2259,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       sessionStorage.setItem(getPinVerifiedStorageKey(data.uid), 'true');
       registeringUidRef.current = data.uid;
       try {
-        const cred = await signInWithCustomToken(auth, data.customToken);
+        const cred = await Promise.race([
+          signInWithCustomToken(auth, data.customToken),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('FIREBASE_TIMEOUT')), 3500)),
+        ]);
         await cred.user.getIdToken(true).catch(() => '');
         const [pubSnap, privSnap] = await Promise.all([
           getDoc(doc(db, 'users', data.uid)).catch(() => null),
@@ -2278,6 +2296,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         } catch {
           // ignore
         }
+      } catch {
+        // Если Firebase тупит или недоступен — мгновенно переходим на локальную/серверную сессию
+        const sessionUser: SessionUser = {
+          uid: data.uid,
+          email: params.email,
+          displayName: params.displayName,
+          photoURL: null,
+          phoneNumber: null,
+        };
+        persistDirectSessionUser(sessionUser, false);
       } finally {
         registeringUidRef.current = null;
       }
@@ -2898,9 +2926,59 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginInstantDemo = async () => {
     setAuthError(null);
     try {
-      const demoEmail = `user_${Math.floor(1000 + Math.random() * 9000)}@mender.app`;
-      const demoName = 'Пользователь Mender';
-      await loginWithQuickEmail(demoEmail, demoName);
+      // 1. Попытка создания сессии через собственный быстрый сервер (без задержек Firebase)
+      try {
+        const res = await fetch(resolveApiUrl('/api/auth/demo-session'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+        });
+        if (res.ok) {
+          const data = (await res.json().catch(() => null)) as {
+            uid?: string;
+            email?: string;
+            relaySyncToken?: string;
+          } | null;
+          if (data?.uid && data?.email) {
+            if (data.relaySyncToken) {
+              setRelaySyncToken(data.relaySyncToken);
+              setRelayLocalUid(data.uid);
+              try {
+                localStorage.setItem(`${RELAY_SYNC_TOKEN_PREFIX}${data.uid}`, data.relaySyncToken);
+                localStorage.setItem(RELAY_LOCAL_UID_STORAGE_KEY, data.uid);
+              } catch {
+                // ignore
+              }
+            }
+            const sessionUser: SessionUser = {
+              uid: data.uid,
+              email: data.email,
+              displayName: '',
+              photoURL: null,
+              phoneNumber: null,
+            };
+            persistDirectSessionUser(sessionUser, false, null, null);
+            return;
+          }
+        }
+      } catch {
+        // Серверный вызов не удался — переходим к автономному локальному режиму
+      }
+
+      // 2. Автономный локальный режим (работает мгновенно даже при полном отказе сети и Firebase)
+      const nowMs = Date.now();
+      const randSuffix = Math.floor(1000 + Math.random() * 9000);
+      const randHex = Math.random().toString(36).slice(2, 8);
+      const uid = `u_${nowMs.toString(36)}_${randHex}`;
+      const demoEmail = `user_${randSuffix}@mender.app`;
+
+      const sessionUser: SessionUser = {
+        uid,
+        email: demoEmail,
+        displayName: '',
+        photoURL: null,
+        phoneNumber: null,
+      };
+      persistDirectSessionUser(sessionUser, false, null, null);
     } catch (err: any) {
       setAuthError(err?.message || 'Не удалось выполнить быстрый вход');
       throw err;
