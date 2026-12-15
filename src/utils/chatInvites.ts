@@ -31,19 +31,23 @@ export function extractInviteCodeFromInput(rawInput: string): string {
         : `https://mender.app/?${trimmed.replace(/^\?/, '')}`;
       const parsed = new URL(normalizedUrl);
       const fromInvite = parsed.searchParams.get('invite') || parsed.searchParams.get('code');
-      if (fromInvite && /^[a-zA-Z0-9_-]{4,128}$/.test(fromInvite.trim())) {
+      if (fromInvite) {
         return fromInvite.trim();
       }
     } catch {
       // fallback to regex below
     }
-    const match = trimmed.match(/[?&](?:invite|code)=([a-zA-Z0-9_-]{4,128})/i);
+    const match = trimmed.match(/[?&](?:invite|code)=([^&]+)/i);
     if (match?.[1]) {
-      return match[1];
+      return decodeURIComponent(match[1]).trim();
     }
   }
 
-  return /^[a-zA-Z0-9_-]{4,128}$/.test(trimmed) ? trimmed : '';
+  if (/^@?[a-zA-Z0-9_-]{3,128}$/.test(trimmed)) {
+    return trimmed.trim();
+  }
+
+  return trimmed;
 }
 
 export function buildInviteShareUrl(inviteCode: string): string {
@@ -244,6 +248,64 @@ export async function resolveChatInvitePreview(params: {
   } catch (err: any) {
     if (apiErrorStatus === 410 || apiErrorStatus === 400) {
       throw err;
+    }
+  }
+
+  // Username resolution (@username or plain username)
+  const cleanUsername = code.startsWith('@') ? code.slice(1).trim().toLowerCase() : '';
+  if (cleanUsername || (/^[a-zA-Z0-9_-]{3,40}$/.test(code) && !code.startsWith('inv_') && !code.startsWith('u_'))) {
+    const targetUsernameKey = cleanUsername || code.toLowerCase();
+    let targetUid = '';
+    let targetUserObj: UserPublic | null = null;
+
+    const hinted = params.localUsersHint?.find(u => String(u.username || '').toLowerCase() === targetUsernameKey);
+    if (hinted) {
+      targetUid = hinted.uid;
+      targetUserObj = hinted;
+    } else if (params.hasCloudAuth && auth.currentUser) {
+      try {
+        const qUser = query(collection(db, 'users'), where('username', '==', targetUsernameKey));
+        const snap = await getDocs(qUser);
+        if (!snap.empty) {
+          const d = snap.docs[0];
+          targetUserObj = { uid: d.id, ...d.data() } as UserPublic;
+          targetUid = d.id;
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (targetUid && targetUserObj) {
+      const myUid = params.currentUid || targetUid;
+      const dmChatId = buildDirectChatIdForPair(myUid, targetUid);
+      let existingDm: any = null;
+      if (params.hasCloudAuth && auth.currentUser) {
+        existingDm = await getDoc(doc(db, 'chats', dmChatId)).catch(() => null);
+      }
+      const builtDirect: ChatInvite = {
+        inviteCode: code,
+        chatId: dmChatId,
+        chatType: 'direct',
+        name: String(targetUserObj.displayName || targetUserObj.username || 'Пользователь'),
+        targetUsername: String(targetUserObj.username || targetUsernameKey),
+        description: String(targetUserObj.bio || `@${targetUsernameKey}`),
+        avatarUrl: String(targetUserObj.avatarUrl || ''),
+        visibility: 'private',
+        joinByRequest: false,
+        membersCount: 2,
+        ownerId: targetUid,
+        adminIds: [targetUid],
+        createdBy: targetUid,
+        isActive: true,
+      };
+      saveLocalInviteRecord(builtDirect);
+      return {
+        invite: builtDirect,
+        isMember: Boolean(existingDm?.exists()),
+        myRole: existingDm?.exists() ? 'member' : null,
+        existingRequest: null,
+      };
     }
   }
 
