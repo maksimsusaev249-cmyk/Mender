@@ -74,7 +74,14 @@ import {
   APP_VERSION_HISTORY,
 } from './version';
 import { usePWAInstall } from './utils/usePWAInstall';
-import { isElectronApp, startImmediateWindowsInstall, WindowsInstallProgress } from './utils/electron';
+import {
+  downloadWindowsAppLauncherBat,
+  downloadWindowsDesktopShortcut,
+  GITHUB_RELEASES_URL,
+  isElectronApp,
+  startImmediateWindowsInstall,
+  WindowsInstallProgress,
+} from './utils/electron';
 import {
   getBrowserNotificationPermission,
   requestBrowserNotificationPermission,
@@ -1167,21 +1174,47 @@ const MainMessenger: React.FC = () => {
                 </div>
               )}
               {windowsInstallNotice && (
-                <div className="p-2.5 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A]">
-                  {windowsInstallNotice}
+                <div className="p-2.5 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A] space-y-2">
+                  <div>{windowsInstallNotice}</div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => downloadWindowsAppLauncherBat()}
+                      className="px-2.5 py-1 rounded-lg bg-[#0077FF] text-white font-semibold cursor-pointer"
+                    >
+                      Окно Windows (.bat)
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => downloadWindowsDesktopShortcut()}
+                      className="px-2.5 py-1 rounded-lg bg-[#EBF3FF] text-[#0077FF] font-semibold cursor-pointer"
+                    >
+                      Ярлык (.url)
+                    </button>
+                    <a
+                      href={GITHUB_RELEASES_URL}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="px-2.5 py-1 rounded-lg bg-[#F5F6F8] text-[#19191A] font-semibold border border-[#DCE1E6]"
+                    >
+                      GitHub Releases
+                    </a>
+                  </div>
                 </div>
               )}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 {!isElectronApp() ? (
                   <div className="flex flex-wrap items-center gap-2">
-                    <a
-                      href="/Mender-Lite-Android.apk"
-                      download={`Mender-${APP_VERSION_FULL}-Android.apk`}
-                      className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>Скачать APK ({APK_SIZE_LABEL})</span>
-                    </a>
+                    {isInstallable && (
+                      <button
+                        type="button"
+                        onClick={() => void installApp()}
+                        className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        <span>Установить на ПК (1 клик)</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={handleImmediateWindowsInstallFromModal}
@@ -1201,6 +1234,28 @@ const MainMessenger: React.FC = () => {
                           : 'Windows Desktop (.exe)'}
                       </span>
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (downloadWindowsAppLauncherBat()) {
+                          setWindowsInstallNotice(
+                            'Файл «Mender-Desktop.bat» скачан! Откройте его на Windows — Mender запустится как отдельное окно приложения.'
+                          );
+                        }
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F8FF] border border-[#0077FF]/40 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Laptop className="w-3.5 h-3.5" />
+                      <span>Установить окном (.bat)</span>
+                    </button>
+                    <a
+                      href="/Mender-Lite-Android.apk"
+                      download={`Mender-${APP_VERSION_FULL}-Android.apk`}
+                      className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer shadow-xs"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>Скачать APK ({APK_SIZE_LABEL})</span>
+                    </a>
                   </div>
                 ) : (
                   <div className="text-xs font-semibold text-[#0077FF] flex items-center gap-1.5">

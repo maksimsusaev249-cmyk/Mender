@@ -18,6 +18,8 @@ import {
   verifyRecoveryChallengeToken,
   signQrLinkToken,
   verifyQrLinkToken,
+  signRelaySyncToken,
+  verifyRelaySyncToken,
   sha256Hex,
   constantTimeEqual,
   ServerRecoveryCodeRecord,
@@ -676,6 +678,325 @@ function generate6DigitQrCode(): string {
   return String(100000 + (buf[0] % 900000));
 }
 
+interface ServerChatPrefSyncItem {
+  isPinned?: boolean;
+  isMuted?: boolean;
+  isArchived?: boolean;
+  isHidden?: boolean;
+  hasLeft?: boolean;
+  clearedAtMs?: number;
+  updatedAtMs?: number;
+}
+
+interface ServerDraftSyncItem {
+  text: string;
+  updatedAtMs: number;
+}
+
+interface ServerUserSyncState {
+  uid: string;
+  updatedAtMs: number;
+  autoSyncEnabled?: boolean;
+  chatPrefs: Record<string, ServerChatPrefSyncItem>;
+  drafts: Record<string, ServerDraftSyncItem>;
+  chatsSnapshot: Record<string, Record<string, any>>;
+  foldersSnapshot: Array<Record<string, any>>;
+  recentMessagesByChat: Record<string, Array<Record<string, any>>>;
+  pendingRelayMessages: Array<Record<string, any>>;
+}
+
+function createEmptyUserSyncState(uid: string): ServerUserSyncState {
+  return {
+    uid,
+    updatedAtMs: 0,
+    chatPrefs: {},
+    drafts: {},
+    chatsSnapshot: {},
+    foldersSnapshot: [],
+    recentMessagesByChat: {},
+    pendingRelayMessages: [],
+  };
+}
+
+function getNodeFsSafe(): {
+  existsSync: (p: string) => boolean;
+  readFileSync: (p: string, enc: string) => string;
+  writeFileSync: (p: string, data: string, enc: string) => void;
+} | null {
+  try {
+    const proc = (globalThis as any).process;
+    if (proc?.versions?.node && typeof proc.getBuiltinModule === 'function') {
+      return proc.getBuiltinModule('node:fs') || null;
+    }
+  } catch {
+    // ignore in Edge/Cloudflare Workers
+  }
+  return null;
+}
+
+function getNodeSyncFilePath(): string | null {
+  try {
+    const proc = (globalThis as any).process;
+    if (proc?.versions?.node && typeof proc.cwd === 'function') {
+      const p = proc.getBuiltinModule?.('node:path');
+      if (p?.resolve) return p.resolve(proc.cwd(), '.mender-server-sync.json');
+      return `${proc.cwd()}/.mender-server-sync.json`;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function getUserSyncStore(): Map<string, ServerUserSyncState> {
+  const g = globalThis as unknown as {
+    __menderUserSyncStore?: Map<string, ServerUserSyncState>;
+    __menderUserSyncLoadedFromDisk?: boolean;
+  };
+  if (!g.__menderUserSyncStore) {
+    g.__menderUserSyncStore = new Map<string, ServerUserSyncState>();
+  }
+  if (!g.__menderUserSyncLoadedFromDisk) {
+    g.__menderUserSyncLoadedFromDisk = true;
+    const nodeFs = getNodeFsSafe();
+    const syncPath = getNodeSyncFilePath();
+    if (nodeFs && syncPath && nodeFs.existsSync(syncPath)) {
+      try {
+        const raw = nodeFs.readFileSync(syncPath, 'utf8');
+        const parsed = JSON.parse(raw) as Record<string, ServerUserSyncState>;
+        if (parsed && typeof parsed === 'object') {
+          for (const [uid, st] of Object.entries(parsed)) {
+            if (/^[a-zA-Z0-9_-]{3,128}$/.test(uid) && st && typeof st === 'object') {
+              g.__menderUserSyncStore.set(uid, {
+                ...createEmptyUserSyncState(uid),
+                ...st,
+                uid,
+              });
+            }
+          }
+        }
+      } catch {
+        // ignore corrupted disk backup
+      }
+    }
+  }
+  return g.__menderUserSyncStore;
+}
+
+function persistUserSyncStoreToDisk(): void {
+  const nodeFs = getNodeFsSafe();
+  const syncPath = getNodeSyncFilePath();
+  if (!nodeFs || !syncPath) return;
+  try {
+    const store = getUserSyncStore();
+    const out: Record<string, ServerUserSyncState> = {};
+    let count = 0;
+    for (const [uid, st] of store.entries()) {
+      if (count >= 200) break;
+      out[uid] = st;
+      count += 1;
+    }
+    nodeFs.writeFileSync(syncPath, JSON.stringify(out), 'utf8');
+  } catch {
+    // ignore disk write failures
+  }
+}
+
+async function authenticateSyncUser(
+  request: Request,
+  env: ServerEnv,
+  deps?: ApiRouterDeps
+): Promise<{ uid: string; authMode: 'firebase_id_token' | 'session_relay' } | null> {
+  const authHeader = request.headers.get('Authorization') || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  if (!bearerToken) return null;
+
+  if (bearerToken.startsWith('relay.')) {
+    const rawRelayToken = bearerToken.slice(6).trim();
+    if (!rawRelayToken) return null;
+    const secretsToCheck = new Set<string>();
+    secretsToCheck.add(getFallbackQrRelaySecret(env));
+    if (env.AUTH_CHALLENGE_SECRET) secretsToCheck.add(env.AUTH_CHALLENGE_SECRET);
+    try {
+      const sa = resolveServiceAccount(env);
+      secretsToCheck.add(getRecoverySecret(env, sa));
+    } catch {
+      // ignore if SA unset
+    }
+    for (const secret of secretsToCheck) {
+      const verifiedRelay = await verifyRelaySyncToken(rawRelayToken, secret);
+      if (verifiedRelay?.uid) {
+        return { uid: verifiedRelay.uid, authMode: 'session_relay' };
+      }
+    }
+    return null;
+  }
+
+  const saTargets = getFirebaseProjectTargets(env);
+  const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
+  const verified = await verifier(bearerToken, saTargets.projectId);
+  if (!verified?.uid) return null;
+  return { uid: verified.uid, authMode: 'firebase_id_token' };
+}
+
+function mergeIncomingUserSyncState(
+  existing: ServerUserSyncState,
+  uid: string,
+  body: Record<string, any>
+): ServerUserSyncState {
+  const nowMs = Date.now();
+  const next: ServerUserSyncState = {
+    uid,
+    updatedAtMs: nowMs,
+    autoSyncEnabled:
+      typeof body.autoSyncEnabled === 'boolean'
+        ? body.autoSyncEnabled
+        : existing.autoSyncEnabled,
+    chatPrefs: { ...(existing.chatPrefs || {}) },
+    drafts: { ...(existing.drafts || {}) },
+    chatsSnapshot: { ...(existing.chatsSnapshot || {}) },
+    foldersSnapshot: Array.isArray(existing.foldersSnapshot) ? [...existing.foldersSnapshot] : [],
+    recentMessagesByChat: { ...(existing.recentMessagesByChat || {}) },
+    pendingRelayMessages: Array.isArray(existing.pendingRelayMessages)
+      ? [...existing.pendingRelayMessages]
+      : [],
+  };
+
+  if (body.chatPrefs && typeof body.chatPrefs === 'object' && !Array.isArray(body.chatPrefs)) {
+    for (const [chatId, rawPref] of Object.entries(body.chatPrefs as Record<string, any>).slice(0, 150)) {
+      if (!/^[a-zA-Z0-9_-]{3,200}$/.test(chatId) || !rawPref || typeof rawPref !== 'object') continue;
+      const cur = next.chatPrefs[chatId];
+      const incTs = Number(rawPref.updatedAtMs || nowMs);
+      const curTs = Number(cur?.updatedAtMs || 0);
+      if (!cur || incTs >= curTs) {
+        next.chatPrefs[chatId] = {
+          ...(cur || {}),
+          ...(typeof rawPref.isPinned === 'boolean' ? { isPinned: rawPref.isPinned } : {}),
+          ...(typeof rawPref.isMuted === 'boolean' ? { isMuted: rawPref.isMuted } : {}),
+          ...(typeof rawPref.isArchived === 'boolean' ? { isArchived: rawPref.isArchived } : {}),
+          ...(typeof rawPref.isHidden === 'boolean' ? { isHidden: rawPref.isHidden } : {}),
+          ...(typeof rawPref.hasLeft === 'boolean' ? { hasLeft: rawPref.hasLeft } : {}),
+          ...(typeof rawPref.clearedAtMs === 'number' && Number.isFinite(rawPref.clearedAtMs)
+            ? { clearedAtMs: rawPref.clearedAtMs }
+            : {}),
+          updatedAtMs: incTs,
+        };
+      }
+    }
+  }
+
+  if (body.drafts && typeof body.drafts === 'object' && !Array.isArray(body.drafts)) {
+    for (const [chatId, rawDraft] of Object.entries(body.drafts as Record<string, any>).slice(0, 120)) {
+      if (!/^[a-zA-Z0-9_-]{3,200}$/.test(chatId)) continue;
+      const draftText =
+        typeof rawDraft === 'string'
+          ? rawDraft.slice(0, 4000)
+          : rawDraft && typeof rawDraft === 'object' && typeof rawDraft.text === 'string'
+          ? rawDraft.text.slice(0, 4000)
+          : null;
+      if (draftText === null) continue;
+      const incTs =
+        rawDraft && typeof rawDraft === 'object' && typeof rawDraft.updatedAtMs === 'number'
+          ? rawDraft.updatedAtMs
+          : nowMs;
+      const cur = next.drafts[chatId];
+      if (!cur || incTs >= cur.updatedAtMs) {
+        next.drafts[chatId] = { text: draftText, updatedAtMs: incTs };
+      }
+    }
+  }
+
+  if (body.chatsSnapshot && typeof body.chatsSnapshot === 'object' && !Array.isArray(body.chatsSnapshot)) {
+    for (const [chatId, rawChat] of Object.entries(body.chatsSnapshot as Record<string, any>).slice(0, 80)) {
+      if (!/^[a-zA-Z0-9_-]{3,200}$/.test(chatId) || !rawChat || typeof rawChat !== 'object') continue;
+      const cur = next.chatsSnapshot[chatId];
+      const curSec = Number(cur?.updatedAt?.seconds || cur?.createdAt?.seconds || 0);
+      const incSec = Number(rawChat?.updatedAt?.seconds || rawChat?.createdAt?.seconds || 0);
+      if (!cur || incSec >= curSec) {
+        next.chatsSnapshot[chatId] = { ...rawChat, chatId };
+      }
+    }
+    const chatEntries = Object.entries(next.chatsSnapshot);
+    if (chatEntries.length > 80) {
+      chatEntries.sort(
+        (a, b) =>
+          Number(b[1]?.updatedAt?.seconds || b[1]?.createdAt?.seconds || 0) -
+          Number(a[1]?.updatedAt?.seconds || a[1]?.createdAt?.seconds || 0)
+      );
+      next.chatsSnapshot = Object.fromEntries(chatEntries.slice(0, 80));
+    }
+  }
+
+  if (Array.isArray(body.foldersSnapshot)) {
+    next.foldersSnapshot = body.foldersSnapshot
+      .filter((f: any) => f && typeof f === 'object' && typeof f.folderId === 'string')
+      .slice(0, 50);
+  }
+
+  if (
+    body.recentMessagesByChat &&
+    typeof body.recentMessagesByChat === 'object' &&
+    !Array.isArray(body.recentMessagesByChat)
+  ) {
+    for (const [chatId, rawList] of Object.entries(
+      body.recentMessagesByChat as Record<string, any>
+    ).slice(0, 40)) {
+      if (!/^[a-zA-Z0-9_-]{3,200}$/.test(chatId) || !Array.isArray(rawList)) continue;
+      const mergedMap = new Map<string, Record<string, any>>();
+      for (const m of next.recentMessagesByChat[chatId] || []) {
+        if (m && typeof m.messageId === 'string') mergedMap.set(m.messageId, m);
+      }
+      for (const m of rawList) {
+        if (m && typeof m === 'object' && typeof m.messageId === 'string') {
+          mergedMap.set(m.messageId, m);
+        }
+      }
+      const sorted = Array.from(mergedMap.values())
+        .sort(
+          (a, b) =>
+            Number(a?.createdAt?.seconds || 0) - Number(b?.createdAt?.seconds || 0)
+        )
+        .slice(-50);
+      next.recentMessagesByChat[chatId] = sorted;
+    }
+    const msgKeys = Object.keys(next.recentMessagesByChat);
+    if (msgKeys.length > 40) {
+      for (const dropKey of msgKeys.slice(0, msgKeys.length - 40)) {
+        delete next.recentMessagesByChat[dropKey];
+      }
+    }
+  }
+
+  if (Array.isArray(body.ackedRelayMessageIds) && body.ackedRelayMessageIds.length > 0) {
+    const ackedSet = new Set(body.ackedRelayMessageIds.map((id: unknown) => String(id || '').trim()));
+    next.pendingRelayMessages = next.pendingRelayMessages.filter(
+      m => !ackedSet.has(String(m?.messageId || ''))
+    );
+  }
+
+  if (Array.isArray(body.pendingRelayMessages) && body.pendingRelayMessages.length > 0) {
+    const byMsgId = new Map<string, Record<string, any>>();
+    for (const m of next.pendingRelayMessages) {
+      if (m && typeof m.messageId === 'string') byMsgId.set(m.messageId, m);
+    }
+    for (const rawItem of body.pendingRelayMessages.slice(0, 40)) {
+      if (!rawItem || typeof rawItem !== 'object') continue;
+      const msgId = String(rawItem.messageId || '').trim();
+      const chatId = String(rawItem.chatId || '').trim();
+      if (!/^[a-zA-Z0-9_-]{3,200}$/.test(msgId) || !/^[a-zA-Z0-9_-]{3,200}$/.test(chatId)) continue;
+      byMsgId.set(msgId, {
+        ...rawItem,
+        messageId: msgId,
+        chatId,
+        senderId: uid,
+      });
+    }
+    next.pendingRelayMessages = Array.from(byMsgId.values()).slice(-100);
+  }
+
+  return next;
+}
+
 async function ensureAndSendSecurityBotMessage(
   db: FirestoreRestClient,
   uid: string,
@@ -1095,9 +1416,21 @@ async function issueApprovedQrSessionResponse(params: {
     relayRec.sessionProfile = undefined;
   }
 
+  const relaySyncToken = await signRelaySyncToken(
+    {
+      v: 1,
+      t: 'mender_relay_sync',
+      uid: approvedUid,
+      sid: sessionId,
+      exp: nowMs + 30 * 24 * 60 * 60 * 1000,
+    },
+    ctx.hmacSecret
+  );
+
   return jsonResponse({
     status: 'approved',
     authMode: 'session_relay',
+    relaySyncToken,
     uid: approvedUid,
     email: snapshot.email,
     displayName: snapshot.displayName,
@@ -1239,6 +1572,102 @@ async function handleApiRequestInner(
       qrRelayAvailable: true,
       ...(authConfigIssue ? { authConfigIssue } : {}),
       turnConfigured,
+    });
+  }
+
+  if (pathname === '/api/desktop-installer/meta' && request.method === 'GET') {
+    const releasesUrl = 'https://github.com/maksimsusaev249-cmyk/Mender/releases/latest';
+    const actionsUrl = 'https://github.com/maksimsusaev249-cmyk/Mender/actions';
+    const expectedFilename = 'Mender-Setup-8.0.0-x64.exe';
+    const g = globalThis as unknown as {
+      __menderGithubReleaseCache?: { checkedAtMs: number; payload: Record<string, any> };
+    };
+    const nowMs = Date.now();
+    if (g.__menderGithubReleaseCache && nowMs - g.__menderGithubReleaseCache.checkedAtMs < 5 * 60 * 1000) {
+      return jsonResponse(g.__menderGithubReleaseCache.payload);
+    }
+
+    let payload: Record<string, any> = {
+      available: false,
+      pwaAvailable: true,
+      expectedFilename,
+      releasesUrl,
+      actionsUrl,
+    };
+
+    try {
+      const ghRes = await Promise.race([
+        fetchImpl('https://api.github.com/repos/maksimsusaev249-cmyk/Mender/releases/latest', {
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': 'Mender-App-Installer',
+          },
+        }),
+        new Promise<Response>((_, rej) => setTimeout(() => rej(new Error('timeout')), 3000)),
+      ]);
+      if (ghRes.ok) {
+        const rel = (await ghRes.json().catch(() => null)) as Record<string, any> | null;
+        const assets = Array.isArray(rel?.assets) ? rel!.assets : [];
+        const exeAsset = assets.find(
+          (a: any) =>
+            typeof a?.name === 'string' &&
+            a.name.toLowerCase().endsWith('.exe') &&
+            typeof a?.browser_download_url === 'string'
+        );
+        if (exeAsset) {
+          payload = {
+            available: true,
+            source: 'github',
+            filename: String(exeAsset.name),
+            size: Number(exeAsset.size || 0),
+            downloadUrl: String(exeAsset.browser_download_url),
+            releaseTag: typeof rel?.tag_name === 'string' ? rel.tag_name : undefined,
+            releasesUrl,
+            actionsUrl,
+          };
+        }
+      }
+    } catch {
+      // keep structured fallback metadata when GitHub Releases has no published .exe or is unreachable
+    }
+
+    g.__menderGithubReleaseCache = { checkedAtMs: nowMs, payload };
+    return jsonResponse(payload);
+  }
+
+  if (pathname === '/api/sync/state' && request.method === 'GET') {
+    const authUser = await authenticateSyncUser(request, env, deps);
+    if (!authUser) {
+      return jsonResponse({ error: 'Требуется авторизация для синхронизации' }, 401);
+    }
+    const store = getUserSyncStore();
+    let state = store.get(authUser.uid) || createEmptyUserSyncState(authUser.uid);
+
+    if (state.updatedAtMs === 0) {
+      try {
+        const { db } = await Promise.race([
+          getAdminContext(env, deps),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+        ]);
+        const remoteDoc = await Promise.race([
+          db.getDoc(`users/${authUser.uid}/app_state/sync`),
+          new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 1500)),
+        ]);
+        if (remoteDoc && typeof remoteDoc === 'object') {
+          state = mergeIncomingUserSyncState(state, authUser.uid, remoteDoc);
+          store.set(authUser.uid, state);
+        }
+      } catch {
+        // Firestore Admin REST optional when customAuthConfigured is false
+      }
+    }
+
+    return jsonResponse({
+      ok: true,
+      uid: authUser.uid,
+      authMode: authUser.authMode,
+      serverTimeMs: Date.now(),
+      state,
     });
   }
 
@@ -6112,6 +6541,40 @@ async function handleApiRequestInner(
       }
 
       return jsonResponse({ ok: true, endedIds });
+    }
+
+    // -----------------------------------------------------------------------
+    // POST /api/sync/state (Cross-device Web <-> Desktop local + server sync)
+    // -----------------------------------------------------------------------
+    if (pathname === '/api/sync/state') {
+      const authUser = await authenticateSyncUser(request, env, deps);
+      if (!authUser) {
+        return jsonResponse({ error: 'Требуется авторизация для синхронизации' }, 401);
+      }
+
+      const store = getUserSyncStore();
+      const existing = store.get(authUser.uid) || createEmptyUserSyncState(authUser.uid);
+      const nextState = mergeIncomingUserSyncState(existing, authUser.uid, body);
+      store.set(authUser.uid, nextState);
+      persistUserSyncStoreToDisk();
+
+      // Best-effort Firestore REST mirror when service account is configured
+      void getAdminContext(env, deps)
+        .then(({ db }) =>
+          db.setDoc(`users/${authUser.uid}/app_state/sync`, {
+            ...nextState,
+            updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          })
+        )
+        .catch(() => {});
+
+      return jsonResponse({
+        ok: true,
+        uid: authUser.uid,
+        authMode: authUser.authMode,
+        serverTimeMs: Date.now(),
+        state: nextState,
+      });
     }
 
     return jsonResponse({ error: 'Неизвестный API-маршрут' }, 404);

@@ -75,6 +75,10 @@ import { ToggleRow } from '../common/Toggle';
 import { Avatar } from '../common/Avatar';
 import { usePWAInstall } from '../../utils/usePWAInstall';
 import {
+  downloadWindowsAppLauncherBat,
+  downloadWindowsDesktopShortcut,
+  GITHUB_ACTIONS_URL,
+  GITHUB_RELEASES_URL,
   isElectronApp,
   REMOTE_MENDER_ORIGIN,
   startImmediateWindowsInstall,
@@ -283,26 +287,26 @@ export const SettingsView: React.FC = () => {
     if (isInstallable) {
       const installed = await installApp();
       if (installed) {
-        setShortcutCreatedMessage('Ярлык приложения Mender успешно установлен на ваше устройство!');
+        setShortcutCreatedMessage('Приложение Mender успешно установлено на ваш Windows ПК!');
         return;
       }
     }
-    try {
-      const appUrl = window.location.origin;
-      const shortcutContent = `[InternetShortcut]\r\nURL=${appUrl}\r\nIconIndex=0\r\n`;
-      const blob = new Blob([shortcutContent], { type: 'application/internet-shortcut' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'Mender.url';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+    if (downloadWindowsDesktopShortcut()) {
       setShortcutCreatedMessage(
-        'Ярлык «Mender.url» создан и скачан! Перенесите его на рабочий стол или используйте кнопку «⋮» → «Сохранить и поделиться» → «Создать ярлык» для запуска в отдельном окне.'
+        'Ярлык «Mender.url» создан и скачан! Перенесите его на Рабочий стол — двойной клик сразу откроет Mender.'
       );
-    } catch {
+    } else {
+      setShowInstallGuideModal(true);
+    }
+  };
+
+  const handleDownloadWindowsLauncher = () => {
+    setShortcutCreatedMessage(null);
+    if (downloadWindowsAppLauncherBat()) {
+      setShortcutCreatedMessage(
+        'Файл «Mender-Desktop.bat» скачан! Поместите его на Рабочий стол и запустите — Mender откроется в отдельном окне Windows как десктопное приложение (через Edge/Chrome --app).'
+      );
+    } else {
       setShowInstallGuideModal(true);
     }
   };
@@ -1890,7 +1894,7 @@ export const SettingsView: React.FC = () => {
                     {
                       id: 'install_app' as const,
                       title: 'Приложение и версии',
-                      subtitle: `APK ${APP_VERSION_FULL} (${APK_SIZE_LABEL})`,
+                      subtitle: `Windows · Desktop · Android (${APP_VERSION_FULL})`,
                       icon: Smartphone,
                       color: 'bg-[#EC4899]/12 text-[#EC4899]',
                     },
@@ -1969,7 +1973,7 @@ export const SettingsView: React.FC = () => {
                     { id: 'password_2fa' as const, label: 'Безопасность' },
                     { id: 'sessions' as const, label: 'Устройства' },
                     { id: 'privacy' as const, label: 'Приватность' },
-                    { id: 'install_app' as const, label: 'APK и версии' },
+                    { id: 'install_app' as const, label: 'Приложение и версии' },
                   ].map(t => (
                     <button
                       key={t.id}
@@ -4470,6 +4474,16 @@ export const SettingsView: React.FC = () => {
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        {isInstallable && !isElectronApp() && (
+                          <button
+                            type="button"
+                            onClick={() => void installApp()}
+                            className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>Установить на Windows (1 клик)</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={handleInstallWindowsDesktop}
@@ -4491,6 +4505,22 @@ export const SettingsView: React.FC = () => {
                               : 'Установщик Windows 10/11 (.exe)'}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={handleDownloadWindowsLauncher}
+                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#0077FF]/45 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Laptop className="w-4 h-4" />
+                          <span>Установить окном Windows (.bat)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCreateDesktopShortcut}
+                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#DCE1E6] text-[#19191A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Download className="w-4 h-4 text-[#0077FF]" />
+                          <span>{isElectronApp() ? 'Mender Desktop активен' : 'Ярлык на рабочий стол (.url)'}</span>
+                        </button>
                         <a
                           href="/Mender-Lite-Android.apk"
                           download={`Mender-${APP_VERSION_FULL}-Android.apk`}
@@ -4501,19 +4531,11 @@ export const SettingsView: React.FC = () => {
                         </a>
                         <button
                           type="button"
-                          onClick={handleCreateDesktopShortcut}
-                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#0077FF]/40 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Laptop className="w-4 h-4" />
-                          <span>{isElectronApp() ? 'Mender Desktop активен' : 'Создать ярлык на ПК'}</span>
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => setShowInstallGuideModal(true)}
                           className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs"
                         >
                           <HelpCircle className="w-4 h-4 text-[#0077FF] shrink-0" />
-                          <span>Инструкция по установке</span>
+                          <span>Все способы установки</span>
                         </button>
                       </div>
 
@@ -4548,14 +4570,38 @@ export const SettingsView: React.FC = () => {
                         <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2 font-medium">
                           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
                           <span>
-                            Запущено как программа Mender Desktop (Windows) — локальный кэш чатов, фото, скачанной музыки и видео активен, синхронизация с Android/Web через Firebase включена.
+                            Запущено как программа Mender Desktop (Windows) — локальный кэш чатов, фото, скачанной музыки и видео активен, синхронизация с Web и телефоном через сервер включена.
                           </span>
                         </div>
                       )}
 
                       {shortcutCreatedMessage && (
-                        <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A]">
-                          {shortcutCreatedMessage}
+                        <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A] space-y-2">
+                          <div>{shortcutCreatedMessage}</div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={handleDownloadWindowsLauncher}
+                              className="px-3 py-1.5 rounded-lg bg-[#0077FF] text-white font-semibold cursor-pointer"
+                            >
+                              Скачать окно Windows (.bat)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={handleCreateDesktopShortcut}
+                              className="px-3 py-1.5 rounded-lg bg-[#EBF3FF] text-[#0077FF] font-semibold cursor-pointer"
+                            >
+                              Ярлык (.url)
+                            </button>
+                            <a
+                              href={GITHUB_RELEASES_URL}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="px-3 py-1.5 rounded-lg bg-[#F5F6F8] text-[#19191A] font-semibold border border-[#DCE1E6]"
+                            >
+                              GitHub Releases (.exe)
+                            </a>
+                          </div>
                         </div>
                       )}
                     </div>
@@ -4623,15 +4669,15 @@ export const SettingsView: React.FC = () => {
       )}
       {showInstallGuideModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl w-full max-w-lg p-6 space-y-4 shadow-xl border border-[#E1E3E6] animate-in fade-in zoom-in-95 duration-150">
+          <div className="bg-white rounded-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto p-6 space-y-4 shadow-xl border border-[#E1E3E6] animate-in fade-in zoom-in-95 duration-150">
             <div className="flex items-center justify-between border-b border-[#E1E3E6] pb-3">
               <div className="flex items-center gap-2.5">
                 <div className="w-8 h-8 rounded-lg bg-[#0077FF] text-white flex items-center justify-center font-bold">
                   <Download className="w-4 h-4" />
                 </div>
                 <div>
-                  <h3 className="text-base font-bold text-[#19191A]">Установка Mender (Создать ярлык)</h3>
-                  <p className="text-xs text-[#626D7A]">Инструкция по установке приложения на ПК и телефон</p>
+                  <h3 className="text-base font-bold text-[#19191A]">Установка Mender на Windows и Android</h3>
+                  <p className="text-xs text-[#626D7A]">Прямые кнопки установки без поиска</p>
                 </div>
               </div>
               <button
@@ -4644,80 +4690,97 @@ export const SettingsView: React.FC = () => {
             </div>
 
             <div className="space-y-3.5 text-xs text-[#2C3138]">
-              {isInstallable && (
-                <div className="p-3.5 rounded-xl bg-[#E5F1FF] border border-[#B8D9FF] space-y-2">
-                  <div className="font-bold text-[#0077FF] flex items-center gap-1.5">
-                    <Check className="w-4 h-4" />
-                    <span>Автоматическая установка доступна!</span>
-                  </div>
-                  <p className="text-[#19191A]">
-                    Ваш браузер позволяет установить Mender в 1 клик прямо сейчас:
-                  </p>
+              <div className="p-3.5 rounded-xl bg-[#E5F1FF] border border-[#0077FF]/35 space-y-2.5">
+                <div className="font-bold text-[#0B1E36] flex items-center gap-1.5">
+                  <Monitor className="w-4 h-4 text-[#0077FF]" />
+                  <span>Установить на Windows 10/11 прямо сейчас</span>
+                </div>
+                <p className="text-[#1E3A8A] leading-relaxed">
+                  {shortcutCreatedMessage ||
+                    'Выберите установку отдельным окном Windows, скачайте ярлык на Рабочий стол или проверьте готовый .exe в GitHub Releases.'}
+                </p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {isInstallable && !isElectronApp() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowInstallGuideModal(false);
+                        void installApp();
+                      }}
+                      className="sm:col-span-2 px-3.5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white font-bold flex items-center justify-center gap-2 cursor-pointer shadow-xs"
+                    >
+                      <Download className="w-4 h-4 shrink-0" />
+                      <span>Установить Mender в 1 клик (отдельное окно Windows)</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    onClick={() => {
-                      setShowInstallGuideModal(false);
-                      installApp();
-                    }}
-                    className="v7-btn justify-center py-2 text-xs"
+                    onClick={handleDownloadWindowsLauncher}
+                    className="px-3.5 py-2.5 rounded-xl bg-[#19191A] hover:bg-[#2C3138] text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Laptop className="w-4 h-4 shrink-0" />
+                    <span>Скачать окно Windows (.bat)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCreateDesktopShortcut}
+                    className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F5F8FF] border border-[#0077FF]/40 text-[#0077FF] font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                   >
                     <Download className="w-4 h-4 shrink-0" />
-                    <span>Установить Mender на рабочий стол</span>
+                    <span>Скачать ярлык (.url)</span>
                   </button>
+                  <a
+                    href={typeof window !== 'undefined' ? window.location.origin : '/'}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <ExternalLink className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                    <span>Открыть в новой вкладке</span>
+                  </a>
+                  <a
+                    href={GITHUB_RELEASES_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] font-semibold flex items-center justify-center gap-1.5"
+                  >
+                    <Download className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                    <span>GitHub Releases (.exe)</span>
+                  </a>
                 </div>
-              )}
-
-              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
-                <div className="font-bold text-[#19191A] flex items-center gap-1.5">
-                  <Monitor className="w-4 h-4 text-[#0077FF]" />
-                  <span>Программа Mender Desktop для Windows 10/11 (.exe):</span>
-                </div>
-                <ol className="list-decimal list-inside space-y-1.5 text-[#505965] pl-1">
-                  <li>Нажмите <strong>«Установщик Windows 10/11 (.exe)»</strong>, чтобы сразу начать загрузку и установку программы на компьютер.</li>
-                  <li>Установщик автоматически создаст ярлык <strong>Mender</strong> на Рабочем столе и в меню «Пуск».</li>
-                  <li>Программа работает как с интернетом, так и полностью <strong>офлайн</strong> — все чаты, фото, скачанная музыка и видео сохраняются локально, а новые сообщения автоматически улетают в Firebase после появления сети.</li>
-                </ol>
+                <p className="text-[11px] text-[#3B4E66]">
+                  Подсказка: если Mender открыт внутри встроенного окна предпросмотра, нажмите «Открыть в новой вкладке» — в адресной строке Edge/Chrome сразу появится значок «Установить (⊕)».
+                </p>
               </div>
 
-              <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/30 space-y-2.5">
+              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-bold text-[#0B1E36] flex items-center gap-1.5">
                     <Smartphone className="w-4 h-4 text-[#0077FF]" />
-                    <span>Android APK — Нативный проект Capacitor + Gradle:</span>
+                    <span>Android APK — Установить на телефон</span>
                   </div>
                   <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#0077FF] text-white">
-                    minSdk 24 · targetSdk 34
+                    {APK_SIZE_LABEL}
                   </span>
                 </div>
-                <p className="text-[#2C3138] leading-relaxed">
-                  В репозитории подготовлен полноценный Android-проект в папке <code>/android</code> и автосборка GitHub Actions (<code>.github/workflows/build-android-apk.yml</code>). Вы также можете установить веб-приложение (PWA) на главный экран в 1 клик или собрать APK командой <code>cd android &amp;&amp; ./gradlew assembleDebug</code>:
-                </p>
                 <div className="flex flex-wrap gap-2">
                   <a
-                    href="https://github.com/maksimsusaev249-cmyk/Mender/releases/latest"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="v7-btn justify-center py-2 text-xs flex-1"
+                    href="/Mender-Lite-Android.apk"
+                    download={`Mender-${APP_VERSION_FULL}-Android.apk`}
+                    className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white font-bold flex items-center justify-center gap-1.5 flex-1"
                   >
                     <Download className="w-4 h-4 shrink-0" />
-                    <span>Скачать релиз (GitHub Releases)</span>
+                    <span>Скачать Android APK</span>
                   </a>
                   <a
-                    href="https://github.com/maksimsusaev249-cmyk/Mender/actions"
+                    href={GITHUB_ACTIONS_URL}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#0077FF]/35 text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5"
+                    className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] font-semibold flex items-center justify-center gap-1.5"
                   >
-                    <Download className="w-4 h-4 shrink-0" />
-                    <span>GitHub Actions</span>
+                    <ExternalLink className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                    <span>Сборки GitHub Actions</span>
                   </a>
-                </div>
-              </div>
-
-              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
-                <div className="font-bold text-[#19191A] flex items-center gap-1.5">
-                  <Smartphone className="w-4 h-4 text-[#0077FF]" />
-                  <span>Быстрая установка через браузер (Android / iOS):</span>
                 </div>
                 <p className="text-[#505965] leading-relaxed">
                   • <strong>Android:</strong> Скачайте <strong>Mender-Lite-Android.apk</strong> выше или нажмите <strong>«⋮»</strong> → <strong>«Добавить на главный экран»</strong>.<br />
@@ -4732,7 +4795,7 @@ export const SettingsView: React.FC = () => {
                 onClick={() => setShowInstallGuideModal(false)}
                 className="v7-btn justify-center"
               >
-                <span>Понятно</span>
+                <span>Закрыть</span>
               </button>
             </div>
           </div>

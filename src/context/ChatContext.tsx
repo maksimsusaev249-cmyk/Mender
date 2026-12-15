@@ -68,6 +68,7 @@ import {
   saveOfflineSnapshot,
   loadOfflineSnapshot,
   sanitizeForSnapshot,
+  listChatDrafts,
 } from '../utils/offlineSync';
 import { getMenderDesktop, REMOTE_MENDER_ORIGIN } from '../utils/electron';
 import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
@@ -524,6 +525,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privateData,
     isAuthReady,
     isCloudSession,
+    relaySyncToken,
+    getSyncAuthHeader,
     isEmailVerificationPending,
     verifySecurityPinAction,
   } = useAuth();
@@ -695,6 +698,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const activeUnreadUidRef = useRef<string | undefined>(undefined);
   const profileRef = useRef<UserPublic | null>(profile);
   const chatsRef = useRef<Chat[]>([]);
+  const chatPrefsRef = useRef(chatPrefs);
+  const chatFoldersRef = useRef<ChatFolder[]>(chatFolders);
+  const autoSyncEnabledRef = useRef<boolean>(autoSyncEnabled);
+  const rawMessagesRef = useRef<Message[]>(rawMessages);
+  const isSyncingServerStateRef = useRef<boolean>(false);
+  const draftSyncTimerRef = useRef<number | null>(null);
   const chatStableMetaRef = useRef<
     Record<
       string,
@@ -744,6 +753,22 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     profileRef.current = profile;
   }, [profile]);
+
+  useEffect(() => {
+    chatPrefsRef.current = chatPrefs;
+  }, [chatPrefs]);
+
+  useEffect(() => {
+    chatFoldersRef.current = chatFolders;
+  }, [chatFolders]);
+
+  useEffect(() => {
+    autoSyncEnabledRef.current = autoSyncEnabled;
+  }, [autoSyncEnabled]);
+
+  useEffect(() => {
+    rawMessagesRef.current = rawMessages;
+  }, [rawMessages]);
 
   const markCloudSynced = useCallback(
     (force = false) => {
@@ -3852,7 +3877,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       (chatId.startsWith('chat_system_security_') || chatId.startsWith('chat_system_channels_')) &&
       !ownedChatsMap[chatId] &&
       !mem;
-    if (isVirtualSystemChat || !hasCloudAuth) {
+    if (isVirtualSystemChat) {
+      return;
+    }
+
+    if (!hasCloudAuth) {
+      window.setTimeout(() => {
+        void syncLocalStateWithServerRef.current?.({ pushPendingOnly: true });
+      }, 150);
       return;
     }
 
@@ -4440,6 +4472,299 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
   }, []);
 
+  const syncLocalStateWithServerRef = useRef<
+    ((opts?: { pushPendingOnly?: boolean }) => Promise<boolean>) | null
+  >(null);
+
+  const syncLocalStateWithServer = useCallback(
+    async (opts?: { pushPendingOnly?: boolean }): Promise<boolean> => {
+      const uid = firebaseUser?.uid;
+      if (!uid || isSyncingServerStateRef.current) return false;
+      if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
+
+      const authHeaders = await getSyncAuthHeader();
+      if (!authHeaders.Authorization) return false;
+
+      isSyncingServerStateRef.current = true;
+      try {
+        const readPendingRelayQueue = (): any[] => {
+          try {
+            const raw = localStorage.getItem(`mender_pending_relay_msgs_${uid}`);
+            const parsed = raw ? JSON.parse(raw) : [];
+            return Array.isArray(parsed) ? parsed : [];
+          } catch {
+            return [];
+          }
+        };
+
+        const writePendingRelayQueue = (items: any[]) => {
+          try {
+            if (items.length === 0) {
+              localStorage.removeItem(`mender_pending_relay_msgs_${uid}`);
+            } else {
+              localStorage.setItem(`mender_pending_relay_msgs_${uid}`, JSON.stringify(items.slice(-100)));
+            }
+          } catch {
+            // ignore storage errors
+          }
+        };
+
+        const ackedRelayMessageIds: string[] = [];
+
+        // If running with full Firebase Cloud Auth, pull first to pick up relay messages/prefs/drafts queued by QR Desktop
+        if (hasCloudAuth && !opts?.pushPendingOnly) {
+          try {
+            const pullRes = await fetch(resolveApiUrl('/api/sync/state'), {
+              method: 'GET',
+              headers: authHeaders,
+              cache: 'no-store',
+              signal: AbortSignal.timeout(7000),
+            });
+            if (pullRes.ok) {
+              const pullJson = (await pullRes.json().catch(() => null)) as {
+                state?: Record<string, any>;
+              } | null;
+              const remotePending = Array.isArray(pullJson?.state?.pendingRelayMessages)
+                ? (pullJson!.state!.pendingRelayMessages as any[])
+                : [];
+              for (const rm of remotePending) {
+                if (!rm || !rm.messageId || !rm.chatId || rm.senderId !== uid) continue;
+                try {
+                  const msgRef = doc(db, 'chats', String(rm.chatId), 'messages', String(rm.messageId));
+                  await setDoc(msgRef, {
+                    messageId: String(rm.messageId),
+                    chatId: String(rm.chatId),
+                    senderId: uid,
+                    senderName: String(rm.senderName || profileRef.current?.displayName || 'Пользователь').slice(0, 80),
+                    senderAvatar: String(rm.senderAvatar || profileRef.current?.avatarUrl || '').slice(0, 2000),
+                    recipientId: String(rm.recipientId || uid),
+                    chatVisibility: rm.chatVisibility === 'public' ? 'public' : 'private',
+                    type: rm.type || 'text',
+                    content: String(rm.content || '').slice(0, 4000),
+                    mediaUrl: String(rm.mediaUrl || '').slice(0, 2000),
+                    duration: Number(rm.duration || 0),
+                    status: 'sent',
+                    likesCount: 0,
+                    createdAt: serverTimestamp(),
+                    updatedAt: serverTimestamp(),
+                  });
+                  await updateDoc(doc(db, 'chats', String(rm.chatId)), {
+                    lastMessageText: String(rm.content || '').slice(0, 500),
+                    lastMessageType: rm.type || 'text',
+                    lastMessageSenderId: uid,
+                    updatedAt: serverTimestamp(),
+                  }).catch(() => {});
+                  ackedRelayMessageIds.push(String(rm.messageId));
+                } catch {
+                  // leave unacked to retry next sync
+                }
+              }
+            }
+          } catch {
+            // proceed with push/merge
+          }
+        }
+
+        const draftsRaw = listChatDrafts(uid);
+        const draftsPayload: Record<string, { text: string; updatedAtMs: number }> = {};
+        const nowMs = Date.now();
+        for (const [cid, txt] of Object.entries(draftsRaw)) {
+          draftsPayload[cid] = { text: txt, updatedAtMs: nowMs };
+        }
+
+        const prefsPayload: Record<string, any> = {};
+        for (const [cid, p] of Object.entries(chatPrefsRef.current || {})) {
+          prefsPayload[cid] = { ...p, updatedAtMs: (p as any)?.updatedAtMs || nowMs };
+        }
+
+        const pendingLocalRelay = !hasCloudAuth ? readPendingRelayQueue() : [];
+        const payloadBody: Record<string, any> = {
+          autoSyncEnabled: autoSyncEnabledRef.current,
+          chatPrefs: prefsPayload,
+          drafts: draftsPayload,
+          ...(ackedRelayMessageIds.length > 0 ? { ackedRelayMessageIds } : {}),
+          ...(pendingLocalRelay.length > 0 ? { pendingRelayMessages: pendingLocalRelay } : {}),
+        };
+
+        if (!opts?.pushPendingOnly) {
+          if (hasCloudAuth || chatsRef.current.length > 0) {
+            const chatsObj: Record<string, any> = {};
+            chatsRef.current
+              .filter(
+                c =>
+                  c?.chatId &&
+                  !c.chatId.startsWith('local_') &&
+                  !c.chatId.startsWith('chat_system_security_') &&
+                  !c.chatId.startsWith('chat_system_channels_')
+              )
+              .slice(0, 60)
+              .forEach(c => {
+                chatsObj[c.chatId] = sanitizeForSnapshot(c);
+              });
+            if (Object.keys(chatsObj).length > 0) {
+              payloadBody.chatsSnapshot = chatsObj;
+            }
+          }
+          if (chatFoldersRef.current.length > 0) {
+            payloadBody.foldersSnapshot = sanitizeForSnapshot(chatFoldersRef.current.slice(0, 50));
+          }
+          const openCid = activeChatIdRef.current;
+          if (
+            openCid &&
+            rawMessagesRef.current.length > 0 &&
+            !openCid.startsWith('local_') &&
+            !openCid.startsWith('chat_system_security_') &&
+            !openCid.startsWith('chat_system_channels_')
+          ) {
+            payloadBody.recentMessagesByChat = {
+              [openCid]: sanitizeForSnapshot(rawMessagesRef.current.slice(-40)),
+            };
+          }
+        }
+
+        const pushRes = await fetch(resolveApiUrl('/api/sync/state'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify(payloadBody),
+          signal: AbortSignal.timeout(8000),
+        });
+        if (!pushRes.ok) return false;
+
+        const pushJson = (await pushRes.json().catch(() => null)) as {
+          ok?: boolean;
+          state?: Record<string, any>;
+        } | null;
+        if (!pushJson?.ok || !pushJson.state) return false;
+
+        if (!hasCloudAuth && pendingLocalRelay.length > 0) {
+          writePendingRelayQueue([]);
+        }
+
+        const srv = pushJson.state;
+
+        // Merge server chatPrefs into local state & localStorage
+        if (srv.chatPrefs && typeof srv.chatPrefs === 'object') {
+          setChatPrefs(prev => {
+            const merged = { ...prev, ...(srv.chatPrefs as Record<string, any>) };
+            try {
+              localStorage.setItem(`mender_chat_prefs_${uid}`, JSON.stringify(merged));
+            } catch {
+              // ignore
+            }
+            return merged;
+          });
+        }
+
+        // Merge server drafts into localStorage and notify input composer
+        if (srv.drafts && typeof srv.drafts === 'object') {
+          try {
+            const curDrafts = listChatDrafts(uid);
+            let changed = false;
+            for (const [cid, d] of Object.entries(srv.drafts as Record<string, any>)) {
+              const txt = typeof d?.text === 'string' ? d.text : '';
+              if (txt && curDrafts[cid] !== txt) {
+                curDrafts[cid] = txt;
+                changed = true;
+              }
+            }
+            if (changed) {
+              localStorage.setItem(`mender_chat_drafts_v1_${uid}`, JSON.stringify(curDrafts));
+              window.dispatchEvent(new CustomEvent('mender:drafts-updated', { detail: { uid, fromServer: true } }));
+            }
+          } catch {
+            // ignore
+          }
+        }
+
+        // For QR / session_relay Desktop sessions without direct Firestore auth, apply synced chats/folders/messages from server
+        if (!hasCloudAuth) {
+          if (srv.chatsSnapshot && typeof srv.chatsSnapshot === 'object') {
+            const incomingChats = srv.chatsSnapshot as Record<string, Chat>;
+            if (Object.keys(incomingChats).length > 0) {
+              setOwnedChatsMap(prev => {
+                const next = { ...prev };
+                for (const [cid, chat] of Object.entries(incomingChats)) {
+                  if (!next[cid] || Number((chat as any)?.updatedAt?.seconds || 0) >= Number((next[cid] as any)?.updatedAt?.seconds || 0)) {
+                    next[cid] = chat;
+                  }
+                }
+                return next;
+              });
+            }
+          }
+
+          if (Array.isArray(srv.foldersSnapshot) && srv.foldersSnapshot.length > 0) {
+            setChatFolders(prev => {
+              const byId = new Map<string, ChatFolder>();
+              prev.forEach(f => byId.set(f.folderId, f));
+              (srv.foldersSnapshot as ChatFolder[]).forEach(f => {
+                if (f?.folderId) byId.set(f.folderId, f);
+              });
+              return Array.from(byId.values());
+            });
+          }
+
+          if (srv.recentMessagesByChat && typeof srv.recentMessagesByChat === 'object') {
+            for (const [cid, msgList] of Object.entries(
+              srv.recentMessagesByChat as Record<string, Message[]>
+            )) {
+              if (!Array.isArray(msgList) || msgList.length === 0) continue;
+              void saveOfflineSnapshot(`chat_messages_${uid}_${cid}`, sanitizeForSnapshot(msgList.slice(-150)));
+              if (activeChatIdRef.current === cid) {
+                setRawMessages(prev => {
+                  const byId = new Map<string, Message>();
+                  prev.forEach(m => byId.set(m.messageId, m));
+                  msgList.forEach(m => {
+                    if (m?.messageId) byId.set(m.messageId, m);
+                  });
+                  return Array.from(byId.values()).sort(compareMessagesChronologically);
+                });
+              }
+            }
+          }
+        }
+
+        return true;
+      } catch {
+        return false;
+      } finally {
+        isSyncingServerStateRef.current = false;
+      }
+    },
+    [firebaseUser?.uid, getSyncAuthHeader, hasCloudAuth]
+  );
+
+  useEffect(() => {
+    syncLocalStateWithServerRef.current = syncLocalStateWithServer;
+  }, [syncLocalStateWithServer]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    const onDraftsUpdated = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      if (detail?.fromServer || (detail?.uid && detail.uid !== uid)) return;
+      if (draftSyncTimerRef.current !== null) {
+        window.clearTimeout(draftSyncTimerRef.current);
+      }
+      draftSyncTimerRef.current = window.setTimeout(() => {
+        draftSyncTimerRef.current = null;
+        void syncLocalStateWithServerRef.current?.({ pushPendingOnly: true });
+      }, 1500);
+    };
+    window.addEventListener('mender:drafts-updated', onDraftsUpdated);
+    return () => {
+      window.removeEventListener('mender:drafts-updated', onDraftsUpdated);
+      if (draftSyncTimerRef.current !== null) {
+        window.clearTimeout(draftSyncTimerRef.current);
+        draftSyncTimerRef.current = null;
+      }
+    };
+  }, [firebaseUser?.uid]);
+
   const refreshPageDataNow = useCallback(
     async (opts?: { force?: boolean }) => {
       const now = Date.now();
@@ -4672,7 +4997,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           }
 
+          await syncLocalStateWithServer().catch(() => {});
           markCloudSynced(true);
+        } else if (onlineNow && uid) {
+          const syncedRelay = await syncLocalStateWithServer().catch(() => false);
+          if (syncedRelay) {
+            markCloudSynced(true);
+          }
         }
 
         setVisibilityTick(t => t + 1);
@@ -4682,7 +5013,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setIsAutoSyncing(false);
       }
     },
-    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, markCloudSynced, syncOfflineOutboxNow]
+    [checkNetworkNow, firebaseUser?.uid, hasCloudAuth, markCloudSynced, syncLocalStateWithServer, syncOfflineOutboxNow]
   );
 
   const setAutoSyncEnabled = useCallback(
@@ -4757,7 +5088,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('mender:api-origin-changed', handleResume);
 
     const periodicTimer =
-      autoSyncEnabled && isOnline && hasCloudAuth
+      autoSyncEnabled && isOnline && (hasCloudAuth || Boolean(relaySyncToken))
         ? window.setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
             void refreshPageDataNow();
@@ -4772,7 +5103,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       window.removeEventListener('mender:api-origin-changed', handleResume);
       if (periodicTimer !== null) window.clearInterval(periodicTimer);
     };
-  }, [firebaseUser?.uid, Boolean(profile), autoSyncEnabled, isOnline, hasCloudAuth, refreshPageDataNow]);
+  }, [firebaseUser?.uid, Boolean(profile), autoSyncEnabled, isOnline, hasCloudAuth, relaySyncToken, refreshPageDataNow]);
 
   // Keep local state synchronized when privacy/invite settings or invite-join events happen
   useEffect(() => {
@@ -5414,6 +5745,19 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPeerChatsMap(patchLocalChatPreview);
       setMemberFetchedChatsMap(patchLocalChatPreview);
       setPublicChatsMap(patchLocalChatPreview);
+
+      try {
+        const qKey = `mender_pending_relay_msgs_${myUid}`;
+        const existingQ = JSON.parse(localStorage.getItem(qKey) || '[]');
+        const nextQ = Array.isArray(existingQ) ? existingQ : [];
+        nextQ.push(sanitizeForSnapshot(localMsg));
+        localStorage.setItem(qKey, JSON.stringify(nextQ.slice(-100)));
+      } catch {
+        // ignore queue storage error
+      }
+      void syncLocalStateWithServer({ pushPendingOnly: true }).then(ok => {
+        if (ok) markCloudSynced(true);
+      });
       return;
     }
 
@@ -6231,6 +6575,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setChatFolders(prev => [...prev, optimisticFolder]);
 
     if (!hasCloudAuth) {
+      window.setTimeout(() => {
+        void syncLocalStateWithServer({ pushPendingOnly: true });
+      }, 150);
       return folderId;
     }
 

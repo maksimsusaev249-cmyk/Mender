@@ -116,17 +116,16 @@ export default defineConfig(({mode}) => {
 
     if (reqPath === '/api/desktop-installer/meta') {
       const meta = await getWindowsExeMeta();
+      if (!meta) {
+        return next();
+      }
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-store');
-      if (!meta) {
-        res.statusCode = 404;
-        res.end(JSON.stringify({ available: false, error: 'WINDOWS_EXE_NOT_BUILT' }));
-        return;
-      }
       res.statusCode = 200;
       res.end(
         JSON.stringify({
           available: true,
+          source: 'local',
           filename: setupExeName,
           size: meta.size,
           sha256: meta.sha256,

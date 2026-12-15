@@ -104,6 +104,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
 const RELAY_LOCAL_UID_STORAGE_KEY = 'mender_relay_local_uid';
+const RELAY_SYNC_TOKEN_PREFIX = 'mender_relay_sync_token_';
 const LOCAL_ACCOUNTS_STORAGE_KEY = 'mender_local_accounts_v1';
 const MAX_PIN_ATTEMPTS = 5;
 const PIN_LOCKOUT_DURATION_MS = 60000; // Base 60s lockout after 5 wrong attempts
@@ -354,6 +355,8 @@ interface AuthContextType {
   isAuthReady: boolean;
   isCloudSession: boolean;
   isRelayLocalSession: boolean;
+  relaySyncToken: string | null;
+  getSyncAuthHeader: () => Promise<Record<string, string>>;
   backendHealth: BackendHealthStatus;
   refreshBackendHealth: () => Promise<BackendHealthStatus>;
   isEmailVerificationPending: boolean;
@@ -580,6 +583,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return null;
     }
   });
+  const [relaySyncToken, setRelaySyncToken] = useState<string | null>(() => {
+    try {
+      const uid = localStorage.getItem(RELAY_LOCAL_UID_STORAGE_KEY);
+      return uid ? localStorage.getItem(`${RELAY_SYNC_TOKEN_PREFIX}${uid}`) : null;
+    } catch {
+      return null;
+    }
+  });
   const [backendHealth, setBackendHealth] = useState<BackendHealthStatus>(() => ({
     reachable: false,
     origin: getActiveApiOrigin(),
@@ -627,6 +638,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       `mender_chat_prefs_${targetUid}`,
       `mender_chat_folders_${targetUid}`,
       `mender_chat_mute_${targetUid}`,
+      `${RELAY_SYNC_TOKEN_PREFIX}${targetUid}`,
       getPinVerifiedStorageKey(targetUid),
       getPinAttemptsStorageKey(targetUid),
       getPinLockoutStorageKey(targetUid),
@@ -4109,12 +4121,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     if (data?.authMode === 'session_relay' && data.uid) {
       const targetUid = String(data.uid);
+      const nextRelaySyncToken =
+        typeof data.relaySyncToken === 'string' && data.relaySyncToken.trim()
+          ? data.relaySyncToken.trim()
+          : null;
       try {
         localStorage.setItem(RELAY_LOCAL_UID_STORAGE_KEY, targetUid);
+        if (nextRelaySyncToken) {
+          localStorage.setItem(`${RELAY_SYNC_TOKEN_PREFIX}${targetUid}`, nextRelaySyncToken);
+        }
       } catch {
         // ignore
       }
       setRelayLocalUid(targetUid);
+      if (nextRelaySyncToken) {
+        setRelaySyncToken(nextRelaySyncToken);
+      }
       const snap = (data.sessionProfile || {}) as Record<string, any>;
       const resolvedName = String(snap.displayName || data.displayName || 'Пользователь Mender');
       const resolvedUsername = String(snap.username || `user_${targetUid.slice(0, 6)}`);
@@ -6235,9 +6257,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     localStorage.removeItem(RELAY_LOCAL_UID_STORAGE_KEY);
     if (uid) {
       sessionStorage.removeItem(getPinVerifiedStorageKey(uid));
+      try {
+        localStorage.removeItem(`${RELAY_SYNC_TOKEN_PREFIX}${uid}`);
+      } catch {
+        // ignore
+      }
     }
     sessionStorage.removeItem('mender_pin_verified');
     setRelayLocalUid(null);
+    setRelaySyncToken(null);
     setFirebaseUser(null);
     setProfile(null);
     setPrivateData(null);
@@ -6677,6 +6705,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const isRelayLocalSession = Boolean(
     firebaseUser && !isCloudSession && relayLocalUid === firebaseUser.uid
   );
+
+  const getSyncAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return {};
+    if (auth.currentUser && auth.currentUser.uid === uid) {
+      try {
+        const idToken = await auth.currentUser.getIdToken();
+        if (idToken) return { Authorization: `Bearer ${idToken}` };
+      } catch {
+        // fallback below
+      }
+    }
+    let tok = relaySyncToken;
+    if (!tok) {
+      try {
+        tok = localStorage.getItem(`${RELAY_SYNC_TOKEN_PREFIX}${uid}`);
+      } catch {
+        tok = null;
+      }
+    }
+    if (tok) {
+      return { Authorization: `Bearer relay.${tok}` };
+    }
+    return {};
+  }, [firebaseUser?.uid, relaySyncToken]);
+
   const requiresPinGate = Boolean(
     privateData?.pinHash && privateData?.twoFactorEnabled !== false
   );
@@ -6717,6 +6771,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isAuthReady,
         isCloudSession,
         isRelayLocalSession,
+        relaySyncToken,
+        getSyncAuthHeader,
         backendHealth,
         refreshBackendHealth,
         isEmailVerificationPending,

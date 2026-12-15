@@ -656,6 +656,60 @@ export async function verifyQrLinkToken(
   }
 }
 
+export interface RelaySyncTokenPayload {
+  v: 1;
+  t: 'mender_relay_sync';
+  uid: string;
+  sid: string;
+  exp: number;
+}
+
+export async function signRelaySyncToken(
+  payload: RelaySyncTokenPayload,
+  secret: string
+): Promise<string> {
+  const body = strToBase64Url(JSON.stringify(payload));
+  const key = await getChallengeHmacKey(`${secret}:mender_relay_sync_v1`);
+  const sig = await crypto.subtle.sign('HMAC', key, textEncoder.encode(body));
+  return `${body}.${bytesToBase64Url(new Uint8Array(sig))}`;
+}
+
+export async function verifyRelaySyncToken(
+  token: string,
+  secret: string
+): Promise<RelaySyncTokenPayload | null> {
+  if (!token || typeof token !== 'string' || token.length > 1024) return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  try {
+    const key = await getChallengeHmacKey(`${secret}:mender_relay_sync_v1`);
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      base64UrlToBytes(parts[1]),
+      textEncoder.encode(parts[0])
+    );
+    if (!ok) return null;
+    const parsed = JSON.parse(textDecoder.decode(base64UrlToBytes(parts[0]))) as Partial<RelaySyncTokenPayload>;
+    if (
+      parsed?.v !== 1 ||
+      parsed?.t !== 'mender_relay_sync' ||
+      typeof parsed?.uid !== 'string' ||
+      !/^[a-zA-Z0-9_-]{3,128}$/.test(parsed.uid) ||
+      typeof parsed?.sid !== 'string' ||
+      !/^[a-zA-Z0-9_-]{6,128}$/.test(parsed.sid) ||
+      typeof parsed?.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp < Date.now()
+    ) {
+      return null;
+    }
+    return parsed as RelaySyncTokenPayload;
+  } catch {
+    return null;
+  }
+}
+
 export async function sha256Hex(value: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', textEncoder.encode(value));
   return bytesToHex(new Uint8Array(digest));
