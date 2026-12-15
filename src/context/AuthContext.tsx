@@ -379,6 +379,7 @@ interface AuthContextType {
     pin2FA?: string;
   }) => Promise<void>;
   loginWithQuickEmail: (email: string, displayName?: string, pin?: string) => Promise<void>;
+  loginInstantDemo: () => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   sendPhoneOtp: (phoneNumber: string, recaptchaContainerId: string) => Promise<void>;
   confirmPhoneOtp: (code: string) => Promise<void>;
@@ -2894,6 +2895,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const loginInstantDemo = async () => {
+    setAuthError(null);
+    try {
+      const demoEmail = `user_${Math.floor(1000 + Math.random() * 9000)}@mender.app`;
+      const demoName = 'Пользователь Mender';
+      await loginWithQuickEmail(demoEmail, demoName);
+    } catch (err: any) {
+      setAuthError(err?.message || 'Не удалось выполнить быстрый вход');
+      throw err;
+    }
+  };
+
   const loginWithGoogle = async () => {
     if (googlePopupInFlightRef.current) return;
     googlePopupInFlightRef.current = true;
@@ -2990,13 +3003,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       } else if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('Окно входа Google было закрыто до завершения входа.');
+      } else if (code === 'auth/operation-not-allowed') {
+        setAuthError(
+          'Вход через Google не активирован в настройках Firebase Authentication. Воспользуйтесь мгновенным входом в 1 клик или входом по Email и паролю.'
+        );
       } else if (
         code === 'auth/unauthorized-domain' ||
         code === 'auth/bad-request' ||
         errMsg.toLowerCase().includes('requested action is invalid')
       ) {
         setAuthError(
-          'Домен localhost ещё не добавлен в Firebase Authorized Domains. Используйте вход через Google с обновлённым Vercel или войдите по Email + пароль.'
+          'Домен ещё не добавлен в Firebase Authorized Domains. Воспользуйтесь мгновенным входом в 1 клик или входом по Email + пароль.'
         );
       } else if (code === 'auth/network-request-failed') {
         setAuthError('Нет подключения к сети для входа через Google. Войдите по сохранённому паролю офлайн.');
@@ -6789,6 +6806,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loginWithEmailAccount,
         registerWithEmailAccount,
         loginWithQuickEmail,
+        loginInstantDemo,
         loginWithGoogle,
         sendPhoneOtp,
         confirmPhoneOtp,

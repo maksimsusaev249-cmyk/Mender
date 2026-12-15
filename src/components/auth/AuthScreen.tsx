@@ -57,6 +57,7 @@ export const AuthScreen: React.FC = () => {
     resetForgottenPassword,
     registerWithEmailAccount,
     loginWithGoogle,
+    loginInstantDemo,
     sendPhoneOtp,
     confirmPhoneOtp,
     completeOnboardingProfile,
@@ -1661,6 +1662,15 @@ export const AuthScreen: React.FC = () => {
               >
                 <QrCode className="w-4 h-4 shrink-0" />
                 <span>Связать с телефоном</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => loginInstantDemo().catch(() => {})}
+                className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer mb-2"
+              >
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-600" />
+                <span>⚡ Быстрый вход (в 1 клик без Google)</span>
               </button>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
