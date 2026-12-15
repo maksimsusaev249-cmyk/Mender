@@ -97,6 +97,7 @@ import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { ChatFolderModal } from '../chats/ChatFolderModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
+import { MyProfileQrModal } from '../profile/MyProfileQrModal';
 import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { PrivacyLevel, FriendsPrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
@@ -226,6 +227,7 @@ export const SettingsView: React.FC = () => {
   const { isInstallable, isInstalled, isIOS, installApp } = usePWAInstall();
   const [showInstallGuideModal, setShowInstallGuideModal] = useState(false);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
+  const [showMyProfileQrModal, setShowMyProfileQrModal] = useState(false);
   const [showMobileNavMenuModal, setShowMobileNavMenuModal] = useState(false);
   const [buttonEditorScope, setButtonEditorScope] = useState<'desktop' | 'mobile'>('desktop');
   const [sidebarConfig, setSidebarConfig] = useState<SidebarButtonConfig>(() =>
@@ -1993,13 +1995,23 @@ export const SettingsView: React.FC = () => {
                 {/* КАТЕГОРИЯ 1: ПРОФИЛЬ И ДАННЫЕ */}
                 {activeDesktopSettingsTab === 'profile' && (
                   <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-5">
-                    <div>
-                      <h2 className="text-base font-bold text-[#19191A]">
-                        Основные данные профиля
-                      </h2>
-                      <p className="text-xs text-[#818C99] mt-0.5">
-                        Измените аватарку, отображаемое имя, уникальный @username и информацию о себе
-                      </p>
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <h2 className="text-base font-bold text-[#19191A]">
+                          Основные данные профиля
+                        </h2>
+                        <p className="text-xs text-[#818C99] mt-0.5">
+                          Измените аватарку, отображаемое имя, уникальный @username и информацию о себе
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowMyProfileQrModal(true)}
+                        className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-xs shrink-0"
+                      >
+                        <QrCode className="w-4 h-4" />
+                        <span>Мой QR-код приглашения</span>
+                      </button>
                     </div>
 
                     {!isCloudSession && (
@@ -4936,6 +4948,10 @@ export const SettingsView: React.FC = () => {
             );
           }}
         />
+      )}
+
+      {showMyProfileQrModal && (
+        <MyProfileQrModal onClose={() => setShowMyProfileQrModal(false)} />
       )}
 
       <MobileNavCustomizerModal
