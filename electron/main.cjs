@@ -139,11 +139,29 @@ function normalizeRemoteOrigin(raw) {
   }
 }
 
-function loadDesktopConfigOrigin() {
+function readDesktopConfigObject() {
   try {
     const file = getDesktopConfigFile();
-    if (!fs.existsSync(file)) return ENV_REMOTE_ORIGIN;
+    if (!fs.existsSync(file)) return {};
     const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeDesktopConfigObject(patch) {
+  try {
+    const next = { ...readDesktopConfigObject(), ...patch };
+    fs.writeFileSync(getDesktopConfigFile(), JSON.stringify(next), 'utf8');
+  } catch {
+    // ignore config write errors
+  }
+}
+
+function loadDesktopConfigOrigin() {
+  try {
+    const parsed = readDesktopConfigObject();
     const saved = normalizeRemoteOrigin(parsed?.remoteApiOrigin);
     return saved || ENV_REMOTE_ORIGIN;
   } catch {
@@ -154,16 +172,50 @@ function loadDesktopConfigOrigin() {
 function saveDesktopConfigOrigin(nextOrigin) {
   const normalized = normalizeRemoteOrigin(nextOrigin) || DEFAULT_REMOTE_ORIGIN;
   currentRemoteOrigin = normalized;
-  try {
-    fs.writeFileSync(
-      getDesktopConfigFile(),
-      JSON.stringify({ remoteApiOrigin: normalized }),
-      'utf8'
-    );
-  } catch {
-    // ignore config write errors
-  }
+  writeDesktopConfigObject({ remoteApiOrigin: normalized });
   return normalized;
+}
+
+async function applyElectronNetworkProfile(payload) {
+  const rawProxy = typeof payload?.proxyRules === 'string' ? payload.proxyRules.trim() : '';
+  const rawDns = typeof payload?.dnsServer === 'string' ? payload.dnsServer.trim() : '';
+
+  try {
+    const desktopSession = session.fromPartition(DESKTOP_PARTITION);
+    if (rawProxy) {
+      await desktopSession.setProxy({ proxyRules: rawProxy });
+    } else {
+      await desktopSession.setProxy({ mode: 'system' });
+    }
+  } catch (err) {
+    return { ok: false, error: err?.message || 'PROXY_APPLY_FAILED' };
+  }
+
+  try {
+    if (typeof app.configureHostResolver === 'function') {
+      if (rawDns && rawDns.startsWith('https://')) {
+        app.configureHostResolver({
+          enableBuiltInResolver: true,
+          secureDnsMode: 'secure',
+          secureDnsServers: [rawDns],
+        });
+      } else {
+        app.configureHostResolver({
+          enableBuiltInResolver: true,
+          secureDnsMode: 'automatic',
+          secureDnsServers: [],
+        });
+      }
+    }
+  } catch {
+    // ignore if unsupported by OS/Chromium runtime
+  }
+
+  writeDesktopConfigObject({
+    proxyRules: rawProxy || '',
+    dnsServer: rawDns || '',
+  });
+  return { ok: true, proxyRules: rawProxy || '', dnsServer: rawDns || '' };
 }
 
 const DESKTOP_PARTITION = 'persist:mender';
@@ -1112,6 +1164,10 @@ if (isElectronRuntime) {
     return probeRemoteNetwork(currentRemoteOrigin);
   });
 
+  ipcMain.handle('mender:apply-network-profile', async (_event, payload) => {
+    return applyElectronNetworkProfile(payload || {});
+  });
+
   ipcMain.handle('mender:google-oauth-popup', () => {
     return new Promise(resolve => {
       const targetOrigin =
@@ -1439,6 +1495,13 @@ if (isElectronRuntime) {
 
   app.whenReady().then(async () => {
     currentRemoteOrigin = loadDesktopConfigOrigin();
+    const savedNetCfg = readDesktopConfigObject();
+    if (savedNetCfg.proxyRules || savedNetCfg.dnsServer) {
+      await applyElectronNetworkProfile({
+        proxyRules: savedNetCfg.proxyRules || '',
+        dnsServer: savedNetCfg.dnsServer || '',
+      }).catch(() => {});
+    }
     configurePermissionsAndScreenCapture();
     createTray();
     await createMainWindow();

@@ -35,6 +35,7 @@ import {
   Moon,
   LayoutGrid,
   RefreshCw,
+  Globe,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -916,6 +917,23 @@ export const MenuHubView: React.FC = () => {
           color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
           meta: 'Открыть редактор',
           onClick: () => openSettingsSection('buttons'),
+        },
+        {
+          id: 'network_menu_hub',
+          title: 'Сервер, прокси и DNS',
+          subtitle: 'Меню выбора подключения (сервер, прокси или DNS)',
+          icon: Globe,
+          color: 'bg-[#0077FF]/12 text-[#0077FF]',
+          meta: 'Открыть меню',
+          onClick: () => {
+            try {
+              sessionStorage.setItem('mender_open_network_menu', '1');
+            } catch {
+              // ignore
+            }
+            setActiveTab('settings');
+            window.dispatchEvent(new CustomEvent('mender:open-network-menu'));
+          },
         },
       ],
     },

@@ -1196,7 +1196,7 @@ export const ChatWindow: React.FC = () => {
           ? {
               messageId: replyTarget.messageId,
               senderName: replyTarget.senderName,
-              content: replyTarget.content,
+              content: getMessageReplyPreviewText(replyTarget),
             }
           : null,
       });
@@ -1245,7 +1245,7 @@ export const ChatWindow: React.FC = () => {
           ? {
               messageId: replyTarget.messageId,
               senderName: replyTarget.senderName,
-              content: replyTarget.content,
+              content: getMessageReplyPreviewText(replyTarget),
             }
           : null,
       });
@@ -1274,7 +1274,7 @@ export const ChatWindow: React.FC = () => {
           ? {
               messageId: replyTarget.messageId,
               senderName: replyTarget.senderName,
-              content: replyTarget.content,
+              content: getMessageReplyPreviewText(replyTarget),
             }
           : null,
       });
@@ -1282,6 +1282,18 @@ export const ChatWindow: React.FC = () => {
       if (replyTarget) setReplyingToMessage(replyTarget);
       setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось отправить GIF.'));
     }
+  };
+
+  const getMessageReplyPreviewText = (msg: Message): string => {
+    const trimmed = (msg.content || '').trim();
+    if (trimmed) return trimmed;
+    if (msg.type === 'voice') return 'Голосовое сообщение';
+    if (msg.type === 'video_circle') return 'Видеокружочек';
+    if (msg.type === 'sticker') return 'Стикер';
+    if (msg.type === 'video') return 'Видеозапись';
+    if (msg.type === 'file') return msg.mediaName || 'Документ';
+    if (msg.type === 'image') return 'Фотография';
+    return 'Сообщение';
   };
 
   const handleStartEditMessage = (msg: Message) => {
@@ -1346,6 +1358,8 @@ export const ChatWindow: React.FC = () => {
     if (!file || uploadingMedia || blockedOtherUser || !canPostInChannel) return;
     setUploadingMedia(true);
     setShowAttachmentsMenu(false);
+    const replyTarget = replyingToMessage;
+    setReplyingToMessage(null);
     try {
       await sendMessage({
         content: file.name || 'Документ',
@@ -1353,8 +1367,16 @@ export const ChatWindow: React.FC = () => {
         mediaBlobOrFile: file,
         mediaName: file.name || 'document',
         mediaSize: file.size || 0,
+        replyTo: replyTarget
+          ? {
+              messageId: replyTarget.messageId,
+              senderName: replyTarget.senderName,
+              content: getMessageReplyPreviewText(replyTarget),
+            }
+          : null,
       });
     } catch (err: any) {
+      if (replyTarget) setReplyingToMessage(replyTarget);
       setRecordingError(formatFirestoreErrorForUser(err, 'Не удалось отправить файл.'));
     } finally {
       setUploadingMedia(false);
@@ -1478,6 +1500,8 @@ export const ChatWindow: React.FC = () => {
 
     setUploadingMedia(true);
     setRecordingError(null);
+    const replyTarget = replyingToMessage;
+    setReplyingToMessage(null);
     try {
       const mimeType = recorder.mimeType || (isVideo ? 'video/webm' : 'audio/webm');
       const blob = new Blob(recordedChunksRef.current, { type: mimeType });
@@ -1486,8 +1510,16 @@ export const ChatWindow: React.FC = () => {
         type: isVideo ? 'video_circle' : 'voice',
         mediaBlobOrFile: blob,
         duration,
+        replyTo: replyTarget
+          ? {
+              messageId: replyTarget.messageId,
+              senderName: replyTarget.senderName,
+              content: getMessageReplyPreviewText(replyTarget),
+            }
+          : null,
       });
     } catch (err: any) {
+      if (replyTarget) setReplyingToMessage(replyTarget);
       setRecordingError(
         formatFirestoreErrorForUser(
           err,
@@ -3178,6 +3210,21 @@ export const ChatWindow: React.FC = () => {
                       )}
                     </div>
 
+                    {/* Mobile 1-tap Actions Trigger */}
+                    <button
+                      type="button"
+                      onClick={e => {
+                        e.stopPropagation();
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        openMessageContextMenu(rect.left, rect.bottom + 4, msg);
+                      }}
+                      className="md:hidden p-1.5 rounded-lg bg-white/80 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-[#19191A] cursor-pointer shrink-0 mb-1"
+                      title="Действия с сообщением"
+                      aria-label="Действия с сообщением"
+                    >
+                      <MoreHorizontal className="w-3.5 h-3.5" />
+                    </button>
+
                     {/* Desktop Quick Hover Actions */}
                     <div className="hidden md:flex items-center gap-0.5 opacity-0 pointer-events-none group-hover:opacity-100 group-hover:pointer-events-auto group-focus-within:opacity-100 group-focus-within:pointer-events-auto transition-opacity shrink-0 mb-1">
                       <button
@@ -3190,7 +3237,13 @@ export const ChatWindow: React.FC = () => {
                       </button>
                       <button
                         type="button"
-                        onClick={() => reactToMessage(msg, '❤️')}
+                        onClick={() => {
+                          void reactToMessage(msg, '❤️').catch(err =>
+                            setRecordingError(
+                              formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
+                            )
+                          );
+                        }}
                         className="p-1.5 rounded-lg bg-white/90 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-red-500 cursor-pointer shadow-2xs"
                         title="Поставить реакцию"
                       >
@@ -3353,7 +3406,9 @@ export const ChatWindow: React.FC = () => {
                 <span className="font-semibold text-[#0077FF] mr-1.5">
                   Ответ {replyingToMessage.senderName}:
                 </span>
-                <span className="text-[#626D7A]">{replyingToMessage.content}</span>
+                <span className="text-[#626D7A]">
+                  {getMessageReplyPreviewText(replyingToMessage)}
+                </span>
               </div>
             </div>
             <button
@@ -3957,8 +4012,13 @@ export const ChatWindow: React.FC = () => {
                     key={emoji}
                     type="button"
                     onClick={() => {
-                      reactToMessage(contextMenu.msg, emoji);
+                      const targetMsg = contextMenu.msg;
                       setContextMenu(null);
+                      void reactToMessage(targetMsg, emoji).catch(err =>
+                        setRecordingError(
+                          formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
+                        )
+                      );
                     }}
                     className={`w-7 h-7 rounded-lg flex items-center justify-center text-base hover:scale-125 transition-transform cursor-pointer ${
                       isSelected ? 'bg-[#0077FF]/20 ring-1 ring-[#0077FF]' : 'hover:bg-white'
@@ -4033,9 +4093,16 @@ export const ChatWindow: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => {
-                deleteMessageForMe(contextMenu.msg);
+              onClick={async () => {
+                const targetMsg = contextMenu.msg;
                 setContextMenu(null);
+                try {
+                  await deleteMessageForMe(targetMsg);
+                } catch (err: any) {
+                  setRecordingError(
+                    formatFirestoreErrorForUser(err, 'Не удалось удалить сообщение у себя.')
+                  );
+                }
               }}
               className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#818C99] hover:bg-[#F2F3F5] hover:text-[#19191A] transition-colors cursor-pointer"
             >
@@ -4045,12 +4112,20 @@ export const ChatWindow: React.FC = () => {
 
             {(contextMenu.msg.senderId === profile?.uid ||
               isOwnerOrAdmin ||
+              isModerator ||
               activeChat.type === 'direct') && (
               <button
                 type="button"
-                onClick={() => {
-                  deleteMessageForEveryone(contextMenu.msg.messageId);
+                onClick={async () => {
+                  const targetMsgId = contextMenu.msg.messageId;
                   setContextMenu(null);
+                  try {
+                    await deleteMessageForEveryone(targetMsgId);
+                  } catch (err: any) {
+                    setRecordingError(
+                      formatFirestoreErrorForUser(err, 'Не удалось удалить сообщение у всех.')
+                    );
+                  }
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50 transition-colors cursor-pointer"
               >
@@ -4087,7 +4162,7 @@ export const ChatWindow: React.FC = () => {
             </div>
 
             <div className="p-2.5 rounded-xl bg-[#F5F6F8] border border-[#E1E3E6] text-xs text-[#2C3138] truncate shrink-0">
-              {forwardingMessage.content}
+              {getMessageReplyPreviewText(forwardingMessage)}
             </div>
 
             <div className="flex-1 max-h-72 overflow-y-auto space-y-1.5 pr-1">

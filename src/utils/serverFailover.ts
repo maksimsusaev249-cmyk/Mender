@@ -14,7 +14,19 @@ const FAILOVER_LATENCY_MS = 9000;
 const HEALTH_PROBE_INTERVAL_MS = 15000;
 const RELAY_QUEUE_STORAGE_KEY = 'mender_relay_pending_ops_v1';
 
-let currentMode: BackendTransportMode = 'firebase';
+const PREFER_RELAY_STORAGE_KEY = 'mender_prefer_relay_v1';
+
+let preferServerFailover =
+  typeof localStorage !== 'undefined' &&
+  (() => {
+    try {
+      return localStorage.getItem(PREFER_RELAY_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  })();
+
+let currentMode: BackendTransportMode = preferServerFailover ? 'server_failover' : 'firebase';
 let slowStreak = 0;
 let consecutiveFailures = 0;
 let probeTimer: number | null = null;
@@ -100,6 +112,7 @@ function switchToServerFailover() {
 }
 
 function switchToFirebase() {
+  if (preferServerFailover) return;
   slowStreak = 0;
   consecutiveFailures = 0;
   if (currentMode !== 'firebase') {
@@ -108,6 +121,33 @@ function switchToFirebase() {
   }
   stopRecoveryProbe();
   void flushRelayOpsToFirebase();
+}
+
+export function setPreferServerFailover(enabled: boolean): BackendTransportMode {
+  preferServerFailover = Boolean(enabled);
+  if (typeof localStorage !== 'undefined') {
+    try {
+      if (preferServerFailover) {
+        localStorage.setItem(PREFER_RELAY_STORAGE_KEY, '1');
+      } else {
+        localStorage.removeItem(PREFER_RELAY_STORAGE_KEY);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  if (preferServerFailover) {
+    currentMode = 'server_failover';
+    notifyModeListeners();
+  } else {
+    slowStreak = 0;
+    consecutiveFailures = 0;
+    currentMode = 'firebase';
+    stopRecoveryProbe();
+    notifyModeListeners();
+    void flushRelayOpsToFirebase();
+  }
+  return currentMode;
 }
 
 export function markFirebaseLatency(durationMs: number): void {
@@ -119,7 +159,7 @@ export function markFirebaseLatency(durationMs: number): void {
   } else {
     slowStreak = 0;
     consecutiveFailures = 0;
-    if (currentMode === 'server_failover') {
+    if (currentMode === 'server_failover' && !preferServerFailover) {
       switchToFirebase();
     }
   }
@@ -151,15 +191,42 @@ export function markFirebaseFailure(err?: unknown): void {
   }
 }
 
-async function getBearerAuthHeader(): Promise<Record<string, string>> {
+export async function getBearerAuthHeader(preferredUid?: string): Promise<Record<string, string>> {
   try {
     const user = auth.currentUser;
-    if (!user) return {};
-    const token = await user.getIdToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
+    if (user) {
+      const token = await user.getIdToken();
+      if (token) return { Authorization: `Bearer ${token}` };
+    }
   } catch {
-    return {};
+    // fallback to relay sync token below
   }
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const uid =
+        preferredUid ||
+        localStorage.getItem('mender_relay_local_uid_v1') ||
+        '';
+      if (uid) {
+        const tok = localStorage.getItem(`mender_relay_sync_token_${uid}`);
+        if (tok) {
+          return { Authorization: `Bearer relay.${tok}` };
+        }
+      }
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith('mender_relay_sync_token_')) {
+          const tok = localStorage.getItem(k);
+          if (tok) return { Authorization: `Bearer relay.${tok}` };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  return {};
 }
 
 function normalizeServerDocForReplay(data: Record<string, any> | undefined): Record<string, any> {

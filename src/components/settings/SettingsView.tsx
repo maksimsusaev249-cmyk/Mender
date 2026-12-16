@@ -60,6 +60,7 @@ import {
   UserPlus,
   UserCheck,
   RefreshCw,
+  Menu,
 } from 'lucide-react';
 import {
   CALL_RINGTONES,
@@ -80,12 +81,18 @@ import {
   GITHUB_ACTIONS_URL,
   GITHUB_RELEASES_URL,
   isElectronApp,
-  REMOTE_MENDER_ORIGIN,
   startImmediateWindowsInstall,
   WINDOWS_EXE_DOWNLOAD_NAME,
   WindowsInstallProgress,
 } from '../../utils/electron';
-import { getActiveApiOrigin, normalizeApiOrigin, setActiveApiOrigin } from '../../utils/api';
+import {
+  getCategoryLabelRu,
+  getNetworkOptionById,
+  getSavedNetworkSelection,
+  NetworkSelectionState,
+  resolveNetworkOptionAddress,
+} from '../../utils/networkConfig';
+import { NetworkMenuModal } from './NetworkMenuModal';
 import { getDeviceDetailsString } from '../../utils/securityNotifications';
 import {
   getBrowserNotificationPermission,
@@ -242,7 +249,10 @@ export const SettingsView: React.FC = () => {
   const [installingWindows, setInstallingWindows] = useState(false);
   const [windowsDownloadProgress, setWindowsDownloadProgress] =
     useState<WindowsInstallProgress | null>(null);
-  const [serverOriginInput, setServerOriginInput] = useState<string>(() => getActiveApiOrigin());
+  const [showNetworkMenuModal, setShowNetworkMenuModal] = useState(false);
+  const [networkSelection, setNetworkSelection] = useState<NetworkSelectionState>(() =>
+    getSavedNetworkSelection()
+  );
   const [serverOriginBusy, setServerOriginBusy] = useState(false);
   const [serverOriginNotice, setServerOriginNotice] = useState<string | null>(null);
   const [browserNotifPerm, setBrowserNotifPerm] =
@@ -390,6 +400,12 @@ export const SettingsView: React.FC = () => {
         setButtonEditorScope('mobile');
         setShowMobileNavMenuModal(true);
       }
+      if (sessionStorage.getItem('mender_open_network_menu') === '1') {
+        sessionStorage.removeItem('mender_open_network_menu');
+        setSection('settings');
+        setSettingsSubTab('sessions');
+        setShowNetworkMenuModal(true);
+      }
     } catch {
       // ignore
     }
@@ -404,11 +420,23 @@ export const SettingsView: React.FC = () => {
       setButtonEditorScope('mobile');
       setShowMobileNavMenuModal(true);
     };
+    const openNetworkMenuHandler = () => {
+      setSection('settings');
+      setSettingsSubTab('sessions');
+      setShowNetworkMenuModal(true);
+    };
+    const syncNetworkSelectionHandler = () => {
+      setNetworkSelection(getSavedNetworkSelection());
+    };
     window.addEventListener('mender:profile-section', handler);
     window.addEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
+    window.addEventListener('mender:open-network-menu', openNetworkMenuHandler);
+    window.addEventListener('mender:network-selection-changed', syncNetworkSelectionHandler);
     return () => {
       window.removeEventListener('mender:profile-section', handler);
       window.removeEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
+      window.removeEventListener('mender:open-network-menu', openNetworkMenuHandler);
+      window.removeEventListener('mender:network-selection-changed', syncNetworkSelectionHandler);
     };
   }, []);
 
@@ -3839,81 +3867,48 @@ export const SettingsView: React.FC = () => {
                         />
                       </div>
 
-                      <div className="space-y-2 pt-1">
-                        <label className="block text-[11px] font-semibold text-[#5C6470]">
-                          Адрес общего сервера Mender (API origin) для синхронизации Desktop и Web:
-                        </label>
-                        <div className="flex flex-col sm:flex-row gap-2">
-                          <input
-                            type="url"
-                            value={serverOriginInput}
-                            onChange={e => setServerOriginInput(e.target.value)}
-                            placeholder={REMOTE_MENDER_ORIGIN}
-                            className="v7-input font-mono text-xs flex-1"
-                          />
-                          <div className="flex items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={serverOriginBusy}
-                              onClick={async () => {
-                                const normalized = normalizeApiOrigin(serverOriginInput);
-                                if (!normalized) {
-                                  setServerOriginNotice(
-                                    'Укажите корректный URL сервера (например, https://mender-sigma.vercel.app или http://localhost:3000)'
-                                  );
-                                  return;
-                                }
-                                setServerOriginBusy(true);
-                                setServerOriginNotice(null);
-                                try {
-                                  const applied = await setActiveApiOrigin(normalized);
-                                  setServerOriginInput(applied);
-                                  const [, health] = await Promise.all([
-                                    checkNetworkNow(),
-                                    refreshBackendHealth(),
-                                  ]);
-                                  setServerOriginNotice(
-                                    health.reachable
-                                      ? `Подключено к ${applied} (Firebase: ${health.firebaseProjectId}, Custom Token API: ${
-                                          health.customAuthConfigured ? 'активен' : 'не задан'
-                                        })`
-                                      : `Адрес ${applied} сохранён, но сервер сейчас не отвечает.`
-                                  );
-                                } finally {
-                                  setServerOriginBusy(false);
-                                }
-                              }}
-                              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-60"
-                            >
-                              Сохранить сервер
-                            </button>
-                            <button
-                              type="button"
-                              disabled={serverOriginBusy}
-                              onClick={async () => {
-                                setServerOriginBusy(true);
-                                setServerOriginNotice(null);
-                                try {
-                                  const applied = await setActiveApiOrigin(null);
-                                  setServerOriginInput(applied);
-                                  await Promise.all([checkNetworkNow(), refreshBackendHealth()]);
-                                  setServerOriginNotice(`Восстановлен адрес по умолчанию: ${applied}`);
-                                } finally {
-                                  setServerOriginBusy(false);
-                                }
-                              }}
-                              className="px-3 py-2 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold cursor-pointer"
-                            >
-                              По умолчанию
-                            </button>
+                      {(() => {
+                        const activeOpt = getNetworkOptionById(networkSelection.selectedId);
+                        const activeAddr = resolveNetworkOptionAddress(
+                          activeOpt,
+                          networkSelection.customValues
+                        );
+                        return (
+                          <div className="space-y-2 pt-1">
+                            <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="text-xs font-bold text-[#19191A]">
+                                    Сервер, прокси или DNS
+                                  </span>
+                                  <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
+                                    {getCategoryLabelRu(activeOpt.category)}
+                                  </span>
+                                </div>
+                                <div className="text-xs font-semibold text-[#19191A] truncate">
+                                  {activeOpt.title}
+                                </div>
+                                <div className="text-[11px] font-mono text-[#626D7A] truncate">
+                                  {activeAddr}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setShowNetworkMenuModal(true)}
+                                className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
+                              >
+                                <Menu className="w-4 h-4" />
+                                <span>Меню</span>
+                              </button>
+                            </div>
+                            {serverOriginNotice && (
+                              <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
+                                {serverOriginNotice}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                        {serverOriginNotice && (
-                          <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
-                            {serverOriginNotice}
-                          </div>
-                        )}
-                      </div>
+                        );
+                      })()}
                     </div>
 
                     <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
@@ -5197,6 +5192,16 @@ export const SettingsView: React.FC = () => {
             className="max-w-full max-h-[82vh] rounded-2xl object-contain shadow-2xl"
           />
         </div>
+      )}
+      {showNetworkMenuModal && (
+        <NetworkMenuModal
+          onClose={() => setShowNetworkMenuModal(false)}
+          onApplied={async message => {
+            setNetworkSelection(getSavedNetworkSelection());
+            setServerOriginNotice(message);
+            await Promise.all([checkNetworkNow(), refreshBackendHealth()]);
+          }}
+        />
       )}
     </div>
   );

@@ -126,6 +126,58 @@ function getTimestampMs(ts?: any, idWithTimestamp?: string): number {
   return 0;
 }
 
+const LOCAL_COMM_REQUESTS_KEY = 'mender_local_comm_join_requests_v1';
+
+function readLocalCommRequests(communityId: string): CommunityJoinRequest[] {
+  if (typeof window === 'undefined' || !communityId) return [];
+  try {
+    const raw = localStorage.getItem(LOCAL_COMM_REQUESTS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, CommunityJoinRequest[]>;
+    const list = parsed?.[communityId];
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+function upsertLocalCommRequest(communityId: string, req: CommunityJoinRequest): void {
+  if (typeof window === 'undefined' || !communityId || !req?.userId) return;
+  try {
+    const raw = localStorage.getItem(LOCAL_COMM_REQUESTS_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, CommunityJoinRequest[]>) : {};
+    const current = Array.isArray(parsed[communityId]) ? parsed[communityId] : [];
+    const filtered = current.filter((item) => item.userId !== req.userId);
+    parsed[communityId] = [req, ...filtered].slice(0, 60);
+    localStorage.setItem(LOCAL_COMM_REQUESTS_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeCommRequests(
+  ...lists: Array<CommunityJoinRequest[] | undefined>
+): CommunityJoinRequest[] {
+  const byUid = new Map<string, CommunityJoinRequest>();
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (!item?.userId) continue;
+      const existing = byUid.get(item.userId);
+      if (!existing) {
+        byUid.set(item.userId, item);
+      } else {
+        const existingMs = getTimestampMs(existing.updatedAt || existing.createdAt);
+        const nextMs = getTimestampMs(item.updatedAt || item.createdAt);
+        if (nextMs >= existingMs) {
+          byUid.set(item.userId, item);
+        }
+      }
+    }
+  }
+  return Array.from(byUid.values());
+}
+
 export interface ClientDialogSummary {
   dialogId: string;
   communityId: string;
@@ -913,8 +965,14 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     let unsubRequests: (() => void) | undefined;
     let unsubLogs: (() => void) | undefined;
+    let stopRelayRequests = false;
 
     if (isStaffSelected) {
+      const localInitial = readLocalCommRequests(selectedCommunityId);
+      if (localInitial.length > 0) {
+        setSelectedJoinRequests((prev) => mergeCommRequests(prev, localInitial));
+      }
+
       const reqQ = query(
         collection(db, 'communities', selectedCommunityId, 'join_requests'),
         limit(40)
@@ -922,10 +980,23 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       unsubRequests = onSnapshot(
         reqQ,
         (snap) => {
-          setSelectedJoinRequests(snap.docs.map((d) => d.data() as CommunityJoinRequest));
+          const fsReqs = snap.docs.map((d) => d.data() as CommunityJoinRequest);
+          const localReqs = readLocalCommRequests(selectedCommunityId);
+          setSelectedJoinRequests(mergeCommRequests(localReqs, fsReqs));
         },
         () => {}
       );
+
+      void relayReadCollection<CommunityJoinRequest>(
+        `communities/${selectedCommunityId}/join_requests`,
+        40
+      )
+        .then((relayReqs) => {
+          if (stopRelayRequests || relayReqs.length === 0) return;
+          const localReqs = readLocalCommRequests(selectedCommunityId);
+          setSelectedJoinRequests((prev) => mergeCommRequests(prev, localReqs, relayReqs));
+        })
+        .catch(() => {});
 
       const logsQ = query(
         collection(db, 'communities', selectedCommunityId, 'audit_logs'),
@@ -1003,6 +1074,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     window.addEventListener('mender:app-refreshed', handleRefreshSelected);
 
     return () => {
+      stopRelayRequests = true;
       window.removeEventListener('mender:app-refreshed', handleRefreshSelected);
       unsubPosts();
       unsubFolders();
@@ -1787,31 +1859,85 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       const safeUsername = (profile?.username || 'user').trim().slice(0, 40) || 'user';
       const safeAvatar =
         profile?.avatarUrl && profile.avatarUrl.length <= 2000 ? profile.avatarUrl : '';
+      const cleanMessage = message.trim().slice(0, 300);
+      const nowSec = Math.floor(Date.now() / 1000);
 
-      const reqRef = doc(db, 'communities', communityId, 'join_requests', firebaseUser.uid);
-      const existingReq = await getDoc(reqRef).catch(() => null);
-      if (existingReq?.exists()) {
-        const prevStatus = (existingReq.data() as CommunityJoinRequest).status;
-        if (prevStatus === 'pending') {
-          rememberCommunityId(communityId);
-          setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
-          return;
-        }
-        await deleteDoc(reqRef);
-      }
-
-      await setDoc(reqRef, {
+      const localReq: CommunityJoinRequest = {
         requestId: firebaseUser.uid,
         communityId,
         userId: firebaseUser.uid,
         displayName: safeName,
         username: safeUsername,
         avatarUrl: safeAvatar,
-        message: message.trim().slice(0, 300),
+        message: cleanMessage,
         status: 'pending',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
+        createdAt: { seconds: nowSec },
+        updatedAt: { seconds: nowSec },
+      };
+
+      const relayReqPayload = {
+        ...localReq,
+        createdAt: '__SERVER_TIMESTAMP__',
+        updatedAt: '__SERVER_TIMESTAMP__',
+      };
+
+      const canUseFirestore = Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
+
+      if (canUseFirestore) {
+        const reqRef = doc(db, 'communities', communityId, 'join_requests', firebaseUser.uid);
+        try {
+          const existingReq = await Promise.race([
+            getDoc(reqRef).catch(() => null),
+            new Promise<null>((res) => setTimeout(() => res(null), 6000)),
+          ]);
+          if (existingReq?.exists()) {
+            const prevStatus = (existingReq.data() as CommunityJoinRequest).status;
+            if (prevStatus === 'pending') {
+              upsertLocalCommRequest(communityId, localReq);
+              rememberCommunityId(communityId);
+              setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
+              return;
+            }
+            await deleteDoc(reqRef).catch(() => {});
+          }
+
+          await Promise.race([
+            setDoc(reqRef, {
+              requestId: firebaseUser.uid,
+              communityId,
+              userId: firebaseUser.uid,
+              displayName: safeName,
+              username: safeUsername,
+              avatarUrl: safeAvatar,
+              message: cleanMessage,
+              status: 'pending',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            }),
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error('network_timeout')), 8000)
+            ),
+          ]);
+          upsertLocalCommRequest(communityId, localReq);
+          rememberCommunityId(communityId);
+          setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
+          return;
+        } catch (err) {
+          if (isFirebaseDegradedError(err)) {
+            markFirebaseFailure(err);
+          }
+          // Fall through to relay & local fallback
+        }
+      }
+
+      await relayWriteBatch([
+        {
+          op: 'set',
+          path: `communities/${communityId}/join_requests/${firebaseUser.uid}`,
+          data: relayReqPayload,
+        },
+      ]).catch(() => false);
+      upsertLocalCommRequest(communityId, localReq);
       rememberCommunityId(communityId);
       setMyPendingRequestsByCommunity((prev) => ({ ...prev, [communityId]: true }));
     },
@@ -1952,40 +2078,199 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (communityId: string, targetUserId: string, decision: 'approved' | 'rejected') => {
       if (!firebaseUser) return;
       const reqRef = doc(db, 'communities', communityId, 'join_requests', targetUserId);
-      const reqSnap = await getDoc(reqRef);
-      if (!reqSnap.exists()) return;
-      const reqData = reqSnap.data() as CommunityJoinRequest;
+      const canUseFirestore = Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
 
-      const batch = writeBatch(db);
-      batch.update(reqRef, {
-        status: decision,
-        updatedAt: serverTimestamp(),
-      });
-      if (decision === 'approved') {
-        batch.set(doc(db, 'communities', communityId, 'members', targetUserId), {
-          communityId,
-          userId: targetUserId,
-          displayName: (reqData.displayName || 'Участник').trim().slice(0, 80) || 'Участник',
-          username: (reqData.username || 'user').trim().slice(0, 40) || 'user',
-          avatarUrl: reqData.avatarUrl && reqData.avatarUrl.length <= 2000 ? reqData.avatarUrl : '',
-          role: 'member',
-          joinedAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        batch.update(doc(db, 'communities', communityId), {
-          membersCount: increment(1),
-          updatedAt: serverTimestamp(),
-        });
+      let reqData: CommunityJoinRequest | undefined =
+        selectedJoinRequests.find((r) => r.userId === targetUserId) ||
+        readLocalCommRequests(communityId).find((r) => r.userId === targetUserId);
+      let docExistsInFirestore = false;
+
+      if (canUseFirestore) {
+        const reqSnap = await Promise.race([
+          getDoc(reqRef).catch(() => null),
+          new Promise<null>((res) => setTimeout(() => res(null), 6000)),
+        ]);
+        if (reqSnap?.exists()) {
+          docExistsInFirestore = true;
+          reqData = reqSnap.data() as CommunityJoinRequest;
+        }
       }
-      await batch.commit();
-      await appendAuditLog(
+
+      if (!reqData) {
+        const relayReqs = await relayReadCollection<CommunityJoinRequest>(
+          `communities/${communityId}/join_requests`,
+          40
+        ).catch(() => []);
+        reqData = relayReqs.find((r) => r.userId === targetUserId);
+      }
+
+      if (!reqData) {
+        throw new Error('Заявка на вступление не найдена или уже обработана.');
+      }
+
+      const safeDisplayName = (reqData.displayName || 'Участник').trim().slice(0, 80) || 'Участник';
+      const safeUsername = (reqData.username || 'user').trim().slice(0, 40) || 'user';
+      const safeAvatar =
+        reqData.avatarUrl && reqData.avatarUrl.length <= 2000 ? reqData.avatarUrl : '';
+      const nowSec = Math.floor(Date.now() / 1000);
+
+      const updatedReq: CommunityJoinRequest = {
+        ...reqData,
+        status: decision,
+        updatedAt: { seconds: nowSec },
+      };
+
+      const newMemberObj: CommunityMember = {
+        communityId,
+        userId: targetUserId,
+        displayName: safeDisplayName,
+        username: safeUsername,
+        avatarUrl: safeAvatar,
+        role: 'member',
+        joinedAt: { seconds: nowSec },
+        updatedAt: { seconds: nowSec },
+      };
+
+      const applyOptimisticReviewState = () => {
+        upsertLocalCommRequest(communityId, updatedReq);
+        setSelectedJoinRequests((prev) =>
+          prev.map((r) => (r.userId === targetUserId ? updatedReq : r))
+        );
+        if (decision === 'approved') {
+          setSelectedMembers((prev) => {
+            if (prev.some((m) => m.userId === targetUserId)) return prev;
+            return [...prev, newMemberObj];
+          });
+          const bumpMembers = (list: Community[]) =>
+            list.map((c) =>
+              c.communityId === communityId
+                ? { ...c, membersCount: (c.membersCount || 0) + 1 }
+                : c
+            );
+          setPublicCommunities(bumpMembers);
+          setOwnedCommunities(bumpMembers);
+          setJoinedPrivateCommunities(bumpMembers);
+        }
+      };
+
+      let wroteToFirestore = false;
+      if (canUseFirestore) {
+        try {
+          const batch = writeBatch(db);
+          if (docExistsInFirestore) {
+            batch.update(reqRef, {
+              status: decision,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            batch.set(
+              reqRef,
+              {
+                ...reqData,
+                requestId: reqData.requestId || targetUserId,
+                communityId,
+                userId: targetUserId,
+                displayName: safeDisplayName,
+                username: safeUsername,
+                avatarUrl: safeAvatar,
+                status: decision,
+                updatedAt: serverTimestamp(),
+              },
+              { merge: true }
+            );
+          }
+
+          if (decision === 'approved') {
+            batch.set(doc(db, 'communities', communityId, 'members', targetUserId), {
+              communityId,
+              userId: targetUserId,
+              displayName: safeDisplayName,
+              username: safeUsername,
+              avatarUrl: safeAvatar,
+              role: 'member',
+              joinedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            batch.update(doc(db, 'communities', communityId), {
+              membersCount: increment(1),
+              updatedAt: serverTimestamp(),
+            });
+          }
+
+          await Promise.race([
+            batch.commit(),
+            new Promise<never>((_, rej) =>
+              setTimeout(() => rej(new Error('network_timeout')), 8000)
+            ),
+          ]);
+          wroteToFirestore = true;
+        } catch (err) {
+          if (isFirebaseDegradedError(err)) {
+            markFirebaseFailure(err);
+          } else {
+            // If permission-denied on non-degraded error and relay also fails, propagate clear message below
+          }
+        }
+      }
+
+      if (!wroteToFirestore) {
+        const currentCommunity = communities.find((c) => c.communityId === communityId);
+        const relayOps: Array<{ op: 'set' | 'update'; path: string; data: Record<string, any> }> = [
+          {
+            op: 'set',
+            path: `communities/${communityId}/join_requests/${targetUserId}`,
+            data: {
+              ...reqData,
+              requestId: reqData.requestId || targetUserId,
+              communityId,
+              userId: targetUserId,
+              displayName: safeDisplayName,
+              username: safeUsername,
+              avatarUrl: safeAvatar,
+              status: decision,
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          },
+        ];
+        if (decision === 'approved') {
+          relayOps.push({
+            op: 'set',
+            path: `communities/${communityId}/members/${targetUserId}`,
+            data: {
+              communityId,
+              userId: targetUserId,
+              displayName: safeDisplayName,
+              username: safeUsername,
+              avatarUrl: safeAvatar,
+              role: 'member',
+              joinedAt: '__SERVER_TIMESTAMP__',
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          });
+          relayOps.push({
+            op: 'update',
+            path: `communities/${communityId}`,
+            data: {
+              membersCount: Math.max(1, (currentCommunity?.membersCount || 1) + 1),
+              updatedAt: '__SERVER_TIMESTAMP__',
+            },
+          });
+        }
+        const relayed = await relayWriteBatch(relayOps).catch(() => false);
+        if (!relayed && canUseFirestore) {
+          throw new Error('Не удалось обработать заявку. Проверьте права и подключение.');
+        }
+      }
+
+      applyOptimisticReviewState();
+      void appendAuditLog(
         communityId,
         decision === 'approved' ? 'join_request_approved' : 'join_request_rejected',
         targetUserId,
-        `${decision === 'approved' ? 'Одобрена' : 'Отклонена'} заявка @${reqData.username}`
+        `${decision === 'approved' ? 'Одобрена' : 'Отклонена'} заявка @${safeUsername}`
       );
     },
-    [firebaseUser, appendAuditLog]
+    [firebaseUser, selectedJoinRequests, communities, appendAuditLog]
   );
 
   const createCommunityPost = useCallback(

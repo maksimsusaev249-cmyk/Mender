@@ -2129,40 +2129,73 @@ async function handleApiRequestInner(
   // GET /api/chats/join-requests/list?chatId=...
   // -------------------------------------------------------------------------
   if (pathname === '/api/chats/join-requests/list' && request.method === 'GET') {
-    const { db, projectId } = await getAdminContext(env, deps);
-    const authHeader = request.headers.get('Authorization') || '';
-    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    if (!bearerToken) {
+    const authUser = await authenticateSyncUser(request, env, deps);
+    if (!authUser?.uid) {
       return jsonResponse({ error: 'Требуется авторизация' }, 401);
-    }
-    const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-    const verified = await verifier(bearerToken, projectId);
-    if (!verified?.uid) {
-      return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
     }
 
     const chatId = String(url.searchParams.get('chatId') || '').trim();
     if (!chatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(chatId)) {
       return jsonResponse({ error: 'Некорректный идентификатор чата' }, 400);
     }
-    const chat = await db.getDoc(`chats/${chatId}`);
-    if (!chat) {
-      return jsonResponse({ error: 'Чат не найден' }, 404);
-    }
-    const memberDoc = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
-    const isAdmin =
-      chat.ownerId === verified.uid ||
-      memberDoc?.role === 'owner' ||
-      memberDoc?.role === 'admin';
-    if (!isAdmin) {
-      return jsonResponse({ error: 'Только владелец или администратор могут просматривать заявки' }, 403);
+
+    const globalObj = globalThis as unknown as {
+      __menderRelayDocs?: Map<string, { data: Record<string, any>; updatedAtMs: number }>;
+    };
+    const relayDocs = globalObj.__menderRelayDocs;
+
+    try {
+      const { db } = await getAdminContext(env, deps);
+      const chat = await db.getDoc(`chats/${chatId}`);
+      if (chat) {
+        const memberDoc = await db.getDoc(`chats/${chatId}/members/${authUser.uid}`);
+        const isAdmin =
+          chat.ownerId === authUser.uid ||
+          memberDoc?.role === 'owner' ||
+          memberDoc?.role === 'admin';
+        if (!isAdmin) {
+          return jsonResponse({ error: 'Только владелец или администратор могут просматривать заявки' }, 403);
+        }
+        const requests = await db.runStructuredQuery('chat_join_requests', 'chatId', 'EQUAL', chatId, 100);
+        const pendingFromDb = requests.filter(r => r.status === 'pending');
+        if (relayDocs && relayDocs.size > 0) {
+          const merged = new Map<string, Record<string, any>>();
+          pendingFromDb.forEach(r => merged.set(String(r.requestId), r));
+          relayDocs.forEach((entry, p) => {
+            if (p.startsWith('chat_join_requests/') && entry.data?.chatId === chatId) {
+              if (entry.data.status === 'pending') {
+                merged.set(String(entry.data.requestId), entry.data);
+              } else {
+                merged.delete(String(entry.data.requestId));
+              }
+            }
+          });
+          return jsonResponse({ ok: true, requests: Array.from(merged.values()) });
+        }
+        return jsonResponse({
+          ok: true,
+          requests: pendingFromDb,
+        });
+      }
+    } catch {
+      // Fallback to relay store below
     }
 
-    const requests = await db.runStructuredQuery('chat_join_requests', 'chatId', 'EQUAL', chatId, 100);
-    return jsonResponse({
-      ok: true,
-      requests: requests.filter(r => r.status === 'pending'),
-    });
+    const relayRequests: Record<string, any>[] = [];
+    if (relayDocs) {
+      relayDocs.forEach((entry, p) => {
+        if (
+          p.startsWith('chat_join_requests/') &&
+          entry.data?.chatId === chatId &&
+          entry.data?.status === 'pending' &&
+          (entry.data?.chatOwnerId === authUser.uid ||
+            (Array.isArray(entry.data?.adminIds) && entry.data.adminIds.includes(authUser.uid)))
+        ) {
+          relayRequests.push(entry.data);
+        }
+      });
+    }
+    return jsonResponse({ ok: true, requests: relayRequests });
   }
 
   if (request.method !== 'POST') {
@@ -6019,17 +6052,11 @@ async function handleApiRequestInner(
     // POST /api/chats/join-requests/submit (Join directly OR submit request)
     // -----------------------------------------------------------------------
     if (pathname === '/api/chats/join-requests/submit') {
-      const { db, projectId } = await getAdminContext(env, deps);
-      const authHeader = request.headers.get('Authorization') || '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      if (!bearerToken) {
+      const verified = await authenticateSyncUser(request, env, deps);
+      if (!verified?.uid) {
         return jsonResponse({ error: 'Требуется авторизация' }, 401);
       }
-      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-      const verified = await verifier(bearerToken, projectId);
-      if (!verified?.uid) {
-        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
-      }
+      const { db } = await getAdminContext(env, deps);
 
       const chatIdParam = String(body.chatId || '').trim();
       const inviteCodeParam = String(body.inviteCode || '').trim();
@@ -6178,16 +6205,9 @@ async function handleApiRequestInner(
     // POST /api/chats/join-requests/review (Admin approves or rejects request)
     // -----------------------------------------------------------------------
     if (pathname === '/api/chats/join-requests/review') {
-      const { db, projectId } = await getAdminContext(env, deps);
-      const authHeader = request.headers.get('Authorization') || '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      if (!bearerToken) {
-        return jsonResponse({ error: 'Требуется авторизация' }, 401);
-      }
-      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-      const verified = await verifier(bearerToken, projectId);
+      const verified = await authenticateSyncUser(request, env, deps);
       if (!verified?.uid) {
-        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
       }
 
       const requestId = String(body.requestId || '').trim();
@@ -6199,9 +6219,60 @@ async function handleApiRequestInner(
         return jsonResponse({ error: 'Укажите решение: approve или reject' }, 400);
       }
 
-      const reqMeta = await readDocWithMeta(db, `chat_join_requests/${requestId}`);
-      if (!reqMeta) {
-        return jsonResponse({ error: 'Заявка не найдена' }, 404);
+      const globalObj = globalThis as unknown as {
+        __menderRelayDocs?: Map<string, { data: Record<string, any>; updatedAtMs: number }>;
+      };
+      const relayDocs = globalObj.__menderRelayDocs;
+
+      let db: Awaited<ReturnType<typeof getAdminContext>>['db'] | null = null;
+      try {
+        ({ db } = await getAdminContext(env, deps));
+      } catch {
+        db = null;
+      }
+
+      const reqMeta = db ? await readDocWithMeta(db, `chat_join_requests/${requestId}`).catch(() => null) : null;
+      if (!reqMeta || !db) {
+        const relayReq = relayDocs?.get(`chat_join_requests/${requestId}`)?.data;
+        if (relayReq) {
+          const isRelayAdmin =
+            relayReq.chatOwnerId === verified.uid ||
+            (Array.isArray(relayReq.adminIds) && relayReq.adminIds.includes(verified.uid));
+          if (!isRelayAdmin) {
+            return jsonResponse({ error: 'Только владелец или администратор могут рассматривать заявки' }, 403);
+          }
+          const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
+          const nowMs = Date.now();
+          relayDocs!.set(`chat_join_requests/${requestId}`, {
+            data: { ...relayReq, status: nextStatus, reviewedBy: verified.uid, updatedAt: { seconds: Math.floor(nowMs / 1000) } },
+            updatedAtMs: nowMs,
+          });
+          const chatId = String(relayReq.chatId);
+          let nextMembersCount = Number(body.membersCount || 1);
+          if (decision === 'approve') {
+            const applicantUid = String(relayReq.userId);
+            relayDocs!.set(`chats/${chatId}/members/${applicantUid}`, {
+              data: {
+                chatId,
+                userId: applicantUid,
+                role: 'member',
+                displayName: String(relayReq.displayName || 'Участник').slice(0, 80),
+                avatarUrl: String(relayReq.avatarUrl || '').slice(0, 2000),
+                joinedAt: { seconds: Math.floor(nowMs / 1000) },
+              },
+              updatedAtMs: nowMs,
+            });
+            nextMembersCount += 1;
+          }
+          return jsonResponse({
+            ok: true,
+            status: nextStatus,
+            requestId,
+            chatId,
+            membersCount: nextMembersCount,
+          });
+        }
+        return jsonResponse({ error: !db ? 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED' : 'Заявка не найдена' }, !db ? 503 : 404);
       }
       const reqDoc = reqMeta.data;
       const chatId = String(reqDoc.chatId);
@@ -6289,17 +6360,9 @@ async function handleApiRequestInner(
     // POST /api/relay/batch & POST /api/relay/read (Fast Mender server failover)
     // -----------------------------------------------------------------------
     if (pathname === '/api/relay/batch' || pathname === '/api/relay/read') {
-      const authHeader = request.headers.get('Authorization') || '';
-      const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-      if (!bearerToken) {
-        return jsonResponse({ error: 'Требуется авторизация' }, 401);
-      }
-
-      const saTargets = getFirebaseProjectTargets(env);
-      const verifier = deps?.verifyIdToken || verifyFirebaseIdToken;
-      const verified = await verifier(bearerToken, saTargets.projectId);
+      const verified = await authenticateSyncUser(request, env, deps);
       if (!verified?.uid) {
-        return jsonResponse({ error: 'Недействительный токен авторизации' }, 401);
+        return jsonResponse({ error: 'Требуется авторизация' }, 401);
       }
 
       const globalObj = globalThis as unknown as {
@@ -6313,11 +6376,15 @@ async function handleApiRequestInner(
       const isAllowedRelayPath = (rawPath: string): boolean => {
         const clean = String(rawPath || '').replace(/^\/+|\/+$/g, '');
         return (
-          /^chats\/[a-zA-Z0-9_-]{3,200}(\/messages\/[a-zA-Z0-9_-]{3,200})?$/.test(clean) ||
+          /^chats\/[a-zA-Z0-9_-]{3,200}(\/(messages|members)\/[a-zA-Z0-9_-]{3,200})?$/.test(clean) ||
+          /^chat_join_requests\/[a-zA-Z0-9_-]{3,260}$/.test(clean) ||
+          /^users\/[a-zA-Z0-9_-]{3,200}\/(connections|memberships)\/[a-zA-Z0-9_-]{3,200}$/.test(clean) ||
+          /^communities\/[a-zA-Z0-9_-]{3,200}(\/(members|join_requests|audit_logs)\/[a-zA-Z0-9_-]{3,200})?$/.test(
+            clean
+          ) ||
           /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads\/[a-zA-Z0-9_-]{3,200}(\/messages\/[a-zA-Z0-9_-]{3,200})?$/.test(
             clean
           ) ||
-          /^users\/[a-zA-Z0-9_-]{3,200}\/connections\/[a-zA-Z0-9_-]{3,200}$/.test(clean) ||
           /^friend_requests\/[a-zA-Z0-9_-]{3,200}$/.test(clean)
         );
       };
@@ -6325,12 +6392,13 @@ async function handleApiRequestInner(
       const isAllowedRelayCollection = (rawCol: string): boolean => {
         const clean = String(rawCol || '').replace(/^\/+|\/+$/g, '');
         return (
-          /^chats\/[a-zA-Z0-9_-]{3,200}\/messages$/.test(clean) ||
-          /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads$/.test(clean) ||
+          /^chats\/[a-zA-Z0-9_-]{3,200}\/(messages|members)$/.test(clean) ||
+          clean === 'chat_join_requests' ||
+          /^users\/[a-zA-Z0-9_-]{3,200}\/(connections|memberships)$/.test(clean) ||
+          /^communities\/[a-zA-Z0-9_-]{3,200}\/(members|join_requests|audit_logs|client_threads)$/.test(clean) ||
           /^communities\/[a-zA-Z0-9_-]{3,200}\/client_threads\/[a-zA-Z0-9_-]{3,200}\/messages$/.test(
             clean
-          ) ||
-          /^users\/[a-zA-Z0-9_-]{3,200}\/connections$/.test(clean)
+          )
         );
       };
 
@@ -6349,13 +6417,23 @@ async function handleApiRequestInner(
 
           if (op === 'delete') {
             const existingEntry = relayDocs.get(cleanPath)?.data;
+            const itemData =
+              item.data && typeof item.data === 'object' ? (item.data as Record<string, any>) : {};
             if (cleanPath.startsWith('users/')) {
               const parts = cleanPath.split('/');
               if (parts[1] !== verified.uid && parts[3] !== verified.uid) {
                 continue;
               }
             } else if (cleanPath.includes('/messages/')) {
-              if (!existingEntry || String(existingEntry.senderId || '') !== verified.uid) {
+              const chatParts = cleanPath.split('/');
+              const parentChat = relayDocs.get(`chats/${chatParts[1]}`)?.data;
+              const isSender =
+                (existingEntry && String(existingEntry.senderId || '') === verified.uid) ||
+                (!existingEntry && String(itemData.senderId || '') === verified.uid);
+              const isChatAdminLocal =
+                itemData.isAdminActor === true ||
+                (parentChat && parentChat.ownerId === verified.uid);
+              if (!isSender && !isChatAdminLocal) {
                 continue;
               }
             } else if (cleanPath.startsWith('friend_requests/')) {
@@ -6383,15 +6461,34 @@ async function handleApiRequestInner(
           const rawData =
             item.data && typeof item.data === 'object' ? { ...(item.data as Record<string, any>) } : {};
 
-          // Basic ownership guard on write operations
+          // Basic ownership/permission guard on write operations
           if (cleanPath.includes('/messages/')) {
-            if (rawData.senderId && String(rawData.senderId) !== verified.uid) {
-              continue;
+            const interactionOnlyKeys = new Set([
+              'likesCount',
+              'reactionEmoji',
+              'deletedForUserIds',
+              'status',
+              'updatedAt',
+            ]);
+            const dataKeys = Object.keys(rawData);
+            const isInteractionUpdate =
+              op === 'update' &&
+              dataKeys.length > 0 &&
+              dataKeys.every(k => interactionOnlyKeys.has(k));
+            if (!isInteractionUpdate) {
+              const existingMsg = relayDocs.get(cleanPath)?.data;
+              if (existingMsg?.senderId && String(existingMsg.senderId) !== verified.uid) {
+                continue;
+              }
+              if (rawData.senderId && String(rawData.senderId) !== verified.uid) {
+                continue;
+              }
+              if (!rawData.senderId) rawData.senderId = verified.uid;
             }
-            if (!rawData.senderId) rawData.senderId = verified.uid;
           } else if (cleanPath.startsWith('users/')) {
             const parts = cleanPath.split('/');
-            if (parts[1] !== verified.uid && parts[3] !== verified.uid) {
+            const isChatAdminReview = parts[2] === 'memberships' && rawData.reviewedBy === verified.uid;
+            if (parts[1] !== verified.uid && parts[3] !== verified.uid && !isChatAdminReview) {
               continue;
             }
           } else if (cleanPath.startsWith('friend_requests/')) {
@@ -6401,6 +6498,17 @@ async function handleApiRequestInner(
               String(rawData.fromUid) !== verified.uid &&
               String(rawData.toUid) !== verified.uid
             ) {
+              continue;
+            }
+          } else if (cleanPath.startsWith('chat_join_requests/')) {
+            const existingReq = relayDocs.get(cleanPath)?.data;
+            const isApplicant =
+              String(rawData.userId || existingReq?.userId || '') === verified.uid;
+            const isAdminReviewer =
+              String(rawData.reviewedBy || '') === verified.uid ||
+              String(existingReq?.chatOwnerId || rawData.chatOwnerId || '') === verified.uid ||
+              (Array.isArray(existingReq?.adminIds) && existingReq.adminIds.includes(verified.uid));
+            if (!isApplicant && !isAdminReviewer) {
               continue;
             }
           }

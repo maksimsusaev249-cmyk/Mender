@@ -34,6 +34,10 @@ export interface MenderDesktopBridge {
   getRemoteOrigin?: () => Promise<string>;
   setRemoteOrigin?: (origin: string) => Promise<DesktopNetworkCheckResult>;
   checkNetworkConnection?: () => Promise<DesktopNetworkCheckResult>;
+  applyNetworkProfile?: (payload: {
+    proxyRules?: string | null;
+    dnsServer?: string | null;
+  }) => Promise<{ ok: boolean; proxyRules?: string; dnsServer?: string; error?: string }>;
   loginWithGooglePopup?: () => Promise<{
     idToken?: string;
     accessToken?: string;

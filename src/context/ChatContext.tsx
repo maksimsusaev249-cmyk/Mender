@@ -3972,17 +3972,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     patchChatMap(setMemberFetchedChatsMap);
     patchChatMap(setPublicChatsMap);
 
-    if (!hasCloudAuth || chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) {
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_security_')) {
+      return;
+    }
+
+    if (!hasCloudAuth || getBackendMode() === 'server_failover') {
+      void relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}`,
+          data: { pinnedMessageId: cleanMsgId, updatedAt: '__SERVER_TIMESTAMP__' },
+        },
+      ]);
       return;
     }
 
     try {
-      await updateDoc(doc(db, 'chats', chatId), {
-        pinnedMessageId: cleanMsgId,
-        updatedAt: serverTimestamp(),
-      });
-    } catch {
-      // Ignore permission rejection if non-admin in public channel (local pin still saved)
+      await Promise.race([
+        updateDoc(doc(db, 'chats', chatId), {
+          pinnedMessageId: cleanMsgId,
+          updatedAt: serverTimestamp(),
+        }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
+    } catch (err) {
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      }
+      void relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}`,
+          data: { pinnedMessageId: cleanMsgId, updatedAt: '__SERVER_TIMESTAMP__' },
+        },
+      ]);
     }
   };
 
@@ -5208,11 +5231,25 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
+    const handleChatMemberAdded = (e: Event) => {
+      const detail = (e as CustomEvent)?.detail;
+      const cid = String(detail?.chatId || '').trim();
+      const member = detail?.member as ChatMember | undefined;
+      if (!cid || !member?.userId) return;
+      if (activeChatIdRef.current === cid) {
+        setActiveChatMembers(prev =>
+          prev.some(m => m.userId === member.userId) ? prev : [...prev, member]
+        );
+      }
+    };
+
     window.addEventListener('mender:chat-updated', handleChatUpdated);
     window.addEventListener('mender:chat-joined', handleChatJoined);
+    window.addEventListener('mender:chat-member-added', handleChatMemberAdded);
     return () => {
       window.removeEventListener('mender:chat-updated', handleChatUpdated);
       window.removeEventListener('mender:chat-joined', handleChatJoined);
+      window.removeEventListener('mender:chat-member-added', handleChatMemberAdded);
     };
   }, [firebaseUser?.uid, hasCloudAuth]);
 
@@ -5717,7 +5754,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         likesCount: 0,
         replyToId: params.replyTo?.messageId,
         replyToSender: params.replyTo?.senderName,
-        replyToText: params.replyTo?.content,
+        replyToText: params.replyTo
+          ? (params.replyTo.content || 'Сообщение').slice(0, 500)
+          : undefined,
         forwardedFromName: params.forwardedFromName,
         createdAt: { seconds: Math.floor(createdAtMs / 1000) },
         updatedAt: { seconds: Math.floor(createdAtMs / 1000) },
@@ -6114,93 +6153,283 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const editMessage = async (messageId: string, newContent: string) => {
     if (!activeChat || !firebaseUser) return;
-    const msg = messages.find(m => m.messageId === messageId);
+    const myUid = firebaseUser.uid;
+    const chatId = activeChat.chatId;
+    const msg = messages.find(m => m.messageId === messageId) || rawMessages.find(m => m.messageId === messageId);
     // Редактировать можно только свои собственные сообщения
-    if (!msg || msg.senderId !== firebaseUser.uid) return;
+    if (!msg || msg.senderId !== myUid) return;
     const cleanContent = newContent.trim().slice(0, 4000);
     if (!cleanContent) return;
 
     const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
     const updatedList = rawMessages.map(m =>
-      m.messageId === messageId ? { ...m, content: cleanContent } : m
+      m.messageId === messageId
+        ? { ...m, content: cleanContent, updatedAt: { seconds: Math.floor(Date.now() / 1000) } }
+        : m
     );
     setRawMessages(updatedList);
-    if (!hasCloudAuth) {
-      void saveOfflineSnapshot(
-        `chat_messages_${firebaseUser.uid}_${activeChat.chatId}`,
-        sanitizeForSnapshot(updatedList.slice(-150))
-      );
+    if (committedOptimisticMsgsRef.current.has(messageId)) {
+      const entry = committedOptimisticMsgsRef.current.get(messageId)!;
+      committedOptimisticMsgsRef.current.set(messageId, {
+        ...entry,
+        msg: { ...entry.msg, content: cleanContent },
+      });
+    }
+    void saveOfflineSnapshot(
+      `chat_messages_${myUid}_${chatId}`,
+      sanitizeForSnapshot(updatedList.slice(-150))
+    );
+
+    if (isLatest) {
+      const patchPreview = (prev: Record<string, Chat>): Record<string, Chat> =>
+        prev[chatId]
+          ? {
+              ...prev,
+              [chatId]: {
+                ...prev[chatId],
+                lastMessageText: cleanContent.slice(0, 500),
+                lastMessageType: msg.type,
+              },
+            }
+          : prev;
+      setOwnedChatsMap(patchPreview);
+      setPeerChatsMap(patchPreview);
+      setMemberFetchedChatsMap(patchPreview);
+      setPublicChatsMap(patchPreview);
+    }
+
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_')) {
+      return;
+    }
+
+    const relayEdit = () =>
+      relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}/messages/${messageId}`,
+          data: {
+            content: cleanContent,
+            senderId: myUid,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+        ...(isLatest
+          ? [
+              {
+                op: 'update' as const,
+                path: `chats/${chatId}`,
+                data: {
+                  lastMessageText: cleanContent.slice(0, 500),
+                  lastMessageType: msg.type,
+                  lastMessageSenderId: myUid,
+                  updatedAt: '__SERVER_TIMESTAMP__',
+                },
+              },
+            ]
+          : []),
+      ]);
+
+    if (!hasCloudAuth || getBackendMode() === 'server_failover') {
+      await relayEdit();
       return;
     }
 
     try {
-      const batch = writeBatch(db);
-      batch.update(doc(db, 'chats', activeChat.chatId, 'messages', messageId), {
-        content: cleanContent,
-        updatedAt: serverTimestamp(),
-      });
+      await Promise.race([
+        updateDoc(doc(db, 'chats', chatId, 'messages', messageId), {
+          content: cleanContent,
+          updatedAt: serverTimestamp(),
+        }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
       if (isLatest) {
-        batch.update(doc(db, 'chats', activeChat.chatId), {
+        void updateDoc(doc(db, 'chats', chatId), {
           lastMessageText: cleanContent.slice(0, 500),
           lastMessageType: msg.type,
-          lastMessageSenderId: firebaseUser.uid,
+          lastMessageSenderId: myUid,
           updatedAt: serverTimestamp(),
-        });
+        }).catch(() => {});
       }
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `chats/${activeChat.chatId}/messages/${messageId}`);
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      }
+      const relayed = await relayEdit().catch(() => false);
+      if (!relayed && code.includes('permission-denied')) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${chatId}/messages/${messageId}`);
+      }
     }
   };
 
   const deleteMessageForMe = async (msg: Message) => {
     if (!firebaseUser) return;
     const myUid = firebaseUser.uid;
+    const chatId = msg.chatId || activeChat?.chatId;
     const nextMap = { ...deletedForMeMessageIds, [msg.messageId]: true };
     setDeletedForMeMessageIds(nextMap);
     writeUidScopedStorageJson('mender_deleted_msgs_for_me', myUid, nextMap);
-    if (activeChat && hasCloudAuth) {
-      try {
-        const nextList = Array.from(new Set([...(msg.deletedForUserIds || []), myUid]));
-        await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', msg.messageId), {
+
+    if (!chatId || chatId.startsWith('local_') || chatId.startsWith('chat_system_')) {
+      return;
+    }
+
+    const nextList = Array.from(new Set([...(msg.deletedForUserIds || []), myUid]));
+    if (!hasCloudAuth || getBackendMode() === 'server_failover') {
+      void relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}/messages/${msg.messageId}`,
+          data: {
+            deletedForUserIds: nextList,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ]);
+      return;
+    }
+
+    try {
+      await Promise.race([
+        updateDoc(doc(db, 'chats', chatId, 'messages', msg.messageId), {
           deletedForUserIds: nextList,
           updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // local deletion for current user is already persisted
+        }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
+    } catch (err) {
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
       }
+      void relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}/messages/${msg.messageId}`,
+          data: {
+            deletedForUserIds: nextList,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ]);
     }
   };
 
   const deleteMessageForEveryone = async (messageId: string) => {
     if (!activeChat || !firebaseUser) return;
-    const msg = messages.find(m => m.messageId === messageId);
+    const myUid = firebaseUser.uid;
+    const chatId = activeChat.chatId;
+    const msg =
+      messages.find(m => m.messageId === messageId) ||
+      rawMessages.find(m => m.messageId === messageId);
     if (!msg) return;
+
     const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
     const filteredList = rawMessages.filter(m => m.messageId !== messageId);
     const prevMsg = filteredList[filteredList.length - 1];
+
+    committedOptimisticMsgsRef.current.delete(messageId);
     setRawMessages(filteredList);
-    if (!hasCloudAuth) {
-      void saveOfflineSnapshot(
-        `chat_messages_${firebaseUser.uid}_${activeChat.chatId}`,
-        sanitizeForSnapshot(filteredList.slice(-150))
-      );
+    setPendingOutbox(prev => prev.filter(x => x.messageId !== messageId));
+    void removeOutboxMessage(messageId).catch(() => {});
+    void saveOfflineSnapshot(
+      `chat_messages_${myUid}_${chatId}`,
+      sanitizeForSnapshot(filteredList.slice(-150))
+    );
+
+    if (isLatest) {
+      const nextPreviewText = prevMsg
+        ? (prevMsg.content || 'Медиасообщение').slice(0, 500)
+        : 'История очищена';
+      const nextPreviewType = prevMsg ? prevMsg.type : 'text';
+      const patchPreview = (prev: Record<string, Chat>): Record<string, Chat> =>
+        prev[chatId]
+          ? {
+              ...prev,
+              [chatId]: {
+                ...prev[chatId],
+                lastMessageText: nextPreviewText,
+                lastMessageType: nextPreviewType,
+              },
+            }
+          : prev;
+      setOwnedChatsMap(patchPreview);
+      setPeerChatsMap(patchPreview);
+      setMemberFetchedChatsMap(patchPreview);
+      setPublicChatsMap(patchPreview);
+    }
+
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_')) {
       return;
     }
+
+    const myMember = activeChatMembers.find(m => m.userId === myUid);
+    const isAdminActor =
+      activeChat.ownerId === myUid ||
+      myMember?.role === 'owner' ||
+      myMember?.role === 'admin' ||
+      myMember?.role === 'moderator';
+
+    const relayDelete = () =>
+      relayWriteBatch([
+        {
+          op: 'delete',
+          path: `chats/${chatId}/messages/${messageId}`,
+          data: {
+            senderId: msg.senderId,
+            isAdminActor,
+          },
+        },
+        ...(isLatest
+          ? [
+              {
+                op: 'update' as const,
+                path: `chats/${chatId}`,
+                data: {
+                  lastMessageText: prevMsg
+                    ? (prevMsg.content || 'Медиасообщение').slice(0, 500)
+                    : 'История очищена',
+                  lastMessageType: prevMsg ? prevMsg.type : 'text',
+                  lastMessageSenderId: prevMsg?.senderId || myUid,
+                  updatedAt: '__SERVER_TIMESTAMP__',
+                },
+              },
+            ]
+          : []),
+      ]);
+
+    if (!hasCloudAuth || getBackendMode() === 'server_failover') {
+      await relayDelete();
+      return;
+    }
+
     try {
-      const batch = writeBatch(db);
-      batch.delete(doc(db, 'chats', activeChat.chatId, 'messages', messageId));
+      await Promise.race([
+        deleteDoc(doc(db, 'chats', chatId, 'messages', messageId)),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
       if (isLatest) {
-        batch.update(doc(db, 'chats', activeChat.chatId), {
-          lastMessageText: prevMsg ? (prevMsg.content || 'Медиасообщение').slice(0, 500) : 'История очищена',
+        void updateDoc(doc(db, 'chats', chatId), {
+          lastMessageText: prevMsg
+            ? (prevMsg.content || 'Медиасообщение').slice(0, 500)
+            : 'История очищена',
           lastMessageType: prevMsg ? prevMsg.type : 'text',
-          lastMessageSenderId: firebaseUser.uid,
+          lastMessageSenderId: myUid,
           updatedAt: serverTimestamp(),
-        });
+        }).catch(() => {});
       }
-      await batch.commit();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `chats/${activeChat.chatId}/messages/${messageId}`);
+    } catch (err: any) {
+      const code = String(err?.code || '').toLowerCase();
+      if (code.includes('not-found')) {
+        void relayDelete();
+        return;
+      }
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      }
+      const relayed = await relayDelete().catch(() => false);
+      if (!relayed && code.includes('permission-denied')) {
+        handleFirestoreError(err, OperationType.DELETE, `chats/${chatId}/messages/${messageId}`);
+      }
     }
   };
 
@@ -6210,8 +6439,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const reactToMessage = async (msg: Message, emoji: string) => {
     if (!activeChat) return;
-    const currentEmoji = msg.reactionEmoji || messageReactions[msg.messageId] || (msg.likesCount > 0 ? '❤️' : '');
-    const isSameReaction = Boolean(currentEmoji && currentEmoji === emoji && (messageLikesByMe[msg.messageId] ?? msg.likesCount > 0));
+    const chatId = msg.chatId || activeChat.chatId;
+    const currentEmoji =
+      msg.reactionEmoji || messageReactions[msg.messageId] || (msg.likesCount > 0 ? '❤️' : '');
+    const isSameReaction = Boolean(
+      currentEmoji &&
+        currentEmoji === emoji &&
+        (messageLikesByMe[msg.messageId] ?? msg.likesCount > 0)
+    );
     const nextLiked = !isSameReaction;
     const nextEmoji = nextLiked ? emoji : '';
     const nextLikesCount = nextLiked ? 1 : 0;
@@ -6220,28 +6455,66 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const updatedReactionsMap = { ...messageReactions, [msg.messageId]: nextEmoji };
     setMessageLikesByMe(updatedLikesMap);
     setMessageReactions(updatedReactionsMap);
-    setRawMessages(prev =>
-      prev.map(m =>
-        m.messageId === msg.messageId
-          ? { ...m, likesCount: nextLikesCount, reactionEmoji: nextEmoji }
-          : m
-      )
+    const updatedList = rawMessages.map(m =>
+      m.messageId === msg.messageId
+        ? { ...m, likesCount: nextLikesCount, reactionEmoji: nextEmoji }
+        : m
     );
+    setRawMessages(updatedList);
+
+    if (committedOptimisticMsgsRef.current.has(msg.messageId)) {
+      const entry = committedOptimisticMsgsRef.current.get(msg.messageId)!;
+      committedOptimisticMsgsRef.current.set(msg.messageId, {
+        ...entry,
+        msg: { ...entry.msg, likesCount: nextLikesCount, reactionEmoji: nextEmoji },
+      });
+    }
 
     writeUidScopedStorageJson('mender_message_likes_me', firebaseUser?.uid, updatedLikesMap);
     writeUidScopedStorageJson('mender_message_reactions', firebaseUser?.uid, updatedReactionsMap);
+    if (firebaseUser?.uid) {
+      void saveOfflineSnapshot(
+        `chat_messages_${firebaseUser.uid}_${chatId}`,
+        sanitizeForSnapshot(updatedList.slice(-150))
+      );
+    }
 
-    if (!hasCloudAuth || !firebaseUser) return;
+    if (!firebaseUser || chatId.startsWith('local_') || chatId.startsWith('chat_system_')) return;
+
+    const relayReact = () =>
+      relayWriteBatch([
+        {
+          op: 'update',
+          path: `chats/${chatId}/messages/${msg.messageId}`,
+          data: {
+            status: msg.status,
+            likesCount: nextLikesCount,
+            reactionEmoji: nextEmoji,
+            updatedAt: '__SERVER_TIMESTAMP__',
+          },
+        },
+      ]);
+
+    if (!hasCloudAuth || getBackendMode() === 'server_failover') {
+      void relayReact();
+      return;
+    }
 
     try {
-      await updateDoc(doc(db, 'chats', activeChat.chatId, 'messages', msg.messageId), {
-        status: msg.status,
-        likesCount: nextLikesCount,
-        reactionEmoji: nextEmoji,
-        updatedAt: serverTimestamp(),
-      });
+      await Promise.race([
+        updateDoc(doc(db, 'chats', chatId, 'messages', msg.messageId), {
+          status: msg.status,
+          likesCount: nextLikesCount,
+          reactionEmoji: nextEmoji,
+          updatedAt: serverTimestamp(),
+        }),
+        new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
+      ]);
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `chats/${activeChat.chatId}/messages/${msg.messageId}`);
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      }
+      void relayReact();
     }
   };
 
