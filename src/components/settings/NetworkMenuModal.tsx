@@ -5,19 +5,23 @@ import {
   Globe,
   Loader2,
   Menu,
+  Plus,
   Radio,
   RotateCcw,
   Server,
   Shield,
+  Trash2,
   Wifi,
   X,
 } from 'lucide-react';
 import {
   NetworkCategory,
   NetworkOption,
+  addCustomNetworkOption,
   applySingleNetworkSelection,
   getNetworkOptionsCatalog,
   getSavedNetworkSelection,
+  removeCustomNetworkOption,
   testNetworkOptionConnectivity,
 } from '../../utils/networkConfig';
 
@@ -34,7 +38,8 @@ const CATEGORY_TABS: Array<{ id: 'all' | NetworkCategory; label: string }> = [
 ];
 
 export const NetworkMenuModal: React.FC<NetworkMenuModalProps> = ({ onClose, onApplied }) => {
-  const catalog = useMemo(() => getNetworkOptionsCatalog(), []);
+  const [catalogVersion, setCatalogVersion] = useState(0);
+  const catalog = useMemo(() => getNetworkOptionsCatalog(), [catalogVersion]);
   const saved = useMemo(() => getSavedNetworkSelection(), []);
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | NetworkCategory>('all');
@@ -43,6 +48,10 @@ export const NetworkMenuModal: React.FC<NetworkMenuModalProps> = ({ onClose, onA
   const [busy, setBusy] = useState(false);
   const [testing, setTesting] = useState(false);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [addCategory, setAddCategory] = useState<NetworkCategory>('server');
+  const [addTitle, setAddTitle] = useState('');
+  const [addAddress, setAddAddress] = useState('');
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -180,26 +189,127 @@ export const NetworkMenuModal: React.FC<NetworkMenuModalProps> = ({ onClose, onA
           </button>
         </div>
 
-        {/* Category quick filter */}
-        <div className="px-4 sm:px-5 pt-3 pb-2 border-b border-[#F0F2F5] flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
-          {CATEGORY_TABS.map(tab => {
-            const active = categoryFilter === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setCategoryFilter(tab.id)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-                  active
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#F2F3F5] hover:bg-[#E7E9ED] text-[#5C6470]'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        {/* Category quick filter + add custom button */}
+        <div className="px-4 sm:px-5 pt-3 pb-2 border-b border-[#F0F2F5] flex items-center justify-between gap-2 shrink-0">
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+            {CATEGORY_TABS.map(tab => {
+              const active = categoryFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setCategoryFilter(tab.id)}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                    active
+                      ? 'bg-[#0077FF] text-white'
+                      : 'bg-[#F2F3F5] hover:bg-[#E7E9ED] text-[#5C6470]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (categoryFilter !== 'all') setAddCategory(categoryFilter);
+              setShowAddForm(v => !v);
+              setFeedback(null);
+            }}
+            className="px-2.5 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Добавить свой</span>
+          </button>
         </div>
+
+        {showAddForm && (
+          <div className="px-4 sm:px-5 py-3 bg-[#F7F8FA] border-b border-[#E1E3E6] space-y-2 shrink-0">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-bold text-[#19191A]">
+                Добавить свой сервер, прокси или DNS в список
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAddForm(false)}
+                className="text-[11px] text-[#818C99] hover:text-[#19191A] cursor-pointer"
+              >
+                Свернуть
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5">
+              {([
+                { id: 'server', label: 'Сервер' },
+                { id: 'proxy', label: 'Прокси' },
+                { id: 'dns', label: 'DNS' },
+              ] as Array<{ id: NetworkCategory; label: string }>).map(cat => (
+                <button
+                  key={cat.id}
+                  type="button"
+                  onClick={() => setAddCategory(cat.id)}
+                  className={`py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
+                    addCategory === cat.id
+                      ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                      : 'bg-white text-[#5C6470] border-[#E1E3E6] hover:bg-[#F2F3F5]'
+                  }`}
+                >
+                  {cat.label}
+                </button>
+              ))}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+              <input
+                type="text"
+                value={addTitle}
+                onChange={e => setAddTitle(e.target.value)}
+                placeholder="Название (необязательно, напр. Мой VPS)"
+                className="v7-input text-xs bg-white"
+              />
+              <input
+                type="text"
+                value={addAddress}
+                onChange={e => setAddAddress(e.target.value)}
+                placeholder={
+                  addCategory === 'server'
+                    ? 'https://my-server.ru или 192.168.1.10:3000'
+                    : addCategory === 'proxy'
+                    ? 'socks5://127.0.0.1:1080 или http://proxy:8080'
+                    : 'https://dns.example.com/dns-query или 1.1.1.1'
+                }
+                className="v7-input font-mono text-xs bg-white"
+              />
+            </div>
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  const res = addCustomNetworkOption({
+                    category: addCategory,
+                    title: addTitle,
+                    address: addAddress,
+                  });
+                  if (!res.ok) {
+                    setFeedback({ ok: false, text: res.error });
+                    return;
+                  }
+                  setCatalogVersion(v => v + 1);
+                  setSelectedId(res.option.id);
+                  setAddTitle('');
+                  setAddAddress('');
+                  setShowAddForm(false);
+                  setFeedback({
+                    ok: true,
+                    text: `Добавлено «${res.option.title}». Нажмите «Применить» для подключения.`,
+                  });
+                }}
+                className="px-3.5 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer"
+              >
+                Сохранить в список
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Single-select list */}
         <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-3 space-y-4">
@@ -254,16 +364,35 @@ export const NetworkMenuModal: React.FC<NetworkMenuModalProps> = ({ onClose, onA
                         </div>
 
                         <div className="flex-1 min-w-0">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {renderCategoryIcon(opt.category, isSelected)}
-                            <span className="text-xs font-bold text-[#19191A]">
-                              {opt.title}
-                            </span>
-                            {isSelected && (
-                              <span className="px-1.5 py-0.5 rounded-md bg-[#0077FF] text-white text-[10px] font-bold flex items-center gap-0.5">
-                                <Check className="w-3 h-3" />
-                                Выбрано
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-2 flex-wrap min-w-0">
+                              {renderCategoryIcon(opt.category, isSelected)}
+                              <span className="text-xs font-bold text-[#19191A] truncate">
+                                {opt.title}
                               </span>
+                              {isSelected && (
+                                <span className="px-1.5 py-0.5 rounded-md bg-[#0077FF] text-white text-[10px] font-bold flex items-center gap-0.5">
+                                  <Check className="w-3 h-3" />
+                                  Выбрано
+                                </span>
+                              )}
+                            </div>
+                            {opt.isUserAdded && (
+                              <button
+                                type="button"
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  removeCustomNetworkOption(opt.id);
+                                  setCatalogVersion(v => v + 1);
+                                  if (selectedId === opt.id) {
+                                    setSelectedId('server_main');
+                                  }
+                                }}
+                                title="Удалить из списка"
+                                className="p-1 rounded-lg text-[#818C99] hover:text-[#D92D20] hover:bg-[#FFF5F5] cursor-pointer shrink-0"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
                             )}
                           </div>
                           <div className="text-[11px] text-[#626D7A] mt-0.5 leading-snug">

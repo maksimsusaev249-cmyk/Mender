@@ -12,6 +12,7 @@ export interface NetworkOption {
   addressLabel: string;
   defaultValue: string;
   isCustom?: boolean;
+  isUserAdded?: boolean;
   customPlaceholder?: string;
 }
 
@@ -30,6 +31,15 @@ export interface NetworkApplyResult {
 }
 
 const NETWORK_SELECTION_STORAGE_KEY = 'mender_network_selection_v1';
+const CUSTOM_NETWORK_OPTIONS_KEY = 'mender_custom_network_options_v1';
+
+interface StoredCustomNetworkItem {
+  id: string;
+  category: NetworkCategory;
+  title: string;
+  address: string;
+  createdAt: number;
+}
 
 const KNOWN_DNS_IP_TO_DOH: Record<string, string> = {
   '1.1.1.1': 'https://cloudflare-dns.com/dns-query',
@@ -40,6 +50,173 @@ const KNOWN_DNS_IP_TO_DOH: Record<string, string> = {
   '94.140.14.14': 'https://dns.adguard-dns.com/dns-query',
 };
 
+export function normalizeServerAddressInput(raw?: string | null): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  if (!trimmed || /\s/.test(trimmed)) return null;
+
+  const hasScheme = /^[a-z][a-z0-9+.-]*:/i.test(trimmed);
+  if (hasScheme) {
+    return normalizeApiOrigin(trimmed);
+  }
+
+  const hostOnly = trimmed.split('/')[0];
+  const looksLocal =
+    /^localhost(:\d+)?$/i.test(hostOnly) ||
+    /^127\.0\.0\.1(:\d+)?$/.test(hostOnly) ||
+    /^10\.\d+\.\d+\.\d+(:\d+)?$/.test(hostOnly) ||
+    /^192\.168\.\d+\.\d+(:\d+)?$/.test(hostOnly) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\.\d+\.\d+(:\d+)?$/.test(hostOnly);
+  const looksLikeDomainOrIp =
+    looksLocal ||
+    /^\d{1,3}(\.\d{1,3}){3}(:\d+)?$/.test(hostOnly) ||
+    /^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?$/i.test(hostOnly);
+
+  if (!looksLikeDomainOrIp) return null;
+  return normalizeApiOrigin(`${looksLocal ? 'http' : 'https'}://${trimmed}`);
+}
+
+function readStoredCustomNetworkItems(): StoredCustomNetworkItem[] {
+  if (typeof window === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(CUSTOM_NETWORK_OPTIONS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is StoredCustomNetworkItem =>
+        Boolean(item) &&
+        typeof item.id === 'string' &&
+        (item.category === 'server' || item.category === 'proxy' || item.category === 'dns') &&
+        typeof item.title === 'string' &&
+        typeof item.address === 'string' &&
+        item.address.trim().length > 0
+    );
+  } catch {
+    return [];
+  }
+}
+
+function writeStoredCustomNetworkItems(items: StoredCustomNetworkItem[]): void {
+  if (typeof window === 'undefined') return;
+  try {
+    localStorage.setItem(CUSTOM_NETWORK_OPTIONS_KEY, JSON.stringify(items));
+    window.dispatchEvent(new CustomEvent('mender:network-catalog-changed'));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function addCustomNetworkOption(params: {
+  category: NetworkCategory;
+  title?: string;
+  address: string;
+}): { ok: true; option: NetworkOption } | { ok: false; error: string } {
+  const { category, title, address } = params;
+  let normalized: string | null = null;
+  if (category === 'server') {
+    normalized = normalizeServerAddressInput(address);
+    if (!normalized) {
+      return {
+        ok: false,
+        error: 'Укажите корректный адрес сервера (например, https://my-server.ru или 192.168.1.10:3000).',
+      };
+    }
+  } else if (category === 'proxy') {
+    normalized = normalizeProxyAddress(address);
+    if (!normalized) {
+      return {
+        ok: false,
+        error: 'Укажите корректный прокси (socks5://127.0.0.1:1080 или http://127.0.0.1:8080).',
+      };
+    }
+  } else {
+    normalized = normalizeDnsAddress(address);
+    if (!normalized) {
+      return {
+        ok: false,
+        error: 'Укажите корректный DoH URL (https://...) или IP DNS (1.1.1.1, 8.8.8.8).',
+      };
+    }
+  }
+
+  const defaultTitle =
+    category === 'server'
+      ? `Мой сервер (${normalized.replace(/^https?:\/\//i, '')})`
+      : category === 'proxy'
+      ? `Мой прокси (${normalized.replace(/^[a-z0-9]+:\/\//i, '')})`
+      : `Мой DNS (${normalized.replace(/^https?:\/\//i, '').split('/')[0]})`;
+
+  const cleanTitle = (title || '').trim().slice(0, 60) || defaultTitle;
+  const id = `user_${category}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const existing = readStoredCustomNetworkItems();
+  const duplicate = existing.find(
+    item => item.category === category && item.address.toLowerCase() === normalized!.toLowerCase()
+  );
+  if (duplicate) {
+    return {
+      ok: true,
+      option: {
+        id: duplicate.id,
+        category: duplicate.category,
+        title: duplicate.title,
+        subtitle:
+          duplicate.category === 'server'
+            ? 'Добавленный пользователем сервер Mender'
+            : duplicate.category === 'proxy'
+            ? 'Добавленный пользователем прокси-сервер'
+            : 'Добавленный пользователем DNS-сервер',
+        addressLabel: duplicate.address,
+        defaultValue: duplicate.address,
+        isUserAdded: true,
+      },
+    };
+  }
+
+  const nextItem: StoredCustomNetworkItem = {
+    id,
+    category,
+    title: cleanTitle,
+    address: normalized,
+    createdAt: Date.now(),
+  };
+  writeStoredCustomNetworkItems([...existing, nextItem]);
+
+  return {
+    ok: true,
+    option: {
+      id: nextItem.id,
+      category: nextItem.category,
+      title: nextItem.title,
+      subtitle:
+        nextItem.category === 'server'
+          ? 'Добавленный пользователем сервер Mender'
+          : nextItem.category === 'proxy'
+          ? 'Добавленный пользователем прокси-сервер'
+          : 'Добавленный пользователем DNS-сервер',
+      addressLabel: nextItem.address,
+      defaultValue: nextItem.address,
+      isUserAdded: true,
+    },
+  };
+}
+
+export function removeCustomNetworkOption(id: string): void {
+  const existing = readStoredCustomNetworkItems();
+  const next = existing.filter(item => item.id !== id);
+  if (next.length !== existing.length) {
+    writeStoredCustomNetworkItems(next);
+  }
+  const saved = getSavedNetworkSelection();
+  if (saved.selectedId === id) {
+    saveNetworkSelectionState({
+      ...saved,
+      selectedId: 'server_main',
+      updatedAt: Date.now(),
+    });
+  }
+}
+
 export function getNetworkOptionsCatalog(): NetworkOption[] {
   const currentBrowserOrigin =
     typeof window !== 'undefined' &&
@@ -47,6 +224,21 @@ export function getNetworkOptionsCatalog(): NetworkOption[] {
     (window.location.protocol === 'http:' || window.location.protocol === 'https:')
       ? window.location.origin
       : '';
+
+  const userItems = readStoredCustomNetworkItems().map<NetworkOption>(item => ({
+    id: item.id,
+    category: item.category,
+    title: item.title,
+    subtitle:
+      item.category === 'server'
+        ? 'Добавленный пользователем сервер Mender'
+        : item.category === 'proxy'
+        ? 'Добавленный пользователем прокси-сервер'
+        : 'Добавленный пользователем DNS-сервер',
+    addressLabel: item.address,
+    defaultValue: item.address,
+    isUserAdded: true,
+  }));
 
   const serverOptions: NetworkOption[] = [
     {
@@ -77,6 +269,7 @@ export function getNetworkOptionsCatalog(): NetworkOption[] {
       addressLabel: 'http://localhost:3000',
       defaultValue: 'http://localhost:3000',
     },
+    ...userItems.filter(i => i.category === 'server'),
     {
       id: 'server_custom',
       category: 'server',
@@ -114,6 +307,7 @@ export function getNetworkOptionsCatalog(): NetworkOption[] {
       addressLabel: 'http://127.0.0.1:8080',
       defaultValue: 'http://127.0.0.1:8080',
     },
+    ...userItems.filter(i => i.category === 'proxy'),
     {
       id: 'proxy_custom',
       category: 'proxy',
@@ -167,6 +361,7 @@ export function getNetworkOptionsCatalog(): NetworkOption[] {
       addressLabel: '94.140.14.14 · dns.adguard-dns.com',
       defaultValue: 'https://dns.adguard-dns.com/dns-query',
     },
+    ...userItems.filter(i => i.category === 'dns'),
     {
       id: 'dns_custom',
       category: 'dns',
@@ -309,9 +504,9 @@ export async function testNetworkOptionConnectivity(
   const started = performance.now();
 
   if (option.category === 'server') {
-    const target = option.isCustom ? normalizeApiOrigin(customValue) : option.defaultValue;
+    const target = option.isCustom ? normalizeServerAddressInput(customValue) : option.defaultValue;
     if (!target) {
-      return { ok: false, detail: 'Укажите корректный URL сервера (http:// или https://).' };
+      return { ok: false, detail: 'Укажите корректный адрес сервера (например, https://my-server.ru или 192.168.1.10:3000).' };
     }
     try {
       const res = await fetch(`${target}/api/health`, {
@@ -423,14 +618,14 @@ export async function applySingleNetworkSelection(params: {
 
   if (option.category === 'server') {
     const target = option.isCustom
-      ? normalizeApiOrigin(nextCustomValues[option.id])
+      ? normalizeServerAddressInput(nextCustomValues[option.id])
       : option.defaultValue;
     if (!target) {
       return {
         ok: false,
         selectedOption: option,
         resolvedAddress: '',
-        message: 'Укажите корректный URL сервера (например, https://mender-sigma.vercel.app или http://localhost:3000).',
+        message: 'Укажите корректный адрес сервера (например, https://my-server.ru или 192.168.1.10:3000).',
       };
     }
     if (option.isCustom) nextCustomValues[option.id] = target;
