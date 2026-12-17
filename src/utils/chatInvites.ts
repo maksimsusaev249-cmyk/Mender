@@ -196,6 +196,8 @@ export function emitChatUpdatedEvent(detail: {
   reactionsMode?: 'all' | 'selected' | 'off';
   allowedReactions?: string[];
   maxReactionsPerMessage?: number;
+  tags?: string[];
+  memberTags?: Record<string, string>;
   inviteCode?: string;
   membersCount?: number;
   name?: string;
@@ -625,7 +627,9 @@ export async function ensureOrRotateChatInvite(params: {
   const adminIds = Array.from(
     new Set([
       chat.ownerId,
-      ...members.filter(m => m.role === 'owner' || m.role === 'admin').map(m => m.userId),
+      ...members
+        .filter(m => m.role === 'owner' || m.role === 'admin' || m.role === 'moderator')
+        .map(m => m.userId),
     ].filter(Boolean))
   ).slice(0, 50);
 
@@ -767,7 +771,9 @@ export async function updateChatAccessSettings(params: {
   const adminIds = Array.from(
     new Set([
       chat.ownerId,
-      ...members.filter(m => m.role === 'owner' || m.role === 'admin').map(m => m.userId),
+      ...members
+        .filter(m => m.role === 'owner' || m.role === 'admin' || m.role === 'moderator')
+        .map(m => m.userId),
     ].filter(Boolean))
   ).slice(0, 50);
 
@@ -949,6 +955,114 @@ export async function updateChatReactionSettings(params: {
     allowedReactions,
     maxReactionsPerMessage,
   };
+}
+
+export async function updateChatTagsSettings(params: {
+  chat: Chat;
+  tags?: string[];
+  memberTags?: Record<string, string>;
+  currentUid?: string;
+  hasCloudAuth: boolean;
+}): Promise<{
+  tags: string[];
+  memberTags: Record<string, string>;
+}> {
+  const { chat, currentUid, hasCloudAuth } = params;
+  const rawTags = Array.isArray(params.tags)
+    ? params.tags
+    : Array.isArray(chat.tags)
+    ? chat.tags
+    : [];
+  const tags = Array.from(
+    new Set(
+      rawTags
+        .filter((x): x is string => typeof x === 'string')
+        .map(x => x.replace(/^#+/, '').trim().slice(0, 24))
+        .filter(Boolean)
+    )
+  ).slice(0, 10);
+
+  const rawMemberTags =
+    params.memberTags && typeof params.memberTags === 'object'
+      ? params.memberTags
+      : chat.memberTags || {};
+  const memberTags: Record<string, string> = {};
+  for (const [uidKey, val] of Object.entries(rawMemberTags)) {
+    const cleanUid = String(uidKey || '').trim();
+    if (!cleanUid || typeof val !== 'string') continue;
+    const cleanVal = val.trim().slice(0, 24);
+    if (!cleanVal) continue;
+    memberTags[cleanUid] = cleanVal;
+    if (Object.keys(memberTags).length >= 50) break;
+  }
+
+  let serverSaved = false;
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/settings/update'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          chatId: chat.chatId,
+          tags,
+          memberTags,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.chat) {
+        serverSaved = true;
+      } else if (res.status === 403 || res.status === 400) {
+        throw new Error(data?.error || 'Не удалось обновить теги');
+      }
+    }
+  } catch (err: any) {
+    if (
+      err?.message?.includes('Не удалось обновить') ||
+      err?.message?.includes('Только владелец')
+    ) {
+      throw err;
+    }
+  }
+
+  if (!serverSaved && hasCloudAuth && auth.currentUser && currentUid && getBackendMode() !== 'server_failover') {
+    try {
+      await updateDoc(doc(db, 'chats', chat.chatId), {
+        tags,
+        memberTags,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err: any) {
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  await relayWriteBatch([
+    {
+      op: 'update',
+      path: `chats/${chat.chatId}`,
+      data: {
+        tags,
+        memberTags,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    },
+  ]).catch(() => false);
+
+  emitChatUpdatedEvent({
+    chatId: chat.chatId,
+    tags,
+    memberTags,
+  });
+
+  return { tags, memberTags };
 }
 
 export function mergePendingJoinRequestsWithLocal(

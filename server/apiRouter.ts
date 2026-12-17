@@ -1254,6 +1254,22 @@ async function listEligibleAdminMembers(
     .filter(m => m.userId && m.userId !== ownerId && m.role === 'admin' && !excludedIds.has(m.userId));
 }
 
+async function listChatStaffIds(
+  db: FirestoreRestClient,
+  chatId: string,
+  ownerId: string
+): Promise<string[]> {
+  const members = await listSubcollectionDocsSafe(db, `chats/${chatId}`, 'members', 200).catch(() => []);
+  const staff = members
+    .map(m => ({
+      userId: String(m.data.userId || m.id || ''),
+      role: String(m.data.role || 'member'),
+    }))
+    .filter(m => m.userId && ['owner', 'admin', 'moderator'].includes(m.role))
+    .map(m => m.userId);
+  return Array.from(new Set([ownerId, ...staff].filter(Boolean))).slice(0, 50);
+}
+
 async function expireTransferIfOverdue(params: {
   db: FirestoreRestClient;
   transferId: string;
@@ -2149,12 +2165,13 @@ async function handleApiRequestInner(
       const chat = await db.getDoc(`chats/${chatId}`);
       if (chat) {
         const memberDoc = await db.getDoc(`chats/${chatId}/members/${authUser.uid}`);
-        const isAdmin =
+        const isStaff =
           chat.ownerId === authUser.uid ||
           memberDoc?.role === 'owner' ||
-          memberDoc?.role === 'admin';
-        if (!isAdmin) {
-          return jsonResponse({ error: 'Только владелец или администратор могут просматривать заявки' }, 403);
+          memberDoc?.role === 'admin' ||
+          memberDoc?.role === 'moderator';
+        if (!isStaff) {
+          return jsonResponse({ error: 'Только владелец, администратор или модератор могут просматривать заявки' }, 403);
         }
         const requests = await db.runStructuredQuery('chat_join_requests', 'chatId', 'EQUAL', chatId, 100);
         const pendingFromDb = requests.filter(r => r.status === 'pending');
@@ -5819,16 +5836,16 @@ async function handleApiRequestInner(
         return jsonResponse({ error: 'Ссылки-приглашения доступны только для групп и каналов' }, 400);
       }
       const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
-      const isAdmin =
+      const isStaff =
         chat.ownerId === verified.uid ||
         callerMember?.role === 'owner' ||
-        callerMember?.role === 'admin';
-      if (!isAdmin) {
-        return jsonResponse({ error: 'Только владелец или администратор могут управлять ссылкой' }, 403);
+        callerMember?.role === 'admin' ||
+        callerMember?.role === 'moderator';
+      if (!isStaff) {
+        return jsonResponse({ error: 'Только владелец, администратор или модератор могут управлять ссылкой' }, 403);
       }
 
-      const admins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
-      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+      const adminIds = await listChatStaffIds(db, chatId, String(chat.ownerId));
 
       const oldInviteCode = String(chat.inviteCode || '').trim();
       const shouldRotate = !oldInviteCode || body.forceNew !== false;
@@ -5925,12 +5942,13 @@ async function handleApiRequestInner(
       }
 
       const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
-      const isAdmin =
+      const isStaff =
         chat.ownerId === verified.uid ||
         callerMember?.role === 'owner' ||
-        callerMember?.role === 'admin';
-      if (!isAdmin) {
-        return jsonResponse({ error: 'Только владелец или администратор могут менять настройки чата' }, 403);
+        callerMember?.role === 'admin' ||
+        callerMember?.role === 'moderator';
+      if (!isStaff) {
+        return jsonResponse({ error: 'Только владелец, администратор или модератор могут менять настройки чата' }, 403);
       }
 
       const nextVisibility: 'public' | 'private' =
@@ -6007,6 +6025,37 @@ async function handleApiRequestInner(
         ? Math.max(1, Math.min(10, Math.round(rawMaxReactions)))
         : 5;
 
+      const rawTags = Array.isArray(body.tags)
+        ? body.tags
+        : Array.isArray(chat.tags)
+        ? chat.tags
+        : [];
+      const nextTags: string[] = Array.from(
+        new Set(
+          rawTags
+            .filter((x: unknown): x is string => typeof x === 'string')
+            .map((x: string) => x.replace(/^#+/, '').trim().slice(0, 24))
+            .filter(Boolean)
+        )
+      ).slice(0, 10);
+
+      const rawMemberTags =
+        body.memberTags && typeof body.memberTags === 'object' && !Array.isArray(body.memberTags)
+          ? (body.memberTags as Record<string, unknown>)
+          : chat.memberTags && typeof chat.memberTags === 'object' && !Array.isArray(chat.memberTags)
+          ? (chat.memberTags as Record<string, unknown>)
+          : {};
+      const nextMemberTags: Record<string, string> = {};
+      for (const [uidKey, rawTagVal] of Object.entries(rawMemberTags)) {
+        const cleanUid = String(uidKey || '').trim();
+        if (!cleanUid || !/^[a-zA-Z0-9_-]{1,128}$/.test(cleanUid)) continue;
+        if (typeof rawTagVal !== 'string') continue;
+        const cleanTag = rawTagVal.trim().slice(0, 24);
+        if (!cleanTag) continue;
+        nextMemberTags[cleanUid] = cleanTag;
+        if (Object.keys(nextMemberTags).length >= 50) break;
+      }
+
       const inviteCode =
         String(chat.inviteCode || '').trim() ||
         `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
@@ -6023,6 +6072,8 @@ async function handleApiRequestInner(
           reactionsMode: nextReactionsMode,
           allowedReactions: nextAllowedReactions,
           maxReactionsPerMessage: nextMaxReactionsPerMessage,
+          tags: nextTags,
+          memberTags: nextMemberTags,
           inviteCode,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         },
@@ -6036,14 +6087,15 @@ async function handleApiRequestInner(
           'reactionsMode',
           'allowedReactions',
           'maxReactionsPerMessage',
+          'tags',
+          'memberTags',
           'inviteCode',
           'updatedAt',
         ],
         chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
       );
 
-      const admins = await listEligibleAdminMembers(db, chatId, String(chat.ownerId));
-      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+      const adminIds = await listChatStaffIds(db, chatId, String(chat.ownerId));
 
       const existingInvite = await db.getDoc(`chat_invites/${inviteCode}`);
       const inviteDoc: Record<string, unknown> = {
@@ -6078,6 +6130,8 @@ async function handleApiRequestInner(
           reactionsMode: nextReactionsMode,
           allowedReactions: nextAllowedReactions,
           maxReactionsPerMessage: nextMaxReactionsPerMessage,
+          tags: nextTags,
+          memberTags: nextMemberTags,
           inviteCode,
         },
         invite: {
@@ -6288,10 +6342,10 @@ async function handleApiRequestInner(
         return jsonResponse({ ok: true, mode: 'joined', chatId: targetChatId }, 201);
       }
 
-      const admins = db ? await listEligibleAdminMembers(db, targetChatId, String(chat.ownerId)).catch(() => []) : [];
+      const staffIds = db ? await listChatStaffIds(db, targetChatId, String(chat.ownerId)) : [String(chat.ownerId)];
       const inviteAdminIds = Array.isArray(inviteDoc?.adminIds) ? inviteDoc.adminIds : [];
       const adminIds = Array.from(
-        new Set([String(chat.ownerId), ...admins.map(a => a.userId), ...inviteAdminIds.map(String)])
+        new Set([...staffIds, ...inviteAdminIds.map(String)])
       ).slice(0, 50);
       const requestId = `${targetChatId}_${verified.uid}`;
       const existingReq =
@@ -6387,14 +6441,15 @@ async function handleApiRequestInner(
         if (relayReq) {
           const relayChat = relayDocs.get(`chats/${String(relayReq.chatId)}`)?.data;
           const relayMember = relayDocs.get(`chats/${String(relayReq.chatId)}/members/${verified.uid}`)?.data;
-          const isRelayAdmin =
+          const isRelayStaff =
             relayReq.chatOwnerId === verified.uid ||
             relayChat?.ownerId === verified.uid ||
             relayMember?.role === 'owner' ||
             relayMember?.role === 'admin' ||
+            relayMember?.role === 'moderator' ||
             (Array.isArray(relayReq.adminIds) && relayReq.adminIds.includes(verified.uid));
-          if (!isRelayAdmin) {
-            return jsonResponse({ error: 'Только владелец или администратор могут рассматривать заявки' }, 403);
+          if (!isRelayStaff) {
+            return jsonResponse({ error: 'Только владелец, администратор или модератор могут рассматривать заявки' }, 403);
           }
           const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
           const nowMs = Date.now();
@@ -6462,12 +6517,13 @@ async function handleApiRequestInner(
       }
       const chat = chatMeta.data;
       const callerMember = await db.getDoc(`chats/${chatId}/members/${verified.uid}`);
-      const isAdmin =
+      const isStaff =
         chat.ownerId === verified.uid ||
         callerMember?.role === 'owner' ||
-        callerMember?.role === 'admin';
-      if (!isAdmin) {
-        return jsonResponse({ error: 'Только владелец или администратор могут рассматривать заявки' }, 403);
+        callerMember?.role === 'admin' ||
+        callerMember?.role === 'moderator';
+      if (!isStaff) {
+        return jsonResponse({ error: 'Только владелец, администратор или модератор могут рассматривать заявки' }, 403);
       }
       if (reqDoc.status !== 'pending') {
         return jsonResponse({ error: 'Эта заявка уже рассмотрена', code: 'REQUEST_ALREADY_REVIEWED' }, 409);

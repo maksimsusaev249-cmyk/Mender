@@ -214,6 +214,8 @@
         "reactionsMode": { "type": "string", "enum": ["all", "selected", "off"] },
         "allowedReactions": { "type": "array" },
         "maxReactionsPerMessage": { "type": "integer" },
+        "tags": { "type": "array" },
+        "memberTags": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

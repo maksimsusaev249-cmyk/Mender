@@ -313,6 +313,8 @@ export interface Chat {
   reactionsMode?: 'all' | 'selected' | 'off';
   allowedReactions?: string[];
   maxReactionsPerMessage?: number;
+  tags?: string[];
+  memberTags?: Record<string, string>;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;

@@ -5225,6 +5225,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(typeof detail.maxReactionsPerMessage === 'number'
           ? { maxReactionsPerMessage: detail.maxReactionsPerMessage }
           : {}),
+        ...(Array.isArray(detail.tags) ? { tags: detail.tags } : {}),
+        ...(detail.memberTags && typeof detail.memberTags === 'object'
+          ? { memberTags: detail.memberTags }
+          : {}),
         ...(detail.inviteCode !== undefined ? { inviteCode: detail.inviteCode } : {}),
         ...(typeof detail.membersCount === 'number' ? { membersCount: detail.membersCount } : {}),
         ...(detail.name !== undefined ? { name: detail.name } : {}),

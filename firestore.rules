@@ -505,6 +505,7 @@ service cloud.firestore {
         'lastMessageText', 'lastMessageType', 'lastMessageSenderId',
         'pinnedMessageId', 'activeTransferId', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled',
         'reactionsMode', 'allowedReactions', 'maxReactionsPerMessage',
+        'tags', 'memberTags',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.chatId)
@@ -528,6 +529,8 @@ service cloud.firestore {
       && (!('reactionsMode' in data) || (data.reactionsMode is string && data.reactionsMode in ['all', 'selected', 'off']))
       && (!('allowedReactions' in data) || (data.allowedReactions is list && data.allowedReactions.size() <= 16 && (data.allowedReactions.size() == 0 || (data.allowedReactions[0] is string && data.allowedReactions[0].size() <= 16))))
       && (!('maxReactionsPerMessage' in data) || (data.maxReactionsPerMessage is int && data.maxReactionsPerMessage >= 1 && data.maxReactionsPerMessage <= 10))
+      && (!('tags' in data) || (data.tags is list && data.tags.size() <= 10 && (data.tags.size() == 0 || (data.tags[0] is string && data.tags[0].size() <= 24))))
+      && (!('memberTags' in data) || (data.memberTags is map && data.memberTags.size() <= 50))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -1960,10 +1963,11 @@ service cloud.firestore {
         && (
           (
             incoming().ownerId == existing().ownerId
-            && isChatAdmin(chatId)
+            && isChatStaff(chatId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled',
               'reactionsMode', 'allowedReactions', 'maxReactionsPerMessage',
+              'tags', 'memberTags',
               'membersCount', 'updatedAt'
             ])
           )
@@ -1980,7 +1984,7 @@ service cloud.firestore {
           (
             incoming().ownerId == existing().ownerId
             && (
-              isChatAdmin(chatId)
+              isChatStaff(chatId)
               || (existing().type == 'direct' && (isOwner(existing().ownerId) || isOwner(existing().peerUserId)))
             )
             && incoming().diff(existing()).affectedKeys().hasOnly(['callChatEnabled', 'updatedAt'])
@@ -3530,7 +3534,7 @@ service cloud.firestore {
         && incoming().inviteCode == inviteCode
         && isOwner(incoming().createdBy)
         && exists(/databases/$(database)/documents/chats/$(incoming().chatId))
-        && isChatAdmin(incoming().chatId)
+        && isChatStaff(incoming().chatId)
         && get(/databases/$(database)/documents/chats/$(incoming().chatId)).data.ownerId == incoming().ownerId
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
@@ -3548,7 +3552,7 @@ service cloud.firestore {
         && (
           (
             exists(/databases/$(database)/documents/chats/$(existing().chatId))
-            && isChatAdmin(existing().chatId)
+            && isChatStaff(existing().chatId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'name', 'description', 'avatarUrl', 'visibility', 'joinByRequest', 'membersCount', 'adminIds', 'isActive', 'updatedAt'
             ])
@@ -3568,7 +3572,7 @@ service cloud.firestore {
       allow delete: if isVerified()
         && isValidId(inviteCode)
         && exists(/databases/$(database)/documents/chats/$(existing().chatId))
-        && isChatAdmin(existing().chatId);
+        && isChatStaff(existing().chatId);
     }
 
     match /chat_join_requests/{requestId} {
@@ -3579,7 +3583,7 @@ service cloud.firestore {
           || isOwner(existing().userId)
           || isOwner(existing().chatOwnerId)
           || request.auth.uid in existing().adminIds
-          || isChatAdmin(existing().chatId)
+          || isChatStaff(existing().chatId)
         );
 
       allow list: if isSignedIn()
@@ -3633,7 +3637,7 @@ service cloud.firestore {
           ||
           (
             exists(/databases/$(database)/documents/chats/$(existing().chatId))
-            && isChatAdmin(existing().chatId)
+            && isChatStaff(existing().chatId)
             && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'adminIds', 'updatedAt'])
             && incoming().status in ['pending', 'approved', 'rejected']
           )
@@ -3645,7 +3649,7 @@ service cloud.firestore {
           isOwner(existing().userId)
           || (
             exists(/databases/$(database)/documents/chats/$(existing().chatId))
-            && isChatAdmin(existing().chatId)
+            && isChatStaff(existing().chatId)
           )
         );
     }

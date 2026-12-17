@@ -302,6 +302,9 @@ export const SettingsView: React.FC = () => {
   );
   const [customQuickReactionInput, setCustomQuickReactionInput] = useState('');
   const [quickReactionsNotice, setQuickReactionsNotice] = useState<string | null>(null);
+  const [draggingReactionEmoji, setDraggingReactionEmoji] = useState<string | null>(null);
+  const [dragOverReactionEmoji, setDragOverReactionEmoji] = useState<string | null>(null);
+  const [selectedQuickReaction, setSelectedQuickReaction] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState<'my_posts' | 'liked_posts'>('my_posts');
 
   const handleCreateDesktopShortcut = async () => {
@@ -2813,74 +2816,153 @@ export const SettingsView: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Порядок и удаление активных реакций */}
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between">
+                      {/* Порядок и удаление активных реакций (перетаскивание и компактные плитки) */}
+                      <div className="space-y-3">
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                           <span className="text-xs font-bold text-[#19191A]">
                             Ваши выбранные реакции
                           </span>
                           <span className="text-[11px] text-[#818C99]">
-                            Первая реакция ставится по быстрому нажатию кнопки «сердце»
+                            Перетащите эмодзи для порядка · 1-я реакция — быстрая по клику
                           </span>
                         </div>
 
-                        <div className="flex flex-wrap gap-2">
-                          {quickReactions.map((emoji, idx) => (
-                            <div
-                              key={`selected_${emoji}`}
-                              className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
-                            >
-                              <span className="text-lg leading-none px-0.5">{emoji}</span>
-                              {idx > 0 && (
+                        <div className="flex flex-wrap gap-2.5">
+                          {quickReactions.map((emoji, idx) => {
+                            const isPrimary = idx === 0;
+                            const isPicked = selectedQuickReaction === emoji;
+                            const isDragTarget =
+                              dragOverReactionEmoji === emoji && draggingReactionEmoji !== emoji;
+                            return (
+                              <div
+                                key={`selected_${emoji}`}
+                                draggable
+                                onDragStart={() => setDraggingReactionEmoji(emoji)}
+                                onDragOver={e => {
+                                  e.preventDefault();
+                                  if (draggingReactionEmoji && draggingReactionEmoji !== emoji) {
+                                    setDragOverReactionEmoji(emoji);
+                                  }
+                                }}
+                                onDragLeave={() => {
+                                  if (dragOverReactionEmoji === emoji) {
+                                    setDragOverReactionEmoji(null);
+                                  }
+                                }}
+                                onDrop={e => {
+                                  e.preventDefault();
+                                  if (draggingReactionEmoji && draggingReactionEmoji !== emoji) {
+                                    const fromIdx = quickReactions.indexOf(draggingReactionEmoji);
+                                    const toIdx = quickReactions.indexOf(emoji);
+                                    if (fromIdx !== -1 && toIdx !== -1) {
+                                      const reordered = [...quickReactions];
+                                      const [moved] = reordered.splice(fromIdx, 1);
+                                      reordered.splice(toIdx, 0, moved);
+                                      handleUpdateQuickReactions(reordered);
+                                    }
+                                  }
+                                  setDraggingReactionEmoji(null);
+                                  setDragOverReactionEmoji(null);
+                                }}
+                                onDragEnd={() => {
+                                  setDraggingReactionEmoji(null);
+                                  setDragOverReactionEmoji(null);
+                                }}
+                                onClick={() =>
+                                  setSelectedQuickReaction(prev => (prev === emoji ? null : emoji))
+                                }
+                                title={
+                                  isPrimary
+                                    ? 'Главная быстрая реакция (перетащите или нажмите)'
+                                    : 'Нажмите или перетащите для изменения порядка'
+                                }
+                                className={`group relative w-11 h-11 rounded-2xl border flex items-center justify-center text-2xl select-none cursor-grab active:cursor-grabbing transition-all ${
+                                  isDragTarget
+                                    ? 'bg-[#DCEBFF] border-[#0077FF] scale-110 shadow-sm'
+                                    : isPicked
+                                    ? 'bg-[#EBF3FF] border-[#0077FF] ring-2 ring-[#0077FF]/30'
+                                    : isPrimary
+                                    ? 'bg-[#F0F7FF] border-[#0077FF]/55 shadow-2xs'
+                                    : 'bg-[#F7F8FA] border-[#E1E3E6] hover:border-[#0077FF]/45 hover:bg-white'
+                                } ${draggingReactionEmoji === emoji ? 'opacity-45 scale-95' : ''}`}
+                              >
+                                <span className="leading-none">{emoji}</span>
+
+                                {isPrimary && (
+                                  <span className="absolute -bottom-1 -left-1 px-1.5 py-px rounded-full bg-[#0077FF] text-white text-[9px] font-bold leading-tight shadow-2xs">
+                                    #1
+                                  </span>
+                                )}
+
+                                {quickReactions.length > 1 && (
+                                  <button
+                                    type="button"
+                                    title="Убрать реакцию"
+                                    onClick={e => {
+                                      e.stopPropagation();
+                                      if (selectedQuickReaction === emoji) {
+                                        setSelectedQuickReaction(null);
+                                      }
+                                      handleUpdateQuickReactions(
+                                        quickReactions.filter(item => item !== emoji),
+                                        `Реакция ${emoji} удалена`
+                                      );
+                                    }}
+                                    className="absolute -top-1.5 -right-1.5 w-4.5 h-4.5 rounded-full bg-white border border-[#E1E3E6] text-[#818C99] hover:text-rose-500 hover:border-rose-300 shadow-xs flex items-center justify-center opacity-85 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity cursor-pointer"
+                                  >
+                                    <X className="w-2.5 h-2.5" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+
+                        {selectedQuickReaction && quickReactions.includes(selectedQuickReaction) && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                            <div className="flex items-center gap-2 text-xs text-[#19191A]">
+                              <span className="text-lg leading-none">{selectedQuickReaction}</span>
+                              <span className="font-semibold">
+                                Позиция: #{quickReactions.indexOf(selectedQuickReaction) + 1}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              {quickReactions.indexOf(selectedQuickReaction) > 0 && (
                                 <button
                                   type="button"
-                                  title="Сдвинуть влево"
                                   onClick={() => {
-                                    const copy = [...quickReactions];
-                                    const tmp = copy[idx - 1];
-                                    copy[idx - 1] = copy[idx];
-                                    copy[idx] = tmp;
-                                    handleUpdateQuickReactions(copy);
+                                    const filtered = quickReactions.filter(
+                                      e => e !== selectedQuickReaction
+                                    );
+                                    handleUpdateQuickReactions(
+                                      [selectedQuickReaction, ...filtered],
+                                      `Реакция ${selectedQuickReaction} теперь главная (#1)`
+                                    );
                                   }}
-                                  className="w-5 h-5 rounded-md hover:bg-white text-[11px] text-[#626D7A] flex items-center justify-center cursor-pointer"
+                                  className="px-2.5 py-1 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-bold cursor-pointer"
                                 >
-                                  ←
-                                </button>
-                              )}
-                              {idx < quickReactions.length - 1 && (
-                                <button
-                                  type="button"
-                                  title="Сдвинуть вправо"
-                                  onClick={() => {
-                                    const copy = [...quickReactions];
-                                    const tmp = copy[idx + 1];
-                                    copy[idx + 1] = copy[idx];
-                                    copy[idx] = tmp;
-                                    handleUpdateQuickReactions(copy);
-                                  }}
-                                  className="w-5 h-5 rounded-md hover:bg-white text-[11px] text-[#626D7A] flex items-center justify-center cursor-pointer"
-                                >
-                                  →
+                                  Сделать главной (#1)
                                 </button>
                               )}
                               {quickReactions.length > 1 && (
                                 <button
                                   type="button"
-                                  title="Убрать реакцию"
-                                  onClick={() =>
+                                  onClick={() => {
+                                    const target = selectedQuickReaction;
+                                    setSelectedQuickReaction(null);
                                     handleUpdateQuickReactions(
-                                      quickReactions.filter(e => e !== emoji),
-                                      `Реакция ${emoji} удалена`
-                                    )
-                                  }
-                                  className="w-5 h-5 rounded-md hover:bg-rose-50 text-[#818C99] hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                                      quickReactions.filter(e => e !== target),
+                                      `Реакция ${target} удалена`
+                                    );
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-rose-300 text-rose-500 text-[11px] font-bold cursor-pointer"
                                 >
-                                  <X className="w-3 h-3" />
+                                  Удалить
                                 </button>
                               )}
                             </div>
-                          ))}
-                        </div>
+                          </div>
+                        )}
                       </div>
 
                       {/* Каталог эмодзи и добавление своих (до 16) */}

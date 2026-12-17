@@ -580,11 +580,12 @@ export const ChatWindow: React.FC = () => {
       }
       const myMem = activeChatMembers.find(m => m.userId === myUid);
       const effectiveRole = myMem?.role || activeChat.myRole;
-      const isAdminNow =
+      const isStaffNow =
         effectiveRole === 'owner' ||
         effectiveRole === 'admin' ||
+        effectiveRole === 'moderator' ||
         activeChat.ownerId === myUid;
-      if (!isAdminNow) {
+      if (!isStaffNow) {
         setPendingJoinRequests([]);
         return;
       }
@@ -617,14 +618,15 @@ export const ChatWindow: React.FC = () => {
       activeChat.chatId.startsWith('chat_system_channels_');
     const myMem = activeChatMembers.find(m => m.userId === myUid);
     const effectiveRole = myMem?.role || activeChat.myRole;
-    const isAdminNow =
+    const isStaffNow =
       Boolean(myUid) &&
       (effectiveRole === 'owner' ||
         effectiveRole === 'admin' ||
+        effectiveRole === 'moderator' ||
         activeChat.ownerId === myUid);
 
     let unsubLive: (() => void) | null = null;
-    if (hasCloudAuth && auth.currentUser && myUid && !isSys && isAdminNow) {
+    if (hasCloudAuth && auth.currentUser && myUid && !isSys && isStaffNow) {
       try {
         const colRef = collection(db, 'chat_join_requests');
         const q =
@@ -2100,7 +2102,7 @@ export const ChatWindow: React.FC = () => {
 
                     {!isSystemChat &&
                       activeChat.type !== 'direct' &&
-                      isOwnerOrAdmin && (
+                      canManageMembers && (
                         <button
                           type="button"
                           disabled={headerMenuBusy}
@@ -2217,7 +2219,7 @@ export const ChatWindow: React.FC = () => {
       {/* Join Requests Banner directly below Top Chat Header (shown only when >= 1 pending request) */}
       {!isSystemChat &&
         activeChat.type !== 'direct' &&
-        isOwnerOrAdmin &&
+        canManageMembers &&
         pendingJoinRequests.length > 0 && (
           <div className="relative z-20 bg-white/95 border-b border-[#ECEFF4] px-3 md:px-5 py-2 flex items-center justify-between gap-2 shrink-0">
             <button
@@ -2463,6 +2465,23 @@ export const ChatWindow: React.FC = () => {
             const senderObj = usersDirectory.find(u => u.uid === msg.senderId);
             const senderAvatar = senderObj?.avatarUrl || msg.senderAvatar;
             const senderName = senderObj?.displayName || msg.senderName || 'Пользователь';
+            const senderMemberRecord =
+              activeChat.type !== 'direct'
+                ? activeChatMembers.find(m => m.userId === msg.senderId)
+                : undefined;
+            const senderCustomTag =
+              activeChat.type !== 'direct'
+                ? activeChat.memberTags?.[msg.senderId]
+                : undefined;
+            const senderRoleBadge =
+              senderMemberRecord?.role === 'owner' || (activeChat.type !== 'direct' && activeChat.ownerId === msg.senderId)
+                ? 'Владелец'
+                : senderMemberRecord?.role === 'admin'
+                ? 'Админ'
+                : senderMemberRecord?.role === 'moderator'
+                ? 'Модер'
+                : undefined;
+            const senderTagLabel = senderCustomTag || senderRoleBadge;
 
             return (
               <React.Fragment key={msg.messageId}>
@@ -2530,15 +2549,39 @@ export const ChatWindow: React.FC = () => {
                             }`
                       }`}
                     >
-                      {/* Sender Name in Groups/Channels */}
+                      {/* Sender Name & Member Tag in Groups/Channels */}
                       {!isMe && activeChat.type !== 'direct' && !isSameSenderAsPrev && (
-                        <button
-                          type="button"
-                          onClick={() => openUserProfile(msg.senderId)}
-                          className="text-[11px] font-semibold text-[#0077FF] hover:underline mb-0.5 block text-left cursor-pointer max-w-full truncate"
-                        >
-                          {senderName}
-                        </button>
+                        <div className="flex items-center gap-1.5 mb-0.5 flex-wrap max-w-full">
+                          <button
+                            type="button"
+                            onClick={() => openUserProfile(msg.senderId)}
+                            className="text-[11px] font-semibold text-[#0077FF] hover:underline text-left cursor-pointer truncate max-w-[180px]"
+                          >
+                            {senderName}
+                          </button>
+                          {senderTagLabel && (
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[9px] font-bold leading-none shrink-0 ${
+                                senderCustomTag
+                                  ? 'bg-[#EBF3FF] text-[#0077FF]'
+                                  : senderMemberRecord?.role === 'owner'
+                                  ? 'bg-amber-500/15 text-amber-700'
+                                  : senderMemberRecord?.role === 'moderator'
+                                  ? 'bg-emerald-500/15 text-emerald-700'
+                                  : 'bg-[#EBF3FF] text-[#0077FF]'
+                              }`}
+                            >
+                              {senderTagLabel}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {isMe && activeChat.type !== 'direct' && !isSameSenderAsPrev && senderCustomTag && (
+                        <div className="flex justify-end mb-0.5">
+                          <span className="px-1.5 py-0.5 rounded-full bg-white/75 text-[#0077FF] text-[9px] font-bold leading-none">
+                            {senderCustomTag}
+                          </span>
+                        </div>
                       )}
 
                       {/* Forwarded label */}
@@ -4357,7 +4400,7 @@ export const ChatWindow: React.FC = () => {
       {showJoinRequestsModal &&
         activeChat.type !== 'direct' &&
         !isSystemChat &&
-        isOwnerOrAdmin && (
+        canManageMembers && (
           <div
             className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 z-50"
             onClick={() => setShowJoinRequestsModal(false)}
