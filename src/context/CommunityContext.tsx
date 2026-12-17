@@ -2156,54 +2156,63 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       let wroteToFirestore = false;
       if (canUseFirestore) {
         try {
+          const memberRef = doc(db, 'communities', communityId, 'members', targetUserId);
+          const existingMemberSnap =
+            decision === 'approved'
+              ? await Promise.race([
+                  getDoc(memberRef).catch(() => null),
+                  new Promise<null>((res) => setTimeout(() => res(null), 5000)),
+                ])
+              : null;
+
           const batch = writeBatch(db);
+          let hasBatchOps = false;
           if (docExistsInFirestore) {
             batch.update(reqRef, {
               status: decision,
               updatedAt: serverTimestamp(),
             });
-          } else {
-            batch.set(
-              reqRef,
-              {
-                ...reqData,
-                requestId: reqData.requestId || targetUserId,
+            hasBatchOps = true;
+          }
+
+          if (decision === 'approved') {
+            if (existingMemberSnap?.exists()) {
+              const prevRole = (existingMemberSnap.data() as CommunityMember)?.role;
+              if (prevRole && prevRole !== 'owner' && prevRole !== 'member') {
+                batch.update(memberRef, {
+                  role: 'member',
+                  updatedAt: serverTimestamp(),
+                });
+                hasBatchOps = true;
+              }
+            } else {
+              batch.set(memberRef, {
                 communityId,
                 userId: targetUserId,
                 displayName: safeDisplayName,
                 username: safeUsername,
                 avatarUrl: safeAvatar,
-                status: decision,
+                role: 'member',
+                joinedAt: serverTimestamp(),
                 updatedAt: serverTimestamp(),
-              },
-              { merge: true }
-            );
+              });
+              batch.update(doc(db, 'communities', communityId), {
+                membersCount: increment(1),
+                updatedAt: serverTimestamp(),
+              });
+              hasBatchOps = true;
+            }
           }
 
-          if (decision === 'approved') {
-            batch.set(doc(db, 'communities', communityId, 'members', targetUserId), {
-              communityId,
-              userId: targetUserId,
-              displayName: safeDisplayName,
-              username: safeUsername,
-              avatarUrl: safeAvatar,
-              role: 'member',
-              joinedAt: serverTimestamp(),
-              updatedAt: serverTimestamp(),
-            });
-            batch.update(doc(db, 'communities', communityId), {
-              membersCount: increment(1),
-              updatedAt: serverTimestamp(),
-            });
+          if (hasBatchOps) {
+            await Promise.race([
+              batch.commit(),
+              new Promise<never>((_, rej) =>
+                setTimeout(() => rej(new Error('network_timeout')), 8000)
+              ),
+            ]);
           }
-
-          await Promise.race([
-            batch.commit(),
-            new Promise<never>((_, rej) =>
-              setTimeout(() => rej(new Error('network_timeout')), 8000)
-            ),
-          ]);
-          wroteToFirestore = true;
+          wroteToFirestore = docExistsInFirestore || (decision === 'approved' && hasBatchOps);
         } catch (err) {
           if (isFirebaseDegradedError(err)) {
             markFirebaseFailure(err);

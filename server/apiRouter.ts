@@ -6056,7 +6056,21 @@ async function handleApiRequestInner(
       if (!verified?.uid) {
         return jsonResponse({ error: 'Требуется авторизация' }, 401);
       }
-      const { db } = await getAdminContext(env, deps);
+
+      const globalObj = globalThis as unknown as {
+        __menderRelayDocs?: Map<string, { data: Record<string, any>; updatedAtMs: number }>;
+      };
+      if (!globalObj.__menderRelayDocs) {
+        globalObj.__menderRelayDocs = new Map();
+      }
+      const relayDocs = globalObj.__menderRelayDocs;
+
+      let db: Awaited<ReturnType<typeof getAdminContext>>['db'] | null = null;
+      try {
+        ({ db } = await getAdminContext(env, deps));
+      } catch {
+        db = null;
+      }
 
       const chatIdParam = String(body.chatId || '').trim();
       const inviteCodeParam = String(body.inviteCode || '').trim();
@@ -6064,18 +6078,42 @@ async function handleApiRequestInner(
 
       let inviteDoc: Record<string, any> | null = null;
       if (inviteCodeParam) {
-        inviteDoc = await db.getDoc(`chat_invites/${inviteCodeParam}`);
+        if (db) {
+          inviteDoc = await db.getDoc(`chat_invites/${inviteCodeParam}`).catch(() => null);
+        }
+        if (!inviteDoc) {
+          inviteDoc = relayDocs.get(`chat_invites/${inviteCodeParam}`)?.data || null;
+        }
       }
       const targetChatId = String(inviteDoc?.chatId || chatIdParam || '').trim();
       if (!targetChatId || !/^[a-zA-Z0-9_-]{1,128}$/.test(targetChatId)) {
         return jsonResponse({ error: 'Некорректная ссылка или идентификатор чата' }, 400);
       }
 
-      const chatMeta = await readDocWithMeta(db, `chats/${targetChatId}`);
-      if (!chatMeta) {
-        return jsonResponse({ error: 'Канал или группа не найдены' }, 404);
+      const chatMeta = db ? await readDocWithMeta(db, `chats/${targetChatId}`).catch(() => null) : null;
+      const relayChat = relayDocs.get(`chats/${targetChatId}`)?.data || null;
+      const chat: Record<string, any> | null =
+        chatMeta?.data ||
+        relayChat ||
+        (inviteDoc && inviteDoc.chatId === targetChatId
+          ? {
+              chatId: targetChatId,
+              type: inviteDoc.chatType === 'channel' ? 'channel' : 'group',
+              name: inviteDoc.name,
+              ownerId: inviteDoc.ownerId,
+              visibility: inviteDoc.visibility,
+              joinByRequest: inviteDoc.joinByRequest,
+              inviteCode: inviteDoc.inviteCode,
+              membersCount: inviteDoc.membersCount || 1,
+            }
+          : null);
+
+      if (!chat) {
+        return jsonResponse(
+          { error: !db ? 'SERVER_FIREBASE_CREDENTIALS_NOT_CONFIGURED' : 'Канал или группа не найдены' },
+          !db ? 503 : 404
+        );
       }
-      const chat = chatMeta.data;
       if (chat.type !== 'group' && chat.type !== 'channel') {
         return jsonResponse({ error: 'Недоступно для личных диалогов' }, 400);
       }
@@ -6090,25 +6128,39 @@ async function handleApiRequestInner(
         return jsonResponse({ error: 'Эта ссылка-приглашение недействительна или отозвана' }, 410);
       }
 
-      const existingMem = await db.getDoc(`chats/${targetChatId}/members/${verified.uid}`);
+      const existingMem =
+        (db ? await db.getDoc(`chats/${targetChatId}/members/${verified.uid}`).catch(() => null) : null) ||
+        relayDocs.get(`chats/${targetChatId}/members/${verified.uid}`)?.data ||
+        null;
       if (existingMem) {
-        await db
-          .setDoc(
-            `users/${verified.uid}/memberships/${targetChatId}`,
-            {
-              isHidden: false,
-              hasLeft: false,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            },
-            ['isHidden', 'hasLeft', 'updatedAt']
-          )
-          .catch(() => {});
+        if (db) {
+          await db
+            .setDoc(
+              `users/${verified.uid}/memberships/${targetChatId}`,
+              {
+                isHidden: false,
+                hasLeft: false,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+              ['isHidden', 'hasLeft', 'updatedAt']
+            )
+            .catch(() => {});
+        }
+        const existingUserMem = relayDocs.get(`users/${verified.uid}/memberships/${targetChatId}`)?.data;
+        if (existingUserMem) {
+          relayDocs.set(`users/${verified.uid}/memberships/${targetChatId}`, {
+            data: { ...existingUserMem, isHidden: false, hasLeft: false },
+            updatedAtMs: Date.now(),
+          });
+        }
         return jsonResponse({ ok: true, mode: 'already_member', chatId: targetChatId });
       }
 
-      const userPub = await db.getDoc(`users/${verified.uid}`);
-      const displayName = String(userPub?.displayName || body.displayName || 'Пользователь').slice(0, 80);
-      const username = String(userPub?.username || body.username || 'user').slice(0, 40);
+      const userPub = db ? await db.getDoc(`users/${verified.uid}`).catch(() => null) : null;
+      const displayName =
+        String(userPub?.displayName || body.displayName || 'Участник').trim().slice(0, 80) || 'Участник';
+      const username =
+        String(userPub?.username || body.username || 'user').trim().slice(0, 40) || 'user';
       const avatarUrl = String(userPub?.avatarUrl || body.avatarUrl || '').slice(0, 2000);
 
       const requiresApproval =
@@ -6116,52 +6168,96 @@ async function handleApiRequestInner(
           ? chat.joinByRequest
           : chat.visibility === 'private';
 
+      const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+
       if (!requiresApproval) {
-        await db.setDoc(`chats/${targetChatId}/members/${verified.uid}`, {
-          chatId: targetChatId,
-          userId: verified.uid,
-          role: 'member',
-          displayName,
-          avatarUrl,
-          joinedAt: SERVER_TIMESTAMP_SENTINEL,
-        });
-        await db.setDoc(`users/${verified.uid}/memberships/${targetChatId}`, {
-          userId: verified.uid,
-          chatId: targetChatId,
-          role: 'member',
-          isPinned: false,
-          isMuted: false,
-          isHidden: false,
-          hasLeft: false,
-          joinedAt: SERVER_TIMESTAMP_SENTINEL,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        });
         const nextCount = Number(chat.membersCount || 1) + 1;
-        await db.setDoc(
-          `chats/${targetChatId}`,
-          {
-            membersCount: nextCount,
+        if (db) {
+          await db.setDoc(`chats/${targetChatId}/members/${verified.uid}`, {
+            chatId: targetChatId,
+            userId: verified.uid,
+            role: 'member',
+            displayName,
+            avatarUrl,
+            joinedAt: SERVER_TIMESTAMP_SENTINEL,
+          });
+          await db.setDoc(`users/${verified.uid}/memberships/${targetChatId}`, {
+            userId: verified.uid,
+            chatId: targetChatId,
+            role: 'member',
+            isPinned: false,
+            isMuted: false,
+            isHidden: false,
+            hasLeft: false,
+            joinedAt: SERVER_TIMESTAMP_SENTINEL,
             updatedAt: SERVER_TIMESTAMP_SENTINEL,
+          });
+          if (chatMeta) {
+            await db.setDoc(
+              `chats/${targetChatId}`,
+              {
+                membersCount: nextCount,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              },
+              ['membersCount', 'updatedAt'],
+              chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
+            );
+          }
+          if (chat.inviteCode) {
+            await db
+              .setDoc(
+                `chat_invites/${String(chat.inviteCode)}`,
+                { membersCount: nextCount, updatedAt: SERVER_TIMESTAMP_SENTINEL },
+                ['membersCount', 'updatedAt']
+              )
+              .catch(() => {});
+          }
+        }
+        relayDocs.set(`chats/${targetChatId}/members/${verified.uid}`, {
+          data: {
+            chatId: targetChatId,
+            userId: verified.uid,
+            role: 'member',
+            displayName,
+            avatarUrl,
+            joinedAt: { seconds: nowSec },
           },
-          ['membersCount', 'updatedAt'],
-          chatMeta.updateTime ? { updateTime: chatMeta.updateTime } : undefined
-        );
-        if (chat.inviteCode) {
-          await db
-            .setDoc(
-              `chat_invites/${String(chat.inviteCode)}`,
-              { membersCount: nextCount, updatedAt: SERVER_TIMESTAMP_SENTINEL },
-              ['membersCount', 'updatedAt']
-            )
-            .catch(() => {});
+          updatedAtMs: nowMs,
+        });
+        relayDocs.set(`users/${verified.uid}/memberships/${targetChatId}`, {
+          data: {
+            userId: verified.uid,
+            chatId: targetChatId,
+            role: 'member',
+            isPinned: false,
+            isMuted: false,
+            isHidden: false,
+            hasLeft: false,
+            joinedAt: { seconds: nowSec },
+            updatedAt: { seconds: nowSec },
+          },
+          updatedAtMs: nowMs,
+        });
+        if (relayChat) {
+          relayDocs.set(`chats/${targetChatId}`, {
+            data: { ...relayChat, membersCount: nextCount, updatedAt: { seconds: nowSec } },
+            updatedAtMs: nowMs,
+          });
         }
         return jsonResponse({ ok: true, mode: 'joined', chatId: targetChatId }, 201);
       }
 
-      const admins = await listEligibleAdminMembers(db, targetChatId, String(chat.ownerId));
-      const adminIds = Array.from(new Set([String(chat.ownerId), ...admins.map(a => a.userId)])).slice(0, 50);
+      const admins = db ? await listEligibleAdminMembers(db, targetChatId, String(chat.ownerId)).catch(() => []) : [];
+      const inviteAdminIds = Array.isArray(inviteDoc?.adminIds) ? inviteDoc.adminIds : [];
+      const adminIds = Array.from(
+        new Set([String(chat.ownerId), ...admins.map(a => a.userId), ...inviteAdminIds.map(String)])
+      ).slice(0, 50);
       const requestId = `${targetChatId}_${verified.uid}`;
-      const existingReq = await db.getDoc(`chat_join_requests/${requestId}`);
+      const existingReq =
+        (db ? await db.getDoc(`chat_join_requests/${requestId}`).catch(() => null) : null) ||
+        relayDocs.get(`chat_join_requests/${requestId}`)?.data ||
+        null;
       if (existingReq && existingReq.status === 'pending') {
         return jsonResponse({
           ok: true,
@@ -6188,7 +6284,18 @@ async function handleApiRequestInner(
         createdAt: existingReq?.createdAt || SERVER_TIMESTAMP_SENTINEL,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       };
-      await db.setDoc(`chat_join_requests/${requestId}`, reqDoc);
+      if (db) {
+        await db.setDoc(`chat_join_requests/${requestId}`, reqDoc);
+      }
+      const relayReqDoc = {
+        ...reqDoc,
+        createdAt: existingReq?.createdAt || { seconds: nowSec },
+        updatedAt: { seconds: nowSec },
+      };
+      relayDocs.set(`chat_join_requests/${requestId}`, {
+        data: relayReqDoc,
+        updatedAtMs: nowMs,
+      });
       return jsonResponse({
         ok: true,
         mode: 'requested',
@@ -6222,6 +6329,9 @@ async function handleApiRequestInner(
       const globalObj = globalThis as unknown as {
         __menderRelayDocs?: Map<string, { data: Record<string, any>; updatedAtMs: number }>;
       };
+      if (!globalObj.__menderRelayDocs) {
+        globalObj.__menderRelayDocs = new Map();
+      }
       const relayDocs = globalObj.__menderRelayDocs;
 
       let db: Awaited<ReturnType<typeof getAdminContext>>['db'] | null = null;
@@ -6233,36 +6343,66 @@ async function handleApiRequestInner(
 
       const reqMeta = db ? await readDocWithMeta(db, `chat_join_requests/${requestId}`).catch(() => null) : null;
       if (!reqMeta || !db) {
-        const relayReq = relayDocs?.get(`chat_join_requests/${requestId}`)?.data;
+        const relayReq = relayDocs.get(`chat_join_requests/${requestId}`)?.data;
         if (relayReq) {
+          const relayChat = relayDocs.get(`chats/${String(relayReq.chatId)}`)?.data;
+          const relayMember = relayDocs.get(`chats/${String(relayReq.chatId)}/members/${verified.uid}`)?.data;
           const isRelayAdmin =
             relayReq.chatOwnerId === verified.uid ||
+            relayChat?.ownerId === verified.uid ||
+            relayMember?.role === 'owner' ||
+            relayMember?.role === 'admin' ||
             (Array.isArray(relayReq.adminIds) && relayReq.adminIds.includes(verified.uid));
           if (!isRelayAdmin) {
             return jsonResponse({ error: 'Только владелец или администратор могут рассматривать заявки' }, 403);
           }
           const nextStatus = decision === 'approve' ? 'approved' : 'rejected';
           const nowMs = Date.now();
-          relayDocs!.set(`chat_join_requests/${requestId}`, {
-            data: { ...relayReq, status: nextStatus, reviewedBy: verified.uid, updatedAt: { seconds: Math.floor(nowMs / 1000) } },
+          const nowSec = Math.floor(nowMs / 1000);
+          relayDocs.set(`chat_join_requests/${requestId}`, {
+            data: { ...relayReq, status: nextStatus, reviewedBy: verified.uid, updatedAt: { seconds: nowSec } },
             updatedAtMs: nowMs,
           });
           const chatId = String(relayReq.chatId);
-          let nextMembersCount = Number(body.membersCount || 1);
+          let nextMembersCount = Number(relayChat?.membersCount || body.membersCount || 1);
           if (decision === 'approve') {
             const applicantUid = String(relayReq.userId);
-            relayDocs!.set(`chats/${chatId}/members/${applicantUid}`, {
+            const alreadyInRelay = Boolean(relayDocs.get(`chats/${chatId}/members/${applicantUid}`));
+            relayDocs.set(`chats/${chatId}/members/${applicantUid}`, {
               data: {
                 chatId,
                 userId: applicantUid,
                 role: 'member',
                 displayName: String(relayReq.displayName || 'Участник').slice(0, 80),
                 avatarUrl: String(relayReq.avatarUrl || '').slice(0, 2000),
-                joinedAt: { seconds: Math.floor(nowMs / 1000) },
+                joinedAt: { seconds: nowSec },
               },
               updatedAtMs: nowMs,
             });
-            nextMembersCount += 1;
+            relayDocs.set(`users/${applicantUid}/memberships/${chatId}`, {
+              data: {
+                userId: applicantUid,
+                chatId,
+                role: 'member',
+                reviewedBy: verified.uid,
+                isPinned: false,
+                isMuted: false,
+                isHidden: false,
+                hasLeft: false,
+                joinedAt: { seconds: nowSec },
+                updatedAt: { seconds: nowSec },
+              },
+              updatedAtMs: nowMs,
+            });
+            if (!alreadyInRelay) {
+              nextMembersCount += 1;
+            }
+            if (relayChat) {
+              relayDocs.set(`chats/${chatId}`, {
+                data: { ...relayChat, membersCount: nextMembersCount, updatedAt: { seconds: nowSec } },
+                updatedAtMs: nowMs,
+              });
+            }
           }
           return jsonResponse({
             ok: true,
@@ -6347,6 +6487,42 @@ async function handleApiRequestInner(
         }
       }
 
+      const nowMs = Date.now();
+      const nowSec = Math.floor(nowMs / 1000);
+      relayDocs.set(`chat_join_requests/${requestId}`, {
+        data: { ...reqDoc, status: nextStatus, reviewedBy: verified.uid, updatedAt: { seconds: nowSec } },
+        updatedAtMs: nowMs,
+      });
+      if (decision === 'approve') {
+        const applicantUid = String(reqDoc.userId);
+        relayDocs.set(`chats/${chatId}/members/${applicantUid}`, {
+          data: {
+            chatId,
+            userId: applicantUid,
+            role: 'member',
+            displayName: String(reqDoc.displayName || 'Участник').slice(0, 80),
+            avatarUrl: String(reqDoc.avatarUrl || '').slice(0, 2000),
+            joinedAt: { seconds: nowSec },
+          },
+          updatedAtMs: nowMs,
+        });
+        relayDocs.set(`users/${applicantUid}/memberships/${chatId}`, {
+          data: {
+            userId: applicantUid,
+            chatId,
+            role: 'member',
+            reviewedBy: verified.uid,
+            isPinned: false,
+            isMuted: false,
+            isHidden: false,
+            hasLeft: false,
+            joinedAt: { seconds: nowSec },
+            updatedAt: { seconds: nowSec },
+          },
+          updatedAtMs: nowMs,
+        });
+      }
+
       return jsonResponse({
         ok: true,
         status: nextStatus,
@@ -6427,12 +6603,14 @@ async function handleApiRequestInner(
             } else if (cleanPath.includes('/messages/')) {
               const chatParts = cleanPath.split('/');
               const parentChat = relayDocs.get(`chats/${chatParts[1]}`)?.data;
+              const callerMember = relayDocs.get(`chats/${chatParts[1]}/members/${verified.uid}`)?.data;
               const isSender =
                 (existingEntry && String(existingEntry.senderId || '') === verified.uid) ||
                 (!existingEntry && String(itemData.senderId || '') === verified.uid);
               const isChatAdminLocal =
                 itemData.isAdminActor === true ||
-                (parentChat && parentChat.ownerId === verified.uid);
+                (parentChat && parentChat.ownerId === verified.uid) ||
+                (callerMember && ['owner', 'admin', 'moderator'].includes(String(callerMember.role || '')));
               if (!isSender && !isChatAdminLocal) {
                 continue;
               }

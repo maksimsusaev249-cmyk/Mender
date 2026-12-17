@@ -1555,7 +1555,7 @@ service cloud.firestore {
               exists(/databases/$(database)/documents/chats/$(chatId))
               && isChatAdmin(chatId)
               && incoming().role in ['admin', 'moderator', 'member']
-              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+              && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isHidden', 'hasLeft', 'updatedAt'])
             )
             ||
             (
@@ -1962,7 +1962,7 @@ service cloud.firestore {
           (
             incoming().ownerId == existing().ownerId
             && (
-              isChatAdmin(chatId)
+              isChatStaff(chatId)
               || (existing().type == 'direct' && (isOwner(existing().ownerId) || isOwner(existing().peerUserId)))
             )
             && incoming().diff(existing()).affectedKeys().hasOnly(['pinnedMessageId', 'updatedAt'])
@@ -1987,9 +1987,9 @@ service cloud.firestore {
                 (
                   isOwner(existing().ownerId)
                   || (existing().type != 'channel' && (isOwner(existing().peerUserId) || isChatMember(chatId)))
-                  || isChatAdmin(chatId)
+                  || isChatStaff(chatId)
                 )
-                && (isOwner(incoming().lastMessageSenderId) || isChatAdmin(chatId))
+                && (isOwner(incoming().lastMessageSenderId) || isChatStaff(chatId))
               )
               ||
               (
@@ -2311,7 +2311,7 @@ service cloud.firestore {
           && (
             isOwner(existing().senderId)
             || (exists(/databases/$(database)/documents/chats/$(chatId)) && (
-              isChatAdmin(chatId)
+              isChatStaff(chatId)
               || (
                 get(/databases/$(database)/documents/chats/$(chatId)).data.type == 'direct'
                 && (

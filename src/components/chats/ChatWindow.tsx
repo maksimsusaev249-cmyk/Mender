@@ -84,6 +84,7 @@ import {
 } from '../../utils/securityNotifications';
 import {
   listPendingJoinRequests,
+  mergePendingJoinRequestsWithLocal,
   resolveChatInvitePreview,
   reviewJoinRequestAction,
   submitInviteJoinOrRequest,
@@ -302,6 +303,8 @@ export const ChatWindow: React.FC = () => {
   const typingStopTimerRef = useRef<number | null>(null);
   const lastTypingSentAtRef = useRef<number>(0);
   const lastTypingChatIdRef = useRef<string | null>(null);
+  const setChatTypingRef = useRef(setChatTyping);
+  setChatTypingRef.current = setChatTyping;
 
   // Voice & Video Circle Recording States
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
@@ -515,7 +518,7 @@ export const ChatWindow: React.FC = () => {
       const prevTypingChatId = lastTypingChatIdRef.current;
       lastTypingSentAtRef.current = 0;
       lastTypingChatIdRef.current = null;
-      setChatTyping(prevTypingChatId, false);
+      setChatTypingRef.current(prevTypingChatId, false);
     }
 
     if (activeChat?.chatId) {
@@ -533,7 +536,7 @@ export const ChatWindow: React.FC = () => {
       setInputText('');
       setPinnedMessageId(null);
     }
-  }, [activeChat?.chatId, profile?.uid, setChatTyping]);
+  }, [activeChat?.chatId, profile?.uid]);
 
   // Load & auto-refresh pending join requests for groups/channels where current user is owner/admin
   const refreshPendingJoinRequests = useMemo(
@@ -553,9 +556,10 @@ export const ChatWindow: React.FC = () => {
         return;
       }
       const myMem = activeChatMembers.find(m => m.userId === myUid);
+      const effectiveRole = myMem?.role || activeChat.myRole;
       const isAdminNow =
-        myMem?.role === 'owner' ||
-        myMem?.role === 'admin' ||
+        effectiveRole === 'owner' ||
+        effectiveRole === 'admin' ||
         activeChat.ownerId === myUid;
       if (!isAdminNow) {
         setPendingJoinRequests([]);
@@ -589,10 +593,11 @@ export const ChatWindow: React.FC = () => {
       activeChat.peerUserId === 'mender_channels_bot' ||
       activeChat.chatId.startsWith('chat_system_channels_');
     const myMem = activeChatMembers.find(m => m.userId === myUid);
+    const effectiveRole = myMem?.role || activeChat.myRole;
     const isAdminNow =
       Boolean(myUid) &&
-      (myMem?.role === 'owner' ||
-        myMem?.role === 'admin' ||
+      (effectiveRole === 'owner' ||
+        effectiveRole === 'admin' ||
         activeChat.ownerId === myUid);
 
     let unsubLive: (() => void) | null = null;
@@ -609,7 +614,7 @@ export const ChatWindow: React.FC = () => {
             const list: Array<ChatJoinRequest & { createdAtMs?: number }> = [];
             snap.forEach(d => {
               const data = d.data() as ChatJoinRequest;
-              if (data.chatId === activeChat.chatId && data.status === 'pending') {
+              if (data.chatId === activeChat.chatId) {
                 const tsSec = (data.createdAt as any)?.seconds;
                 list.push({
                   ...data,
@@ -617,9 +622,16 @@ export const ChatWindow: React.FC = () => {
                 });
               }
             });
-            setPendingJoinRequests(
-              list.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0))
-            );
+            setPendingJoinRequests(prev => {
+              const prevPending = prev.filter(r => r.chatId === activeChat.chatId && r.status === 'pending');
+              const combinedMap = new Map<string, ChatJoinRequest & { createdAtMs?: number }>();
+              prevPending.forEach(r => combinedMap.set(r.requestId, r));
+              list.forEach(r => combinedMap.set(r.requestId, r));
+              return mergePendingJoinRequestsWithLocal(
+                activeChat.chatId,
+                Array.from(combinedMap.values())
+              );
+            });
           },
           () => {
             // Fallback silently to periodic refresh if rules/network disallow snapshot
@@ -823,14 +835,14 @@ export const ChatWindow: React.FC = () => {
       if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
       if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
       if (lastTypingSentAtRef.current > 0 && lastTypingChatIdRef.current) {
-        setChatTyping(lastTypingChatIdRef.current, false);
+        setChatTypingRef.current(lastTypingChatIdRef.current, false);
         lastTypingSentAtRef.current = 0;
         lastTypingChatIdRef.current = null;
       }
       recordingStreamRef.current?.getTracks().forEach(t => t.stop());
       audioPlayerRef.current?.pause();
     };
-  }, [setChatTyping]);
+  }, []);
 
   const jumpToMessage = (messageId: string) => {
     const el = document.getElementById(`msg-item-${messageId}`);
@@ -1018,15 +1030,17 @@ export const ChatWindow: React.FC = () => {
   }
 
   const myMemberRecord = activeChatMembers.find(m => m.userId === profile?.uid);
+  const effectiveMyRole = myMemberRecord?.role || activeChat.myRole;
   const isOwnerOrAdmin =
-    myMemberRecord?.role === 'owner' ||
-    myMemberRecord?.role === 'admin' ||
+    effectiveMyRole === 'owner' ||
+    effectiveMyRole === 'admin' ||
     activeChat.ownerId === profile?.uid;
-  const isModerator = myMemberRecord?.role === 'moderator';
+  const isModerator = effectiveMyRole === 'moderator';
   const canManageMembers = isOwnerOrAdmin || isModerator;
   const canPostInChannel = activeChat.type !== 'channel' || isOwnerOrAdmin;
   const isMember =
     Boolean(myMemberRecord) ||
+    Boolean(activeChat.myRole) ||
     activeChat.ownerId === profile?.uid ||
     activeChat.peerUserId === profile?.uid;
 
@@ -1099,17 +1113,35 @@ export const ChatWindow: React.FC = () => {
     }
   };
 
-  const handlePinMessage = (msg: Message) => {
+  const handlePinMessage = async (msg: Message) => {
+    if (activeChat.type !== 'direct' && !isOwnerOrAdmin && !isModerator) {
+      setRecordingError('Закреплять сообщения могут только администраторы и модераторы.');
+      return;
+    }
+    const prevPinnedId = pinnedMessageId;
     const nextId = pinnedMessageId === msg.messageId ? null : msg.messageId;
     setPinnedMessageId(nextId);
+    const storageKey = `mender_pinned_msg_${activeChat.chatId}`;
     try {
-      const storageKey = `mender_pinned_msg_${activeChat.chatId}`;
       if (nextId) localStorage.setItem(storageKey, nextId);
       else localStorage.removeItem(storageKey);
     } catch {
       // ignore storage failure
     }
-    void pinChatMessage(activeChat.chatId, nextId);
+    try {
+      await pinChatMessage(activeChat.chatId, nextId);
+    } catch (err: any) {
+      setPinnedMessageId(prevPinnedId);
+      try {
+        if (prevPinnedId) localStorage.setItem(storageKey, prevPinnedId);
+        else localStorage.removeItem(storageKey);
+      } catch {
+        // ignore storage failure
+      }
+      setRecordingError(
+        formatFirestoreErrorForUser(err, 'Не удалось обновить закреплённое сообщение.')
+      );
+    }
   };
 
   const stopTypingNow = () => {
@@ -2045,10 +2077,7 @@ export const ChatWindow: React.FC = () => {
 
                     {!isSystemChat &&
                       activeChat.type !== 'direct' &&
-                      isOwnerOrAdmin &&
-                      (activeChat.visibility === 'private' ||
-                        activeChat.joinByRequest ||
-                        pendingJoinRequests.length > 0) && (
+                      isOwnerOrAdmin && (
                         <button
                           type="button"
                           disabled={headerMenuBusy}
@@ -2285,17 +2314,19 @@ export const ChatWindow: React.FC = () => {
               <div className="text-xs text-[#2C3138] truncate">{pinnedMessage.content}</div>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={e => {
-              e.stopPropagation();
-              handlePinMessage(pinnedMessage);
-            }}
-            className="p-1.5 rounded-lg text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer shrink-0"
-            title="Открепить сообщение"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+          {(activeChat.type === 'direct' || isOwnerOrAdmin || isModerator) && (
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                void handlePinMessage(pinnedMessage);
+              }}
+              className="p-1.5 rounded-lg text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer shrink-0"
+              title="Открепить сообщение"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -4054,40 +4085,45 @@ export const ChatWindow: React.FC = () => {
               <span>Переслать</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                handlePinMessage(contextMenu.msg);
-                setContextMenu(null);
-              }}
-              className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#19191A] hover:bg-[#F2F3F5] hover:text-[#0077FF] transition-colors cursor-pointer"
-            >
-              {pinnedMessageId === contextMenu.msg.messageId ? (
-                <>
-                  <PinOff className="w-4 h-4 text-[#0077FF] shrink-0" />
-                  <span>Открепить</span>
-                </>
-              ) : (
-                <>
-                  <Pin className="w-4 h-4 text-[#0077FF] shrink-0" />
-                  <span>Закрепить</span>
-                </>
-              )}
-            </button>
-
-            {contextMenu.msg.senderId === profile?.uid && contextMenu.msg.type === 'text' && (
+            {(activeChat.type === 'direct' || isOwnerOrAdmin || isModerator) && (
               <button
                 type="button"
                 onClick={() => {
-                  handleStartEditMessage(contextMenu.msg);
+                  const targetMsg = contextMenu.msg;
                   setContextMenu(null);
+                  void handlePinMessage(targetMsg);
                 }}
                 className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#19191A] hover:bg-[#F2F3F5] hover:text-[#0077FF] transition-colors cursor-pointer"
               >
-                <Pencil className="w-4 h-4 text-[#0077FF] shrink-0" />
-                <span>Изменить</span>
+                {pinnedMessageId === contextMenu.msg.messageId ? (
+                  <>
+                    <PinOff className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span>Открепить</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="w-4 h-4 text-[#0077FF] shrink-0" />
+                    <span>Закрепить</span>
+                  </>
+                )}
               </button>
             )}
+
+            {contextMenu.msg.senderId === profile?.uid &&
+              !contextMenu.msg.transferId &&
+              ['text', 'image', 'video', 'file'].includes(contextMenu.msg.type) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleStartEditMessage(contextMenu.msg);
+                    setContextMenu(null);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-[#19191A] hover:bg-[#F2F3F5] hover:text-[#0077FF] transition-colors cursor-pointer"
+                >
+                  <Pencil className="w-4 h-4 text-[#0077FF] shrink-0" />
+                  <span>Изменить</span>
+                </button>
+              )}
 
             <div className="my-1 border-t border-[#E1E3E6]" />
 

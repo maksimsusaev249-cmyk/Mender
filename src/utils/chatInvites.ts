@@ -841,6 +841,31 @@ export async function updateChatAccessSettings(params: {
   };
 }
 
+export function mergePendingJoinRequestsWithLocal(
+  chatId: string,
+  remoteItems: Array<ChatJoinRequest & { createdAtMs?: number }>
+): Array<ChatJoinRequest & { createdAtMs?: number }> {
+  const localMap = readLocalRequestsMap();
+  const byId = new Map<string, ChatJoinRequest & { createdAtMs?: number }>();
+  for (const r of remoteItems) {
+    if (r?.chatId === chatId) {
+      byId.set(r.requestId, r);
+    }
+  }
+  for (const r of Object.values(localMap)) {
+    if (r?.chatId === chatId) {
+      const existing = byId.get(r.requestId);
+      // Prefer reviewed local state if local already resolved it
+      if (!existing || r.status !== 'pending') {
+        byId.set(r.requestId, r);
+      }
+    }
+  }
+  return Array.from(byId.values())
+    .filter(r => r.status === 'pending')
+    .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+}
+
 export async function listPendingJoinRequests(params: {
   chat: Chat;
   currentUid?: string;
@@ -849,29 +874,10 @@ export async function listPendingJoinRequests(params: {
   const { chat, currentUid, hasCloudAuth } = params;
   if (!currentUid) return [];
 
-  const localMap = readLocalRequestsMap();
   const mergeAndSort = (
     remoteItems: Array<ChatJoinRequest & { createdAtMs?: number }>
-  ): Array<ChatJoinRequest & { createdAtMs?: number }> => {
-    const byId = new Map<string, ChatJoinRequest & { createdAtMs?: number }>();
-    for (const r of remoteItems) {
-      if (r?.chatId === chat.chatId) {
-        byId.set(r.requestId, r);
-      }
-    }
-    for (const r of Object.values(localMap)) {
-      if (r?.chatId === chat.chatId) {
-        const existing = byId.get(r.requestId);
-        // Prefer reviewed local state if local already resolved it
-        if (!existing || r.status !== 'pending') {
-          byId.set(r.requestId, r);
-        }
-      }
-    }
-    return Array.from(byId.values())
-      .filter(r => r.status === 'pending')
-      .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-  };
+  ): Array<ChatJoinRequest & { createdAtMs?: number }> =>
+    mergePendingJoinRequestsWithLocal(chat.chatId, remoteItems);
 
   try {
     const authHeaders = await getBearerAuthHeader(currentUid);
@@ -946,6 +952,10 @@ export async function submitInviteJoinOrRequest(params: {
   const { invite, profile, hasCloudAuth } = params;
   const cleanMsg = String(params.message || '').trim().slice(0, 300);
 
+  const safeDisplayName = String(profile?.displayName || '').trim().slice(0, 80) || 'Участник';
+  const safeUsername = String(profile?.username || '').trim().slice(0, 40) || 'user';
+  const safeAvatarUrl = String(profile?.avatarUrl || '').slice(0, 2000);
+
   try {
     const authHeaders = await getBearerAuthHeader(profile?.uid);
     if (authHeaders.Authorization) {
@@ -959,12 +969,23 @@ export async function submitInviteJoinOrRequest(params: {
           inviteCode: invite.inviteCode,
           chatId: invite.chatId,
           message: cleanMsg,
+          displayName: safeDisplayName,
+          username: safeUsername,
+          avatarUrl: safeAvatarUrl,
         }),
         signal: AbortSignal.timeout(6000),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok) {
         if (data.mode === 'requested') {
+          if (data.request?.requestId) {
+            const reqMap = readLocalRequestsMap();
+            reqMap[String(data.request.requestId)] = {
+              ...data.request,
+              createdAtMs: Date.now(),
+            };
+            writeLocalRequestsMap(reqMap);
+          }
           emitJoinRequestsUpdatedEvent(invite.chatId);
         }
         return data;
@@ -1098,9 +1119,9 @@ export async function submitInviteJoinOrRequest(params: {
         adminIds:
           invite.adminIds && invite.adminIds.length > 0 ? invite.adminIds : [invite.ownerId],
         userId: myUid,
-        displayName: String(profile.displayName || 'Участник').slice(0, 80),
-        username: String(profile.username || 'user').slice(0, 40),
-        avatarUrl: String(profile.avatarUrl || '').slice(0, 2000),
+        displayName: safeDisplayName,
+        username: safeUsername,
+        avatarUrl: safeAvatarUrl,
         inviteCode: invite.inviteCode,
         message: cleanMsg,
         status: 'pending',
@@ -1111,6 +1132,9 @@ export async function submitInviteJoinOrRequest(params: {
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });
+      const reqMap = readLocalRequestsMap();
+      reqMap[requestId] = { ...reqDoc, createdAtMs: Date.now() };
+      writeLocalRequestsMap(reqMap);
       emitJoinRequestsUpdatedEvent(invite.chatId);
       return { mode: 'requested', chatId: invite.chatId, request: reqDoc };
     } catch (err) {
@@ -1131,8 +1155,8 @@ export async function submitInviteJoinOrRequest(params: {
           chatId: invite.chatId,
           userId: myUid,
           role: 'member',
-          displayName: String(profile.displayName || 'Участник').slice(0, 80),
-          avatarUrl: String(profile.avatarUrl || '').slice(0, 2000),
+          displayName: safeDisplayName,
+          avatarUrl: safeAvatarUrl,
           joinedAt: '__SERVER_TIMESTAMP__',
         },
       },
@@ -1149,9 +1173,9 @@ export async function submitInviteJoinOrRequest(params: {
     chatOwnerId: invite.ownerId,
     adminIds: invite.adminIds && invite.adminIds.length > 0 ? invite.adminIds : [invite.ownerId],
     userId: myUid,
-    displayName: profile.displayName,
-    username: profile.username,
-    avatarUrl: profile.avatarUrl,
+    displayName: safeDisplayName,
+    username: safeUsername,
+    avatarUrl: safeAvatarUrl,
     inviteCode: invite.inviteCode,
     message: cleanMsg,
     status: 'pending',
@@ -1328,40 +1352,22 @@ export async function reviewJoinRequestAction(params: {
       ]);
 
       if (decision === 'approve') {
-        const existingMem = await getDoc(doc(db, 'chats', chat.chatId, 'members', applicantUid)).catch(
-          () => null
-        );
-        await setDoc(doc(db, 'chats', chat.chatId, 'members', applicantUid), {
-          chatId: chat.chatId,
-          userId: applicantUid,
-          role: 'member',
-          displayName: String(requestObj.displayName || 'Участник').slice(0, 80),
-          avatarUrl: String(requestObj.avatarUrl || '').slice(0, 2000),
-          joinedAt: serverTimestamp(),
-        });
-
-        const memRef = doc(db, 'users', applicantUid, 'memberships', chat.chatId);
-        const existingUserMem = await getDoc(memRef).catch(() => null);
-        if (existingUserMem && existingUserMem.exists()) {
-          await updateDoc(memRef, {
-            role: 'member',
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
+        const memberDocRef = doc(db, 'chats', chat.chatId, 'members', applicantUid);
+        const existingMem = await getDoc(memberDocRef).catch(() => null);
+        if (existingMem && existingMem.exists()) {
+          if (existingMem.data()?.role !== 'member') {
+            await updateDoc(memberDocRef, { role: 'member' }).catch(() => {});
+          }
+          nextCount = Number(chat.membersCount || 1);
         } else {
-          await setDoc(memRef, {
-            userId: applicantUid,
+          await setDoc(memberDocRef, {
             chatId: chat.chatId,
+            userId: applicantUid,
             role: 'member',
-            isPinned: false,
-            isMuted: false,
-            isHidden: false,
-            hasLeft: false,
+            displayName: String(requestObj.displayName || '').trim().slice(0, 80) || 'Участник',
+            avatarUrl: String(requestObj.avatarUrl || '').slice(0, 2000),
             joinedAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => {});
-        }
-
-        if (!existingMem || !existingMem.exists()) {
+          });
           await updateDoc(doc(db, 'chats', chat.chatId), {
             membersCount: nextCount,
             updatedAt: serverTimestamp(),
@@ -1372,9 +1378,27 @@ export async function reviewJoinRequestAction(params: {
               updatedAt: serverTimestamp(),
             }).catch(() => {});
           }
-        } else {
-          nextCount = Number(chat.membersCount || 1);
         }
+
+        const memRef = doc(db, 'users', applicantUid, 'memberships', chat.chatId);
+        await setDoc(memRef, {
+          userId: applicantUid,
+          chatId: chat.chatId,
+          role: 'member',
+          isPinned: false,
+          isMuted: false,
+          isHidden: false,
+          hasLeft: false,
+          joinedAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }).catch(async () => {
+          await updateDoc(memRef, {
+            role: 'member',
+            isHidden: false,
+            hasLeft: false,
+            updatedAt: serverTimestamp(),
+          }).catch(() => {});
+        });
       }
 
       persistLocalReviewedState(nextCount);

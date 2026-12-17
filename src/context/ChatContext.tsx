@@ -702,6 +702,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const chatFoldersRef = useRef<ChatFolder[]>(chatFolders);
   const autoSyncEnabledRef = useRef<boolean>(autoSyncEnabled);
   const rawMessagesRef = useRef<Message[]>(rawMessages);
+  const deletedMessageIdsRef = useRef<Set<string>>(new Set());
+  const editedMessagesOverlayRef = useRef<
+    Map<string, { content: string; updatedAtSec: number }>
+  >(new Map());
   const isSyncingServerStateRef = useRef<boolean>(false);
   const draftSyncTimerRef = useRef<number | null>(null);
   const chatStableMetaRef = useRef<
@@ -806,6 +810,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const savedSynced = Number(localStorage.getItem(`mender_last_synced_${uid}`) || '0');
       setLastSyncedAt(Number.isFinite(savedSynced) && savedSynced > 0 ? savedSynced : null);
+
+      const savedDeletedRaw = localStorage.getItem(`mender_deleted_msg_ids_${uid}`);
+      if (savedDeletedRaw) {
+        const parsedDeleted = JSON.parse(savedDeletedRaw);
+        deletedMessageIdsRef.current = new Set(
+          Array.isArray(parsedDeleted) ? parsedDeleted.slice(-300).map(String) : []
+        );
+      } else {
+        deletedMessageIdsRef.current = new Set();
+      }
+      editedMessagesOverlayRef.current.clear();
     } catch {
       // ignore storage errors
     }
@@ -2205,7 +2220,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: toTimestampObject(item.createdAtMs),
       }));
 
-    const combined = [...rawMessages, ...queuedForActive].sort(compareMessagesChronologically);
+    const combined = [...rawMessages, ...queuedForActive]
+      .filter(m => !deletedMessageIdsRef.current.has(m.messageId))
+      .map(m => {
+        const overlay = editedMessagesOverlayRef.current.get(m.messageId);
+        if (!overlay) return m;
+        return m.content === overlay.content
+          ? m
+          : { ...m, content: overlay.content, updatedAt: { seconds: overlay.updatedAtSec } };
+      })
+      .sort(compareMessagesChronologically);
 
     if (!clearedAtMs) return combined;
     return combined.filter(m => extractTimestampMs(m.createdAt, m.messageId) > clearedAtMs);
@@ -2525,21 +2549,40 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      const cleanedIncoming = list
+        .filter(m => m?.messageId && !deletedMessageIdsRef.current.has(m.messageId))
+        .map(m => {
+          const overlay = editedMessagesOverlayRef.current.get(m.messageId);
+          if (!overlay) return m;
+          return m.content === overlay.content
+            ? m
+            : { ...m, content: overlay.content, updatedAt: { seconds: overlay.updatedAtSec } };
+        });
+
       const bufferedForChat: Message[] = [];
       committedOptimisticMsgsRef.current.forEach((entry, id) => {
+        if (deletedMessageIdsRef.current.has(id)) {
+          committedOptimisticMsgsRef.current.delete(id);
+          return;
+        }
         if (nowRealMs - entry.committedAtMs > 25000) {
           committedOptimisticMsgsRef.current.delete(id);
           return;
         }
         if (entry.msg.chatId === chatId && !listIds.has(id)) {
-          bufferedForChat.push(entry.msg);
+          const overlay = editedMessagesOverlayRef.current.get(id);
+          bufferedForChat.push(
+            overlay && entry.msg.content !== overlay.content
+              ? { ...entry.msg, content: overlay.content, updatedAt: { seconds: overlay.updatedAtSec } }
+              : entry.msg
+          );
         }
       });
 
       const finalList =
         bufferedForChat.length > 0
-          ? [...list, ...bufferedForChat].sort(compareMessagesChronologically)
-          : list;
+          ? [...cleanedIncoming, ...bufferedForChat].sort(compareMessagesChronologically)
+          : cleanedIncoming;
 
       setRawMessages(finalList);
       if (allowPersist && finalList.length > 0) {
@@ -2889,9 +2932,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!isCurrentEffect || relayMsgs.length === 0) return;
       setRawMessages(prev => {
         const merged = new Map<string, Message>();
-        prev.forEach(m => merged.set(m.messageId, m));
+        prev.forEach(m => {
+          if (m?.messageId && !deletedMessageIdsRef.current.has(m.messageId)) {
+            merged.set(m.messageId, m);
+          }
+        });
         relayMsgs.forEach(m => {
-          if (m?.messageId) merged.set(m.messageId, m);
+          if (!m?.messageId || deletedMessageIdsRef.current.has(m.messageId)) return;
+          const overlay = editedMessagesOverlayRef.current.get(m.messageId);
+          merged.set(
+            m.messageId,
+            overlay && m.content !== overlay.content
+              ? { ...m, content: overlay.content, updatedAt: { seconds: overlay.updatedAtSec } }
+              : m
+          );
         });
         const sorted = Array.from(merged.values()).sort(compareMessagesChronologically);
         void saveOfflineSnapshot(`chat_messages_${uid}_${chatId}`, sanitizeForSnapshot(sorted.slice(-150)));
@@ -3977,7 +4031,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (!hasCloudAuth || getBackendMode() === 'server_failover') {
-      void relayWriteBatch([
+      await relayWriteBatch([
         {
           op: 'update',
           path: `chats/${chatId}`,
@@ -3995,17 +4049,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),
       ]);
-    } catch (err) {
+    } catch (err: any) {
       if (isFirebaseDegradedError(err)) {
         markFirebaseFailure(err);
       }
-      void relayWriteBatch([
+      const relayed = await relayWriteBatch([
         {
           op: 'update',
           path: `chats/${chatId}`,
           data: { pinnedMessageId: cleanMsgId, updatedAt: '__SERVER_TIMESTAMP__' },
         },
-      ]);
+      ]).catch(() => false);
+      const code = String(err?.code || '').toLowerCase();
+      if (!relayed && code.includes('permission-denied')) {
+        handleFirestoreError(err, OperationType.UPDATE, `chats/${chatId}`);
+      }
     }
   };
 
@@ -4735,12 +4793,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               srv.recentMessagesByChat as Record<string, Message[]>
             )) {
               if (!Array.isArray(msgList) || msgList.length === 0) continue;
-              void saveOfflineSnapshot(`chat_messages_${uid}_${cid}`, sanitizeForSnapshot(msgList.slice(-150)));
+              const filteredRemote = msgList
+                .filter(m => m?.messageId && !deletedMessageIdsRef.current.has(m.messageId))
+                .map(m => {
+                  const overlay = editedMessagesOverlayRef.current.get(m.messageId);
+                  return overlay && m.content !== overlay.content
+                    ? { ...m, content: overlay.content, updatedAt: { seconds: overlay.updatedAtSec } }
+                    : m;
+                });
+              void saveOfflineSnapshot(`chat_messages_${uid}_${cid}`, sanitizeForSnapshot(filteredRemote.slice(-150)));
               if (activeChatIdRef.current === cid) {
                 setRawMessages(prev => {
                   const byId = new Map<string, Message>();
-                  prev.forEach(m => byId.set(m.messageId, m));
-                  msgList.forEach(m => {
+                  prev.forEach(m => {
+                    if (m?.messageId && !deletedMessageIdsRef.current.has(m.messageId)) {
+                      byId.set(m.messageId, m);
+                    }
+                  });
+                  filteredRemote.forEach(m => {
                     if (m?.messageId) byId.set(m.messageId, m);
                   });
                   return Array.from(byId.values()).sort(compareMessagesChronologically);
@@ -6161,18 +6231,33 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const cleanContent = newContent.trim().slice(0, 4000);
     if (!cleanContent) return;
 
-    const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
+    const outboxMatch = pendingOutbox.find(x => x.messageId === messageId);
+    const isPendingOnly =
+      Boolean(outboxMatch) && !rawMessages.some(m => m.messageId === messageId);
+    const isLatest =
+      (allFilteredMessages[allFilteredMessages.length - 1]?.messageId ||
+        rawMessages[rawMessages.length - 1]?.messageId) === messageId;
+    const updatedAtSec = Math.floor(Date.now() / 1000);
+    editedMessagesOverlayRef.current.set(messageId, { content: cleanContent, updatedAtSec });
+
     const updatedList = rawMessages.map(m =>
       m.messageId === messageId
-        ? { ...m, content: cleanContent, updatedAt: { seconds: Math.floor(Date.now() / 1000) } }
+        ? { ...m, content: cleanContent, updatedAt: { seconds: updatedAtSec } }
         : m
     );
     setRawMessages(updatedList);
+    if (outboxMatch) {
+      const updatedOutboxItem = { ...outboxMatch, content: cleanContent };
+      setPendingOutbox(prev =>
+        prev.map(x => (x.messageId === messageId ? updatedOutboxItem : x))
+      );
+      void enqueueOutboxMessage(updatedOutboxItem).catch(() => {});
+    }
     if (committedOptimisticMsgsRef.current.has(messageId)) {
       const entry = committedOptimisticMsgsRef.current.get(messageId)!;
       committedOptimisticMsgsRef.current.set(messageId, {
         ...entry,
-        msg: { ...entry.msg, content: cleanContent },
+        msg: { ...entry.msg, content: cleanContent, updatedAt: { seconds: updatedAtSec } },
       });
     }
     void saveOfflineSnapshot(
@@ -6198,7 +6283,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPublicChatsMap(patchPreview);
     }
 
-    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_')) {
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_') || isPendingOnly) {
       return;
     }
 
@@ -6257,6 +6342,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const relayed = await relayEdit().catch(() => false);
       if (!relayed && code.includes('permission-denied')) {
+        editedMessagesOverlayRef.current.delete(messageId);
+        setRawMessages(rawMessages);
         handleFirestoreError(err, OperationType.UPDATE, `chats/${chatId}/messages/${messageId}`);
       }
     }
@@ -6323,9 +6410,27 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       rawMessages.find(m => m.messageId === messageId);
     if (!msg) return;
 
-    const isLatest = rawMessages[rawMessages.length - 1]?.messageId === messageId;
+    const wasOnlyPendingOutbox =
+      !rawMessages.some(m => m.messageId === messageId) &&
+      pendingOutbox.some(x => x.messageId === messageId);
+    const isLatest =
+      (allFilteredMessages[allFilteredMessages.length - 1]?.messageId ||
+        rawMessages[rawMessages.length - 1]?.messageId) === messageId;
+    const prevRawList = rawMessages;
     const filteredList = rawMessages.filter(m => m.messageId !== messageId);
-    const prevMsg = filteredList[filteredList.length - 1];
+    const remainingVisible = allFilteredMessages.filter(m => m.messageId !== messageId);
+    const prevMsg = remainingVisible[remainingVisible.length - 1] || filteredList[filteredList.length - 1];
+
+    deletedMessageIdsRef.current.add(messageId);
+    editedMessagesOverlayRef.current.delete(messageId);
+    try {
+      localStorage.setItem(
+        `mender_deleted_msg_ids_${myUid}`,
+        JSON.stringify(Array.from(deletedMessageIdsRef.current).slice(-300))
+      );
+    } catch {
+      // ignore storage errors
+    }
 
     committedOptimisticMsgsRef.current.delete(messageId);
     setRawMessages(filteredList);
@@ -6358,16 +6463,17 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setPublicChatsMap(patchPreview);
     }
 
-    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_')) {
+    if (chatId.startsWith('local_') || chatId.startsWith('chat_system_') || wasOnlyPendingOutbox) {
       return;
     }
 
     const myMember = activeChatMembers.find(m => m.userId === myUid);
+    const effectiveRole = myMember?.role || activeChat.myRole;
     const isAdminActor =
       activeChat.ownerId === myUid ||
-      myMember?.role === 'owner' ||
-      myMember?.role === 'admin' ||
-      myMember?.role === 'moderator';
+      effectiveRole === 'owner' ||
+      effectiveRole === 'admin' ||
+      effectiveRole === 'moderator';
 
     const relayDelete = () =>
       relayWriteBatch([
@@ -6428,6 +6534,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       const relayed = await relayDelete().catch(() => false);
       if (!relayed && code.includes('permission-denied')) {
+        deletedMessageIdsRef.current.delete(messageId);
+        setRawMessages(prevRawList);
         handleFirestoreError(err, OperationType.DELETE, `chats/${chatId}/messages/${messageId}`);
       }
     }
