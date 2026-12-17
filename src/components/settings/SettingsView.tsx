@@ -61,6 +61,7 @@ import {
   UserCheck,
   RefreshCw,
   Menu,
+  Smile,
 } from 'lucide-react';
 import {
   CALL_RINGTONES,
@@ -126,6 +127,15 @@ import {
   saveSidebarConfig,
   resetSidebarConfig,
 } from '../../utils/sidebarConfig';
+import {
+  DEFAULT_QUICK_REACTIONS,
+  MAX_QUICK_REACTIONS,
+  REACTION_EMOJI_CATALOG,
+  extractSingleEmojiToken,
+  loadQuickReactions,
+  saveQuickReactions,
+  sanitizeReactionsList,
+} from '../../utils/reactionConfig';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { normalizeRecoveryCodeInput } from '../../utils/crypto';
@@ -279,6 +289,7 @@ export const SettingsView: React.FC = () => {
     | 'menu'
     | 'profile'
     | 'appearance'
+    | 'quick_reactions'
     | 'buttons'
     | 'chat_folders'
     | 'password_2fa'
@@ -286,6 +297,11 @@ export const SettingsView: React.FC = () => {
     | 'privacy'
     | 'install_app'
   >('menu');
+  const [quickReactions, setQuickReactions] = useState<string[]>(() =>
+    loadQuickReactions(profile?.uid, privateData?.quickReactions)
+  );
+  const [customQuickReactionInput, setCustomQuickReactionInput] = useState('');
+  const [quickReactionsNotice, setQuickReactionsNotice] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState<'my_posts' | 'liked_posts'>('my_posts');
 
   const handleCreateDesktopShortcut = async () => {
@@ -378,6 +394,7 @@ export const SettingsView: React.FC = () => {
         target === 'sessions' ||
         target === 'privacy' ||
         target === 'appearance' ||
+        target === 'quick_reactions' ||
         target === 'buttons' ||
         target === 'chat_folders' ||
         target === 'install_app'
@@ -439,6 +456,22 @@ export const SettingsView: React.FC = () => {
       window.removeEventListener('mender:network-selection-changed', syncNetworkSelectionHandler);
     };
   }, []);
+
+  useEffect(() => {
+    setQuickReactions(loadQuickReactions(profile?.uid, privateData?.quickReactions));
+  }, [profile?.uid, privateData?.quickReactions]);
+
+  const handleUpdateQuickReactions = (nextList: string[], notice?: string) => {
+    const saved = saveQuickReactions(profile?.uid, nextList);
+    setQuickReactions(saved);
+    void updatePrivatePreferences({ quickReactions: saved }).catch(() => {});
+    if (notice) {
+      setQuickReactionsNotice(notice);
+      window.setTimeout(() => {
+        setQuickReactionsNotice(prev => (prev === notice ? null : prev));
+      }, 2200);
+    }
+  };
 
   const [displayName, setDisplayName] = useState(profile?.displayName || '');
   const [username, setUsername] = useState(
@@ -1877,6 +1910,13 @@ export const SettingsView: React.FC = () => {
                       color: 'bg-[#8B5CF6]/12 text-[#8B5CF6]',
                     },
                     {
+                      id: 'quick_reactions' as const,
+                      title: 'Быстрые реакции',
+                      subtitle: `Эмодзи в меню сообщений (${quickReactions.length} / ${MAX_QUICK_REACTIONS})`,
+                      icon: Smile,
+                      color: 'bg-[#F59E0B]/15 text-[#D97706]',
+                    },
+                    {
                       id: 'buttons' as const,
                       title: 'Редактор кнопок',
                       subtitle: `ПК: ${SIDEBAR_ITEM_CATALOG.length - sidebarConfig.hiddenIds.length}/${SIDEBAR_ITEM_CATALOG.length} · Телефон: ${sanitizeNavOrder(privateData?.navOrder).length}`,
@@ -1998,6 +2038,7 @@ export const SettingsView: React.FC = () => {
                   {[
                     { id: 'profile' as const, label: 'Профиль' },
                     { id: 'appearance' as const, label: 'Темы' },
+                    { id: 'quick_reactions' as const, label: 'Реакции' },
                     { id: 'buttons' as const, label: 'Кнопки' },
                     { id: 'chat_folders' as const, label: 'Папки чатов' },
                     { id: 'password_2fa' as const, label: 'Безопасность' },
@@ -2711,6 +2752,215 @@ export const SettingsView: React.FC = () => {
                           </button>
                         );
                       })()}
+                    </div>
+                  </div>
+                )}
+
+                {/* КАТЕГОРИЯ 2.3: БЫСТРЫЕ РЕАКЦИИ (ДО 16 ЭМОДЗИ) */}
+                {activeDesktopSettingsTab === 'quick_reactions' && (
+                  <div className="space-y-4">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-5">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div>
+                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
+                            <Smile className="w-4 h-4 text-[#0077FF]" />
+                            <span>Быстрые реакции</span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[11px] font-bold tabular-nums">
+                              {quickReactions.length} / {MAX_QUICK_REACTIONS}
+                            </span>
+                          </h2>
+                          <p className="text-xs text-[#818C99] mt-0.5">
+                            Настройте панель быстрых реакций (максимум {MAX_QUICK_REACTIONS} эмодзи), которая открывается при нажатии на сообщение
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleUpdateQuickReactions(
+                              [...DEFAULT_QUICK_REACTIONS],
+                              'Восстановлен стандартный набор реакций'
+                            )
+                          }
+                          className="px-3 py-2 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E8EC] text-xs font-bold text-[#19191A] flex items-center gap-1.5 cursor-pointer shrink-0"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          <span>Сбросить</span>
+                        </button>
+                      </div>
+
+                      {quickReactionsNotice && (
+                        <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] border border-[#C8E6C9] text-xs font-semibold text-[#2E7D32] flex items-center gap-2">
+                          <CheckCircle2 className="w-4 h-4 shrink-0" />
+                          <span>{quickReactionsNotice}</span>
+                        </div>
+                      )}
+
+                      {/* Живой предпросмотр панели как на скриншоте */}
+                      <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                        <div className="text-[11px] font-semibold text-[#626D7A]">
+                          Предпросмотр панели быстрых реакций
+                        </div>
+                        <div className="inline-flex max-w-full overflow-x-auto items-center gap-1.5 px-3 py-2 rounded-full bg-white border border-[#E1E3E6] shadow-xs">
+                          {quickReactions.map(emoji => (
+                            <span
+                              key={`preview_${emoji}`}
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-xl shrink-0 select-none"
+                            >
+                              {emoji}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Порядок и удаление активных реакций */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-[#19191A]">
+                            Ваши выбранные реакции
+                          </span>
+                          <span className="text-[11px] text-[#818C99]">
+                            Первая реакция ставится по быстрому нажатию кнопки «сердце»
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {quickReactions.map((emoji, idx) => (
+                            <div
+                              key={`selected_${emoji}`}
+                              className="flex items-center gap-1 px-2 py-1.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                            >
+                              <span className="text-lg leading-none px-0.5">{emoji}</span>
+                              {idx > 0 && (
+                                <button
+                                  type="button"
+                                  title="Сдвинуть влево"
+                                  onClick={() => {
+                                    const copy = [...quickReactions];
+                                    const tmp = copy[idx - 1];
+                                    copy[idx - 1] = copy[idx];
+                                    copy[idx] = tmp;
+                                    handleUpdateQuickReactions(copy);
+                                  }}
+                                  className="w-5 h-5 rounded-md hover:bg-white text-[11px] text-[#626D7A] flex items-center justify-center cursor-pointer"
+                                >
+                                  ←
+                                </button>
+                              )}
+                              {idx < quickReactions.length - 1 && (
+                                <button
+                                  type="button"
+                                  title="Сдвинуть вправо"
+                                  onClick={() => {
+                                    const copy = [...quickReactions];
+                                    const tmp = copy[idx + 1];
+                                    copy[idx + 1] = copy[idx];
+                                    copy[idx] = tmp;
+                                    handleUpdateQuickReactions(copy);
+                                  }}
+                                  className="w-5 h-5 rounded-md hover:bg-white text-[11px] text-[#626D7A] flex items-center justify-center cursor-pointer"
+                                >
+                                  →
+                                </button>
+                              )}
+                              {quickReactions.length > 1 && (
+                                <button
+                                  type="button"
+                                  title="Убрать реакцию"
+                                  onClick={() =>
+                                    handleUpdateQuickReactions(
+                                      quickReactions.filter(e => e !== emoji),
+                                      `Реакция ${emoji} удалена`
+                                    )
+                                  }
+                                  className="w-5 h-5 rounded-md hover:bg-rose-50 text-[#818C99] hover:text-rose-500 flex items-center justify-center cursor-pointer"
+                                >
+                                  <X className="w-3 h-3" />
+                                </button>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Каталог эмодзи и добавление своих (до 16) */}
+                      <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#19191A]">
+                            Добавить эмодзи в быстрые реакции
+                          </span>
+                          <span className="text-[11px] font-semibold text-[#0077FF]">
+                            Осталось слотов: {Math.max(0, MAX_QUICK_REACTIONS - quickReactions.length)}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-1.5">
+                          {REACTION_EMOJI_CATALOG.map(emoji => {
+                            const isAdded = quickReactions.includes(emoji);
+                            const isLimitReached =
+                              !isAdded && quickReactions.length >= MAX_QUICK_REACTIONS;
+                            return (
+                              <button
+                                key={`catalog_${emoji}`}
+                                type="button"
+                                disabled={isLimitReached}
+                                onClick={() => {
+                                  if (isAdded) {
+                                    if (quickReactions.length <= 1) return;
+                                    handleUpdateQuickReactions(
+                                      quickReactions.filter(e => e !== emoji),
+                                      `Реакция ${emoji} убрана`
+                                    );
+                                  } else {
+                                    handleUpdateQuickReactions(
+                                      [...quickReactions, emoji],
+                                      `Реакция ${emoji} добавлена`
+                                    );
+                                  }
+                                }}
+                                className={`w-9 h-9 rounded-xl border text-lg flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 ${
+                                  isAdded
+                                    ? 'bg-[#EBF3FF] border-[#0077FF] ring-1 ring-[#0077FF]'
+                                    : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/50 hover:scale-105'
+                                }`}
+                                title={isAdded ? 'Нажмите, чтобы убрать' : 'Добавить реакцию'}
+                              >
+                                {emoji}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={customQuickReactionInput}
+                            onChange={e => setCustomQuickReactionInput(e.target.value)}
+                            placeholder="Введите любой эмодзи (например 🫶 или 🍓)"
+                            maxLength={16}
+                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                          />
+                          <button
+                            type="button"
+                            disabled={quickReactions.length >= MAX_QUICK_REACTIONS}
+                            onClick={() => {
+                              const token = extractSingleEmojiToken(customQuickReactionInput);
+                              if (!token) return;
+                              const next = sanitizeReactionsList(
+                                [...quickReactions, token],
+                                MAX_QUICK_REACTIONS,
+                                true
+                              );
+                              setCustomQuickReactionInput('');
+                              handleUpdateQuickReactions(next, `Реакция ${token} добавлена`);
+                            }}
+                            className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>Добавить</span>
+                          </button>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 )}

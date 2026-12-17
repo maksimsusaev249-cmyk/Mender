@@ -109,6 +109,12 @@ import {
   syncBackgroundCallPlatforms,
   subscribeNativeCallPlatformEvents,
 } from '../utils/backgroundCall';
+import {
+  DEFAULT_QUICK_REACTIONS,
+  MAX_CHAT_MAX_REACTIONS,
+  normalizeMessageReactionsMap,
+  resolveAvailableReactionsForChat,
+} from '../utils/reactionConfig';
 
 function readUidScopedStorageJson<T>(baseKey: string, uid: string | undefined, fallback: T): T {
   try {
@@ -5214,6 +5220,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ...(detail.joinByRequest !== undefined ? { joinByRequest: detail.joinByRequest } : {}),
         ...(detail.hideMembersList !== undefined ? { hideMembersList: Boolean(detail.hideMembersList) } : {}),
         ...(detail.callChatEnabled !== undefined ? { callChatEnabled: Boolean(detail.callChatEnabled) } : {}),
+        ...(detail.reactionsMode !== undefined ? { reactionsMode: detail.reactionsMode } : {}),
+        ...(Array.isArray(detail.allowedReactions) ? { allowedReactions: detail.allowedReactions } : {}),
+        ...(typeof detail.maxReactionsPerMessage === 'number'
+          ? { maxReactionsPerMessage: detail.maxReactionsPerMessage }
+          : {}),
         ...(detail.inviteCode !== undefined ? { inviteCode: detail.inviteCode } : {}),
         ...(typeof detail.membersCount === 'number' ? { membersCount: detail.membersCount } : {}),
         ...(detail.name !== undefined ? { name: detail.name } : {}),
@@ -6547,25 +6558,92 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const reactToMessage = async (msg: Message, emoji: string) => {
     if (!activeChat) return;
+    const cleanEmoji = String(emoji || '').trim().slice(0, 16) || '❤️';
     const chatId = msg.chatId || activeChat.chatId;
-    const currentEmoji =
-      msg.reactionEmoji || messageReactions[msg.messageId] || (msg.likesCount > 0 ? '❤️' : '');
-    const isSameReaction = Boolean(
-      currentEmoji &&
-        currentEmoji === emoji &&
-        (messageLikesByMe[msg.messageId] ?? msg.likesCount > 0)
-    );
-    const nextLiked = !isSameReaction;
-    const nextEmoji = nextLiked ? emoji : '';
-    const nextLikesCount = nextLiked ? 1 : 0;
+    const targetChatObj =
+      (activeChat.chatId === chatId ? activeChat : undefined) ||
+      ownedChatsMap[chatId] ||
+      peerChatsMap[chatId] ||
+      memberFetchedChatsMap[chatId] ||
+      publicChatsMap[chatId] ||
+      activeChat;
 
-    const updatedLikesMap = { ...messageLikesByMe, [msg.messageId]: nextLiked };
-    const updatedReactionsMap = { ...messageReactions, [msg.messageId]: nextEmoji };
+    const myActorUid = firebaseUser?.uid || profile?.uid || '__local_user__';
+
+    // Normalize existing structured reactions map (+ legacy reaction fallback)
+    const normalizedMap = normalizeMessageReactionsMap(
+      msg.reactions,
+      msg.reactionEmoji || messageReactions[msg.messageId],
+      messageLikesByMe[msg.messageId] !== undefined
+        ? messageLikesByMe[msg.messageId]
+          ? Math.max(1, msg.likesCount || 1)
+          : 0
+        : msg.likesCount,
+      myActorUid
+    );
+
+    const existingListForEmoji = normalizedMap[cleanEmoji] || [];
+    const hasMyEmojiReaction = existingListForEmoji.includes(myActorUid);
+
+    if (targetChatObj.type === 'group' || targetChatObj.type === 'channel') {
+      const policy = resolveAvailableReactionsForChat(DEFAULT_QUICK_REACTIONS, targetChatObj);
+      if (!policy.enabled) {
+        if (!hasMyEmojiReaction) {
+          throw new Error('В этом чате реакции отключены администратором');
+        }
+      } else if (!hasMyEmojiReaction) {
+        if (policy.mode === 'selected' && !policy.emojis.includes(cleanEmoji)) {
+          throw new Error('Эта реакция не разрешена в данном чате');
+        }
+        const distinctCount = Object.keys(normalizedMap).length;
+        if (!normalizedMap[cleanEmoji] && distinctCount >= policy.maxPerMessage) {
+          throw new Error(`Максимум ${policy.maxPerMessage} разных реакций на одно сообщение`);
+        }
+      }
+    } else if (!hasMyEmojiReaction && !normalizedMap[cleanEmoji]) {
+      if (Object.keys(normalizedMap).length >= MAX_CHAT_MAX_REACTIONS) {
+        throw new Error(`Максимум ${MAX_CHAT_MAX_REACTIONS} разных реакций на одно сообщение`);
+      }
+    }
+
+    const nextReactions: Record<string, string[]> = { ...normalizedMap };
+    if (hasMyEmojiReaction) {
+      const filtered = existingListForEmoji.filter(uid => uid !== myActorUid && uid !== '__legacy__');
+      if (filtered.length > 0) {
+        nextReactions[cleanEmoji] = filtered;
+      } else {
+        delete nextReactions[cleanEmoji];
+      }
+    } else {
+      const merged = Array.from(
+        new Set([...existingListForEmoji.filter(uid => uid !== '__legacy__'), myActorUid])
+      ).slice(0, 200);
+      nextReactions[cleanEmoji] = merged;
+    }
+
+    // Derive legacy compatibility fields (likesCount, reactionEmoji)
+    const entries = Object.entries(nextReactions).filter(([, list]) => list.length > 0);
+    const nextLikesCount = entries.reduce((acc, [, list]) => acc + list.length, 0);
+    const myEmojis = entries
+      .filter(([, list]) => list.includes(myActorUid))
+      .map(([em]) => em);
+    const sortedEntries = entries.slice().sort((a, b) => b[1].length - a[1].length);
+    const nextPrimaryEmoji = sortedEntries[0]?.[0] || '';
+    const nextLikedByMe = myEmojis.length > 0;
+    const nextMyPrimaryEmoji = myEmojis[0] || nextPrimaryEmoji;
+
+    const updatedLikesMap = { ...messageLikesByMe, [msg.messageId]: nextLikedByMe };
+    const updatedReactionsMap = { ...messageReactions, [msg.messageId]: nextMyPrimaryEmoji };
     setMessageLikesByMe(updatedLikesMap);
     setMessageReactions(updatedReactionsMap);
     const updatedList = rawMessages.map(m =>
       m.messageId === msg.messageId
-        ? { ...m, likesCount: nextLikesCount, reactionEmoji: nextEmoji }
+        ? {
+            ...m,
+            likesCount: nextLikesCount,
+            reactionEmoji: nextPrimaryEmoji,
+            reactions: nextReactions,
+          }
         : m
     );
     setRawMessages(updatedList);
@@ -6574,7 +6652,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const entry = committedOptimisticMsgsRef.current.get(msg.messageId)!;
       committedOptimisticMsgsRef.current.set(msg.messageId, {
         ...entry,
-        msg: { ...entry.msg, likesCount: nextLikesCount, reactionEmoji: nextEmoji },
+        msg: {
+          ...entry.msg,
+          likesCount: nextLikesCount,
+          reactionEmoji: nextPrimaryEmoji,
+          reactions: nextReactions,
+        },
       });
     }
 
@@ -6597,7 +6680,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           data: {
             status: msg.status,
             likesCount: nextLikesCount,
-            reactionEmoji: nextEmoji,
+            reactionEmoji: nextPrimaryEmoji,
+            reactions: nextReactions,
             updatedAt: '__SERVER_TIMESTAMP__',
           },
         },
@@ -6613,7 +6697,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updateDoc(doc(db, 'chats', chatId, 'messages', msg.messageId), {
           status: msg.status,
           likesCount: nextLikesCount,
-          reactionEmoji: nextEmoji,
+          reactionEmoji: nextPrimaryEmoji,
+          reactions: nextReactions,
           updatedAt: serverTimestamp(),
         }),
         new Promise<never>((_, rej) => setTimeout(() => rej(new Error('network_timeout')), 8000)),

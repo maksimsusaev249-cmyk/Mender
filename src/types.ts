@@ -167,6 +167,7 @@ export interface UserPrivate {
   navOrder?: string[];
   navButtonShape?: string;
   navPlusStyle?: string;
+  quickReactions?: string[];
   createdAt?: any;
   updatedAt?: any;
 }
@@ -309,6 +310,9 @@ export interface Chat {
   joinByRequest?: boolean;
   hideMembersList?: boolean;
   callChatEnabled?: boolean;
+  reactionsMode?: 'all' | 'selected' | 'off';
+  allowedReactions?: string[];
+  maxReactionsPerMessage?: number;
   createdAt?: any;
   updatedAt?: any;
   myRole?: MemberRole;
@@ -343,6 +347,7 @@ export interface Message {
   localError?: string;
   likesCount: number;
   reactionEmoji?: string;
+  reactions?: Record<string, string[]>;
   replyToId?: string;
   replyToSender?: string;
   replyToText?: string;

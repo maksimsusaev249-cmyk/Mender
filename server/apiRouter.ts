@@ -5976,6 +5976,37 @@ async function handleApiRequestInner(
           ? chat.callChatEnabled
           : true;
 
+      const nextReactionsMode: 'all' | 'selected' | 'off' =
+        body.reactionsMode === 'all' ||
+        body.reactionsMode === 'selected' ||
+        body.reactionsMode === 'off'
+          ? body.reactionsMode
+          : chat.reactionsMode === 'selected' || chat.reactionsMode === 'off'
+          ? chat.reactionsMode
+          : 'all';
+
+      const rawAllowedReactions = Array.isArray(body.allowedReactions)
+        ? body.allowedReactions
+        : Array.isArray(chat.allowedReactions)
+        ? chat.allowedReactions
+        : ['❤️', '👍', '🔥', '😂', '😮', '😢', '🎉'];
+      const nextAllowedReactions: string[] = Array.from(
+        new Set(
+          rawAllowedReactions
+            .filter((x: unknown): x is string => typeof x === 'string')
+            .map((x: string) => x.trim().slice(0, 16))
+            .filter(Boolean)
+        )
+      ).slice(0, 16);
+
+      const rawMaxReactions =
+        body.maxReactionsPerMessage !== undefined
+          ? Number(body.maxReactionsPerMessage)
+          : Number(chat.maxReactionsPerMessage);
+      const nextMaxReactionsPerMessage = Number.isFinite(rawMaxReactions)
+        ? Math.max(1, Math.min(10, Math.round(rawMaxReactions)))
+        : 5;
+
       const inviteCode =
         String(chat.inviteCode || '').trim() ||
         `inv_${Date.now().toString(36)}_${crypto.randomUUID().replace(/-/g, '').slice(0, 10)}`;
@@ -5989,6 +6020,9 @@ async function handleApiRequestInner(
           joinByRequest: nextJoinByRequest,
           hideMembersList: nextHideMembersList,
           callChatEnabled: nextCallChatEnabled,
+          reactionsMode: nextReactionsMode,
+          allowedReactions: nextAllowedReactions,
+          maxReactionsPerMessage: nextMaxReactionsPerMessage,
           inviteCode,
           updatedAt: SERVER_TIMESTAMP_SENTINEL,
         },
@@ -5999,6 +6033,9 @@ async function handleApiRequestInner(
           'joinByRequest',
           'hideMembersList',
           'callChatEnabled',
+          'reactionsMode',
+          'allowedReactions',
+          'maxReactionsPerMessage',
           'inviteCode',
           'updatedAt',
         ],
@@ -6038,6 +6075,9 @@ async function handleApiRequestInner(
           joinByRequest: nextJoinByRequest,
           hideMembersList: nextHideMembersList,
           callChatEnabled: nextCallChatEnabled,
+          reactionsMode: nextReactionsMode,
+          allowedReactions: nextAllowedReactions,
+          maxReactionsPerMessage: nextMaxReactionsPerMessage,
           inviteCode,
         },
         invite: {
@@ -6644,6 +6684,7 @@ async function handleApiRequestInner(
             const interactionOnlyKeys = new Set([
               'likesCount',
               'reactionEmoji',
+              'reactions',
               'deletedForUserIds',
               'status',
               'updatedAt',

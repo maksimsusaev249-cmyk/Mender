@@ -71,6 +71,7 @@
         "navOrder": { "type": "array" },
         "navButtonShape": { "type": "string", "maxLength": 32 },
         "navPlusStyle": { "type": "string", "maxLength": 32 },
+        "quickReactions": { "type": "array" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -210,6 +211,9 @@
         "joinByRequest": { "type": "boolean" },
         "hideMembersList": { "type": "boolean" },
         "callChatEnabled": { "type": "boolean" },
+        "reactionsMode": { "type": "string", "enum": ["all", "selected", "off"] },
+        "allowedReactions": { "type": "array" },
+        "maxReactionsPerMessage": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -399,6 +403,8 @@
         "duration": { "type": "integer" },
         "status": { "type": "string", "enum": ["sent", "delivered", "read"] },
         "likesCount": { "type": "integer" },
+        "reactionEmoji": { "type": "string", "maxLength": 16 },
+        "reactions": { "type": "object" },
         "transferId": { "type": "string", "maxLength": 128 },
         "transferChatId": { "type": "string", "maxLength": 128 },
         "transferChatName": { "type": "string", "maxLength": 100 },

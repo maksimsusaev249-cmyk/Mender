@@ -193,6 +193,9 @@ export function emitChatUpdatedEvent(detail: {
   joinByRequest?: boolean;
   hideMembersList?: boolean;
   callChatEnabled?: boolean;
+  reactionsMode?: 'all' | 'selected' | 'off';
+  allowedReactions?: string[];
+  maxReactionsPerMessage?: number;
   inviteCode?: string;
   membersCount?: number;
   name?: string;
@@ -838,6 +841,113 @@ export async function updateChatAccessSettings(params: {
     hideMembersList: effectiveHideMembersList,
     inviteCode,
     invite: localInvite,
+  };
+}
+
+export async function updateChatReactionSettings(params: {
+  chat: Chat;
+  reactionsMode: 'all' | 'selected' | 'off';
+  allowedReactions: string[];
+  maxReactionsPerMessage: number;
+  currentUid?: string;
+  hasCloudAuth: boolean;
+}): Promise<{
+  reactionsMode: 'all' | 'selected' | 'off';
+  allowedReactions: string[];
+  maxReactionsPerMessage: number;
+}> {
+  const { chat, currentUid, hasCloudAuth } = params;
+  const reactionsMode: 'all' | 'selected' | 'off' =
+    params.reactionsMode === 'selected' || params.reactionsMode === 'off'
+      ? params.reactionsMode
+      : 'all';
+  const allowedReactions = Array.from(
+    new Set(
+      (params.allowedReactions || [])
+        .filter((x): x is string => typeof x === 'string')
+        .map(x => x.trim().slice(0, 16))
+        .filter(Boolean)
+    )
+  ).slice(0, 16);
+  const rawMax = Number(params.maxReactionsPerMessage);
+  const maxReactionsPerMessage = Number.isFinite(rawMax)
+    ? Math.max(1, Math.min(10, Math.round(rawMax)))
+    : 5;
+
+  let serverSaved = false;
+  try {
+    const idToken = await auth.currentUser?.getIdToken?.();
+    if (idToken) {
+      const res = await fetch(resolveApiUrl('/api/chats/settings/update'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          chatId: chat.chatId,
+          reactionsMode,
+          allowedReactions,
+          maxReactionsPerMessage,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && data?.chat) {
+        serverSaved = true;
+      } else if (res.status === 403 || res.status === 400) {
+        throw new Error(data?.error || 'Не удалось обновить настройки реакций');
+      }
+    }
+  } catch (err: any) {
+    if (
+      err?.message?.includes('Не удалось обновить') ||
+      err?.message?.includes('Только владелец')
+    ) {
+      throw err;
+    }
+  }
+
+  if (!serverSaved && hasCloudAuth && auth.currentUser && currentUid && getBackendMode() !== 'server_failover') {
+    try {
+      await updateDoc(doc(db, 'chats', chat.chatId), {
+        reactionsMode,
+        allowedReactions,
+        maxReactionsPerMessage,
+        updatedAt: serverTimestamp(),
+      });
+    } catch (err: any) {
+      if (isFirebaseDegradedError(err)) {
+        markFirebaseFailure(err);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  await relayWriteBatch([
+    {
+      op: 'update',
+      path: `chats/${chat.chatId}`,
+      data: {
+        reactionsMode,
+        allowedReactions,
+        maxReactionsPerMessage,
+        updatedAt: '__SERVER_TIMESTAMP__',
+      },
+    },
+  ]).catch(() => false);
+
+  emitChatUpdatedEvent({
+    chatId: chat.chatId,
+    reactionsMode,
+    allowedReactions,
+    maxReactionsPerMessage,
+  });
+
+  return {
+    reactionsMode,
+    allowedReactions,
+    maxReactionsPerMessage,
   };
 }
 

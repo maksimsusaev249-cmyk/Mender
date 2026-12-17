@@ -325,6 +325,7 @@ service cloud.firestore {
         'qr6CodeEnabled',
         'pinFailedAttempts', 'pinLockoutUntilMs',
         'navOrder', 'navButtonShape', 'navPlusStyle',
+        'quickReactions',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -355,6 +356,7 @@ service cloud.firestore {
       && (!('navOrder' in data) || (data.navOrder is list && data.navOrder.size() <= 10))
       && (!('navButtonShape' in data) || (data.navButtonShape is string && data.navButtonShape.size() <= 32))
       && (!('navPlusStyle' in data) || (data.navPlusStyle is string && data.navPlusStyle.size() <= 32))
+      && (!('quickReactions' in data) || (data.quickReactions is list && data.quickReactions.size() <= 16 && (data.quickReactions.size() == 0 || (data.quickReactions[0] is string && data.quickReactions[0].size() <= 16))))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -502,6 +504,7 @@ service cloud.firestore {
         'ownerId', 'peerUserId', 'membersCount',
         'lastMessageText', 'lastMessageType', 'lastMessageSenderId',
         'pinnedMessageId', 'activeTransferId', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled',
+        'reactionsMode', 'allowedReactions', 'maxReactionsPerMessage',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.chatId)
@@ -522,6 +525,9 @@ service cloud.firestore {
       && (!('joinByRequest' in data) || data.joinByRequest is bool)
       && (!('hideMembersList' in data) || data.hideMembersList is bool)
       && (!('callChatEnabled' in data) || data.callChatEnabled is bool)
+      && (!('reactionsMode' in data) || (data.reactionsMode is string && data.reactionsMode in ['all', 'selected', 'off']))
+      && (!('allowedReactions' in data) || (data.allowedReactions is list && data.allowedReactions.size() <= 16 && (data.allowedReactions.size() == 0 || (data.allowedReactions[0] is string && data.allowedReactions[0].size() <= 16))))
+      && (!('maxReactionsPerMessage' in data) || (data.maxReactionsPerMessage is int && data.maxReactionsPerMessage >= 1 && data.maxReactionsPerMessage <= 10))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -609,7 +615,7 @@ service cloud.firestore {
         'messageId', 'chatId', 'senderId', 'senderName', 'senderAvatar',
         'recipientId', 'chatVisibility', 'type', 'content', 'mediaUrl', 'mediaItems',
         'mediaName', 'mediaSize',
-        'duration', 'status', 'likesCount', 'reactionEmoji',
+        'duration', 'status', 'likesCount', 'reactionEmoji', 'reactions',
         'replyToId', 'replyToSender', 'replyToText', 'forwardedFromName',
         'deletedForUserIds',
         'transferId', 'transferChatId', 'transferChatName', 'transferChatType',
@@ -633,6 +639,7 @@ service cloud.firestore {
       && data.status is string && data.status.size() <= 20 && data.status in ['sent', 'delivered', 'read']
       && data.likesCount is int && data.likesCount >= 0
       && (!('reactionEmoji' in data) || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16))
+      && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 10))
       && (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128))
       && (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80))
       && (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 500))
@@ -1867,7 +1874,7 @@ service cloud.firestore {
             'customCallRingtoneUrl', 'customCallRingtoneName',
             'customNotificationToneUrl', 'customNotificationToneName',
             'qr6CodeEnabled',
-            'navOrder', 'navButtonShape', 'navPlusStyle', 'updatedAt'
+            'navOrder', 'navButtonShape', 'navPlusStyle', 'quickReactions', 'updatedAt'
           ])
         );
 
@@ -1955,7 +1962,9 @@ service cloud.firestore {
             incoming().ownerId == existing().ownerId
             && isChatAdmin(chatId)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled', 'membersCount', 'updatedAt'
+              'name', 'description', 'avatarUrl', 'visibility', 'inviteCode', 'joinByRequest', 'hideMembersList', 'callChatEnabled',
+              'reactionsMode', 'allowedReactions', 'maxReactionsPerMessage',
+              'membersCount', 'updatedAt'
             ])
           )
           ||
@@ -2266,12 +2275,8 @@ service cloud.firestore {
             (
               existing().senderId in ['mender_security_bot', 'mender_channels_bot']
               && isOwner(existing().recipientId)
-              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'updatedAt'])
-              && (
-                incoming().likesCount == existing().likesCount
-                || incoming().likesCount == existing().likesCount + 1
-                || incoming().likesCount == existing().likesCount - 1
-              )
+              && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'reactions', 'updatedAt'])
+              && incoming().likesCount >= 0
             )
             ||
             (
@@ -2283,15 +2288,23 @@ service cloud.firestore {
               )
               && (
                 (
-                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'updatedAt'])
+                  incoming().diff(existing()).affectedKeys().hasOnly(['status', 'likesCount', 'reactionEmoji', 'reactions', 'updatedAt'])
                   && (
                     incoming().status == existing().status
                     || (!isOwner(existing().senderId) && incoming().status in ['delivered', 'read'])
                   )
+                  && incoming().likesCount >= 0
                   && (
-                    incoming().likesCount == existing().likesCount
-                    || incoming().likesCount == existing().likesCount + 1
-                    || incoming().likesCount == existing().likesCount - 1
+                    !exists(/databases/$(database)/documents/chats/$(chatId))
+                    || !('reactionsMode' in get(/databases/$(database)/documents/chats/$(chatId)).data)
+                    || get(/databases/$(database)/documents/chats/$(chatId)).data.reactionsMode != 'off'
+                    || incoming().likesCount <= existing().likesCount
+                  )
+                  && (
+                    !('reactions' in incoming())
+                    || !exists(/databases/$(database)/documents/chats/$(chatId))
+                    || !('maxReactionsPerMessage' in get(/databases/$(database)/documents/chats/$(chatId)).data)
+                    || incoming().reactions.size() <= get(/databases/$(database)/documents/chats/$(chatId)).data.maxReactionsPerMessage
                   )
                 )
                 ||

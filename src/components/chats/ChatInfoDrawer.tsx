@@ -54,7 +54,21 @@ import {
   reviewJoinRequestAction,
   saveDirectUserInviteHint,
   updateChatAccessSettings,
+  updateChatReactionSettings,
 } from '../../utils/chatInvites';
+import {
+  ChatReactionsMode,
+  clampMaxReactionsPerMessage,
+  DEFAULT_CHAT_MAX_REACTIONS,
+  DEFAULT_QUICK_REACTIONS,
+  extractSingleEmojiToken,
+  MAX_ALLOWED_CHAT_REACTIONS,
+  MAX_CHAT_MAX_REACTIONS,
+  MIN_CHAT_MAX_REACTIONS,
+  normalizeChatReactionsMode,
+  REACTION_EMOJI_CATALOG,
+  sanitizeReactionsList,
+} from '../../utils/reactionConfig';
 
 const ROLE_LABELS: Record<string, string> = {
   owner: 'Владелец',
@@ -168,6 +182,91 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
     type: 'ok' | 'err';
     text: string;
   } | null>(null);
+
+  const [reactionsMode, setReactionsMode] = useState<ChatReactionsMode>(() =>
+    normalizeChatReactionsMode(activeChat.reactionsMode)
+  );
+  const [allowedReactions, setAllowedReactions] = useState<string[]>(() => {
+    const clean = sanitizeReactionsList(
+      activeChat.allowedReactions,
+      MAX_ALLOWED_CHAT_REACTIONS,
+      false
+    );
+    return clean.length > 0 ? clean : [...DEFAULT_QUICK_REACTIONS];
+  });
+  const [maxReactionsPerMessage, setMaxReactionsPerMessage] = useState<number>(() =>
+    clampMaxReactionsPerMessage(activeChat.maxReactionsPerMessage, DEFAULT_CHAT_MAX_REACTIONS)
+  );
+  const [customChatReactionInput, setCustomChatReactionInput] = useState('');
+  const [savingReactionSettings, setSavingReactionSettings] = useState(false);
+  const [reactionSettingsFeedback, setReactionSettingsFeedback] = useState<{
+    type: 'ok' | 'err';
+    text: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setReactionsMode(normalizeChatReactionsMode(activeChat.reactionsMode));
+    const clean = sanitizeReactionsList(
+      activeChat.allowedReactions,
+      MAX_ALLOWED_CHAT_REACTIONS,
+      false
+    );
+    setAllowedReactions(clean.length > 0 ? clean : [...DEFAULT_QUICK_REACTIONS]);
+    setMaxReactionsPerMessage(
+      clampMaxReactionsPerMessage(activeChat.maxReactionsPerMessage, DEFAULT_CHAT_MAX_REACTIONS)
+    );
+  }, [
+    activeChat.chatId,
+    activeChat.reactionsMode,
+    activeChat.allowedReactions,
+    activeChat.maxReactionsPerMessage,
+  ]);
+
+  const handleSaveReactionSettings = async (
+    nextMode: ChatReactionsMode = reactionsMode,
+    nextAllowed: string[] = allowedReactions,
+    nextMaxPerMsg: number = maxReactionsPerMessage
+  ) => {
+    if (savingReactionSettings || !isOwnerOrAdmin) return;
+    setSavingReactionSettings(true);
+    setReactionSettingsFeedback(null);
+    const effectiveAllowed =
+      nextAllowed.length > 0
+        ? sanitizeReactionsList(nextAllowed, MAX_ALLOWED_CHAT_REACTIONS, false)
+        : [...DEFAULT_QUICK_REACTIONS];
+    const effectiveMax = clampMaxReactionsPerMessage(nextMaxPerMsg, DEFAULT_CHAT_MAX_REACTIONS);
+    try {
+      const saved = await updateChatReactionSettings({
+        chat: activeChat,
+        reactionsMode: nextMode,
+        allowedReactions: effectiveAllowed,
+        maxReactionsPerMessage: effectiveMax,
+        currentUid: myUid,
+        hasCloudAuth,
+      });
+      setReactionsMode(saved.reactionsMode);
+      setAllowedReactions(
+        saved.allowedReactions.length > 0 ? saved.allowedReactions : [...DEFAULT_QUICK_REACTIONS]
+      );
+      setMaxReactionsPerMessage(saved.maxReactionsPerMessage);
+      setReactionSettingsFeedback({
+        type: 'ok',
+        text:
+          saved.reactionsMode === 'off'
+            ? 'Реакции в чате выключены'
+            : saved.reactionsMode === 'selected'
+            ? `Выбрано реакций: ${saved.allowedReactions.length}/16 · до ${saved.maxReactionsPerMessage} на сообщение`
+            : `Включены все реакции · до ${saved.maxReactionsPerMessage} на сообщение`,
+      });
+    } catch (err: any) {
+      setReactionSettingsFeedback({
+        type: 'err',
+        text: err?.message || 'Не удалось сохранить настройки реакций',
+      });
+    } finally {
+      setSavingReactionSettings(false);
+    }
+  };
 
   const { setChatCallChatEnabled, updateGroupOrChannelAvatar } = useChat();
   const [savingCallChatSetting, setSavingCallChatSetting] = useState(false);
@@ -1224,6 +1323,285 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                       }`}
                     >
                       {callChatFeedback.text}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* Reactions Settings Card (Groups & Channels) */}
+              {!isDirectChat && !isSystemChat && (
+                <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0077FF]">
+                      <Sparkles className="w-4 h-4 text-[#0077FF]" />
+                      <span>
+                        {isChannelChat ? 'Реакции в канале' : 'Реакции в группе'}
+                      </span>
+                    </div>
+                    {savingReactionSettings && (
+                      <Loader2 className="w-3.5 h-3.5 text-[#0077FF] animate-spin" />
+                    )}
+                  </div>
+
+                  {isOwnerOrAdmin ? (
+                    <>
+                      {/* Список режима реакций: Все реакции / Только выбранные / Выкл */}
+                      <div className="space-y-1.5">
+                        <div className="text-[11px] font-semibold text-[#626D7A]">
+                          Доступные реакции (список)
+                        </div>
+                        <div className="space-y-1.5">
+                          {(
+                            [
+                              {
+                                id: 'all' as const,
+                                title: 'Все реакции',
+                                desc: 'Участники могут ставить любые свои быстрые реакции (до 16 шт.)',
+                              },
+                              {
+                                id: 'selected' as const,
+                                title: 'Только выбранные',
+                                desc: `Разрешены только выбранные вами реакции (${allowedReactions.length} / ${MAX_ALLOWED_CHAT_REACTIONS})`,
+                              },
+                              {
+                                id: 'off' as const,
+                                title: 'Выкл',
+                                desc: 'Новые реакции под сообщениями отключены',
+                              },
+                            ] as const
+                          ).map(item => {
+                            const selected = reactionsMode === item.id;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                disabled={savingReactionSettings}
+                                onClick={() => {
+                                  setReactionsMode(item.id);
+                                  void handleSaveReactionSettings(
+                                    item.id,
+                                    allowedReactions,
+                                    maxReactionsPerMessage
+                                  );
+                                }}
+                                className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                  selected
+                                    ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                                    : 'bg-white border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                                }`}
+                              >
+                                <div className="min-w-0">
+                                  <div className="text-xs font-bold leading-snug">
+                                    {item.title}
+                                  </div>
+                                  <div className="text-[10px] text-[#818C99] leading-snug mt-0.5">
+                                    {item.desc}
+                                  </div>
+                                </div>
+                                <div
+                                  className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                    selected
+                                      ? 'border-[#0077FF] bg-[#0077FF] text-white'
+                                      : 'border-[#C5CCD6] bg-white'
+                                  }`}
+                                >
+                                  {selected && <Check className="w-2.5 h-2.5" />}
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Выбор разрешённых реакций (до 16), если выбран режим "Только выбранные" */}
+                      {reactionsMode === 'selected' && (
+                        <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#19191A]">
+                              Выберите реакции
+                            </span>
+                            <span className="text-[10px] font-bold text-[#0077FF] tabular-nums">
+                              {allowedReactions.length} / {MAX_ALLOWED_CHAT_REACTIONS}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {Array.from(
+                              new Set([...REACTION_EMOJI_CATALOG, ...allowedReactions])
+                            ).map(emoji => {
+                              const active = allowedReactions.includes(emoji);
+                              return (
+                                <button
+                                  key={emoji}
+                                  type="button"
+                                  disabled={
+                                    savingReactionSettings ||
+                                    (!active && allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS)
+                                  }
+                                  onClick={() => {
+                                    const next = active
+                                      ? allowedReactions.length > 1
+                                        ? allowedReactions.filter(e => e !== emoji)
+                                        : allowedReactions
+                                      : [...allowedReactions, emoji].slice(
+                                          0,
+                                          MAX_ALLOWED_CHAT_REACTIONS
+                                        );
+                                    setAllowedReactions(next);
+                                    void handleSaveReactionSettings(
+                                      'selected',
+                                      next,
+                                      maxReactionsPerMessage
+                                    );
+                                  }}
+                                  className={`w-8 h-8 rounded-lg border text-base flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 ${
+                                    active
+                                      ? 'bg-[#EBF3FF] border-[#0077FF] ring-1 ring-[#0077FF] scale-105'
+                                      : 'bg-[#F7F8FA] border-[#E1E3E6] hover:border-[#0077FF]/50'
+                                  }`}
+                                >
+                                  {emoji}
+                                </button>
+                              );
+                            })}
+                          </div>
+
+                          <div className="flex items-center gap-1.5 pt-1">
+                            <input
+                              type="text"
+                              value={customChatReactionInput}
+                              onChange={e => setCustomChatReactionInput(e.target.value)}
+                              placeholder="Свой эмодзи (напр. 🫶)"
+                              maxLength={16}
+                              className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                savingReactionSettings ||
+                                allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS
+                              }
+                              onClick={() => {
+                                const token = extractSingleEmojiToken(customChatReactionInput);
+                                if (!token) return;
+                                const next = sanitizeReactionsList(
+                                  [...allowedReactions, token],
+                                  MAX_ALLOWED_CHAT_REACTIONS,
+                                  false
+                                );
+                                setAllowedReactions(next);
+                                setCustomChatReactionInput('');
+                                void handleSaveReactionSettings(
+                                  'selected',
+                                  next,
+                                  maxReactionsPerMessage
+                                );
+                              }}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              Добавить
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Сколько реакций можно поставить на одно сообщение (макс 1 - 10, акцент 5 - 10) */}
+                      {reactionsMode !== 'off' && (
+                        <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold text-[#19191A]">
+                              Макс. реакций на сообщении
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[11px] font-bold tabular-nums">
+                              {maxReactionsPerMessage} / {MAX_CHAT_MAX_REACTIONS}
+                            </span>
+                          </div>
+                          <input
+                            type="range"
+                            min={MIN_CHAT_MAX_REACTIONS}
+                            max={MAX_CHAT_MAX_REACTIONS}
+                            step={1}
+                            value={maxReactionsPerMessage}
+                            onChange={e =>
+                              setMaxReactionsPerMessage(
+                                clampMaxReactionsPerMessage(e.target.value, DEFAULT_CHAT_MAX_REACTIONS)
+                              )
+                            }
+                            onMouseUp={() =>
+                              void handleSaveReactionSettings(
+                                reactionsMode,
+                                allowedReactions,
+                                maxReactionsPerMessage
+                              )
+                            }
+                            onTouchEnd={() =>
+                              void handleSaveReactionSettings(
+                                reactionsMode,
+                                allowedReactions,
+                                maxReactionsPerMessage
+                              )
+                            }
+                            className="w-full accent-[#0077FF] cursor-pointer"
+                          />
+                          <div className="flex flex-wrap items-center gap-1">
+                            {[1, 3, 5, 6, 7, 8, 9, 10].map(limitVal => (
+                              <button
+                                key={limitVal}
+                                type="button"
+                                disabled={savingReactionSettings}
+                                onClick={() => {
+                                  setMaxReactionsPerMessage(limitVal);
+                                  void handleSaveReactionSettings(
+                                    reactionsMode,
+                                    allowedReactions,
+                                    limitVal
+                                  );
+                                }}
+                                className={`px-2 py-1 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer border transition-colors ${
+                                  maxReactionsPerMessage === limitVal
+                                    ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                    : 'bg-[#F7F8FA] text-[#626D7A] border-[#E1E3E6] hover:border-[#0077FF]/50'
+                                }`}
+                              >
+                                {limitVal}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="text-[10px] text-[#818C99]">
+                            Ограничивает количество разных реакций под одним сообщением (максимум от 5 до 10, доступно 1–10).
+                          </div>
+                        </div>
+                      )}
+
+                      {reactionSettingsFeedback && (
+                        <div
+                          className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
+                            reactionSettingsFeedback.type === 'ok'
+                              ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
+                              : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                          }`}
+                        >
+                          {reactionSettingsFeedback.text}
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="text-xs text-[#656565] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2 space-y-1">
+                      <div>
+                        Режим:{' '}
+                        <span className="font-semibold text-[#19191A]">
+                          {reactionsMode === 'off'
+                            ? 'Выкл'
+                            : reactionsMode === 'selected'
+                            ? 'Только выбранные'
+                            : 'Все реакции'}
+                        </span>
+                      </div>
+                      {reactionsMode !== 'off' && (
+                        <div className="text-[11px] text-[#818C99]">
+                          Максимум на одном сообщении: {maxReactionsPerMessage} шт.
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

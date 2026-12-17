@@ -91,8 +91,12 @@ import {
   updateChatAccessSettings,
 } from '../../utils/chatInvites';
 import { Message, Chat, ChatJoinRequest } from '../../types';
-
-const QUICK_REACTIONS = ['❤️', '👍', '🔥', '😂', '😮', '😢', '🎉'];
+import {
+  getMessageReactionSummary,
+  loadQuickReactions,
+  QUICK_REACTIONS_UPDATED_EVENT,
+  resolveAvailableReactionsForChat,
+} from '../../utils/reactionConfig';
 
 const getMessageDateMs = (ts?: any, idWithTimestamp?: string): number => {
   if (ts) {
@@ -225,6 +229,25 @@ export const ChatWindow: React.FC = () => {
     submitReport,
   } = useAuth();
   const { activeClientDialog } = useCommunities();
+
+  const [userQuickReactions, setUserQuickReactions] = useState<string[]>(() =>
+    loadQuickReactions(profile?.uid, privateData?.quickReactions)
+  );
+  useEffect(() => {
+    setUserQuickReactions(loadQuickReactions(profile?.uid, privateData?.quickReactions));
+  }, [profile?.uid, privateData?.quickReactions]);
+  useEffect(() => {
+    const syncReactions = () => {
+      setUserQuickReactions(loadQuickReactions(profile?.uid, privateData?.quickReactions));
+    };
+    window.addEventListener(QUICK_REACTIONS_UPDATED_EVENT, syncReactions);
+    return () => window.removeEventListener(QUICK_REACTIONS_UPDATED_EVENT, syncReactions);
+  }, [profile?.uid, privateData?.quickReactions]);
+
+  const chatReactionPolicy = useMemo(
+    () => resolveAvailableReactionsForChat(userQuickReactions, activeChat),
+    [userQuickReactions, activeChat]
+  );
 
   const [inputText, setInputText] = useState('');
   const [editingMessage, setEditingMessage] = useState<Message | null>(null);
@@ -2429,13 +2452,12 @@ export const ChatWindow: React.FC = () => {
               messageLikesByMe[msg.messageId] !== undefined
                 ? messageLikesByMe[msg.messageId]
                 : (msg.likesCount || 0) > 0;
-            const displayLikes = isLikedByMe
-              ? Math.min(1, Math.max(1, msg.likesCount || 1))
-              : msg.likesCount > 0
-              ? 1
-              : 0;
-            const activeReactionEmoji =
-              msg.reactionEmoji || messageReactions[msg.messageId] || '❤️';
+            const reactionSummary = getMessageReactionSummary(
+              msg,
+              profile?.uid,
+              isLikedByMe,
+              messageReactions[msg.messageId]
+            );
 
             const isHighlighted = highlightedMessageId === msg.messageId;
             const senderObj = usersDirectory.find(u => u.uid === msg.senderId);
@@ -3266,20 +3288,23 @@ export const ChatWindow: React.FC = () => {
                       >
                         <Reply className="w-3.5 h-3.5" />
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void reactToMessage(msg, '❤️').catch(err =>
-                            setRecordingError(
-                              formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
-                            )
-                          );
-                        }}
-                        className="p-1.5 rounded-lg bg-white/90 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-red-500 cursor-pointer shadow-2xs"
-                        title="Поставить реакцию"
-                      >
-                        <Heart className="w-3.5 h-3.5" />
-                      </button>
+                      {chatReactionPolicy.enabled && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const defaultEmoji = chatReactionPolicy.emojis[0] || '❤️';
+                            void reactToMessage(msg, defaultEmoji).catch(err =>
+                              setRecordingError(
+                                formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
+                              )
+                            );
+                          }}
+                          className="p-1.5 rounded-lg bg-white/90 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-red-500 cursor-pointer shadow-2xs"
+                          title={`Поставить реакцию ${chatReactionPolicy.emojis[0] || '❤️'}`}
+                        >
+                          <Heart className="w-3.5 h-3.5" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={e => {
@@ -3294,22 +3319,39 @@ export const ChatWindow: React.FC = () => {
                     </div>
                   </div>
 
-                  {/* Reaction Pill under message */}
-                  {displayLikes > 0 && (
+                  {/* Reaction Pills under message */}
+                  {reactionSummary.length > 0 && (
                     <div
-                      className={`flex items-center gap-1.5 mt-1 ${
+                      className={`flex flex-wrap items-center gap-1.5 mt-1 ${
                         !isMe && activeChat.type !== 'direct' ? 'pl-9' : 'px-1'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => reactToMessage(msg, activeReactionEmoji)}
-                        className="px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer border bg-white border-[#E1E3E6] text-[#19191A] shadow-2xs hover:bg-[#F2F3F5]"
-                        title="Нажмите, чтобы убрать реакцию"
-                      >
-                        <span>{activeReactionEmoji}</span>
-                        <span className="text-[11px] tabular-nums">{displayLikes}</span>
-                      </button>
+                      {reactionSummary.map(item => (
+                        <button
+                          key={`${msg.messageId}_rx_${item.emoji}`}
+                          type="button"
+                          onClick={() => {
+                            void reactToMessage(msg, item.emoji).catch(err =>
+                              setRecordingError(
+                                formatFirestoreErrorForUser(err, 'Не удалось обновить реакцию.')
+                              )
+                            );
+                          }}
+                          className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer border shadow-2xs ${
+                            item.reactedByMe
+                              ? 'bg-[#EBF3FF] border-[#0077FF]/45 text-[#0077FF]'
+                              : 'bg-white border-[#E1E3E6] text-[#19191A] hover:bg-[#F2F3F5]'
+                          }`}
+                          title={
+                            item.reactedByMe
+                              ? 'Нажмите, чтобы убрать реакцию'
+                              : 'Нажмите, чтобы поддержать реакцию'
+                          }
+                        >
+                          <span>{item.emoji}</span>
+                          <span className="text-[11px] tabular-nums">{item.count}</span>
+                        </button>
+                      ))}
                     </div>
                   )}
                 </div>
@@ -4027,39 +4069,42 @@ export const ChatWindow: React.FC = () => {
             className="fixed w-60 bg-white border border-[#E1E3E6] rounded-2xl shadow-xl p-2 text-[#19191A] space-y-1"
           >
             {/* Quick Reactions */}
-            <div className="flex items-center justify-between gap-1 px-1.5 py-1.5 bg-[#F2F3F5] rounded-xl border border-[#E1E3E6] mb-1">
-              {QUICK_REACTIONS.map(emoji => {
-                const currentEmoji =
-                  contextMenu.msg.reactionEmoji ||
-                  messageReactions[contextMenu.msg.messageId] ||
-                  (contextMenu.msg.likesCount > 0 ? '❤️' : '');
-                const isSelected =
-                  Boolean(currentEmoji === emoji) &&
-                  (messageLikesByMe[contextMenu.msg.messageId] ??
-                    contextMenu.msg.likesCount > 0) === true;
+            {chatReactionPolicy.enabled && chatReactionPolicy.emojis.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 px-1.5 py-1.5 bg-[#F2F3F5] rounded-xl border border-[#E1E3E6] mb-1 max-h-28 overflow-y-auto">
+                {chatReactionPolicy.emojis.map(emoji => {
+                  const ctxSummary = getMessageReactionSummary(
+                    contextMenu.msg,
+                    profile?.uid,
+                    messageLikesByMe[contextMenu.msg.messageId],
+                    messageReactions[contextMenu.msg.messageId]
+                  );
+                  const isSelected = ctxSummary.some(
+                    item => item.emoji === emoji && item.reactedByMe
+                  );
 
-                return (
-                  <button
-                    key={emoji}
-                    type="button"
-                    onClick={() => {
-                      const targetMsg = contextMenu.msg;
-                      setContextMenu(null);
-                      void reactToMessage(targetMsg, emoji).catch(err =>
-                        setRecordingError(
-                          formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
-                        )
-                      );
-                    }}
-                    className={`w-7 h-7 rounded-lg flex items-center justify-center text-base hover:scale-125 transition-transform cursor-pointer ${
-                      isSelected ? 'bg-[#0077FF]/20 ring-1 ring-[#0077FF]' : 'hover:bg-white'
-                    }`}
-                  >
-                    {emoji}
-                  </button>
-                );
-              })}
-            </div>
+                  return (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => {
+                        const targetMsg = contextMenu.msg;
+                        setContextMenu(null);
+                        void reactToMessage(targetMsg, emoji).catch(err =>
+                          setRecordingError(
+                            formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
+                          )
+                        );
+                      }}
+                      className={`w-7 h-7 rounded-lg flex items-center justify-center text-base hover:scale-125 transition-transform cursor-pointer ${
+                        isSelected ? 'bg-[#0077FF]/20 ring-1 ring-[#0077FF]' : 'hover:bg-white'
+                      }`}
+                    >
+                      {emoji}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
 
             <button
               type="button"

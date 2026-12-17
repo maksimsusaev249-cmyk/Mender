@@ -481,6 +481,7 @@ interface AuthContextType {
     navOrder?: string[];
     navButtonShape?: string;
     navPlusStyle?: string;
+    quickReactions?: string[];
   }) => Promise<void>;
   blockUser: (targetUid: string, reason?: string) => Promise<void>;
   unblockUser: (targetUid: string) => Promise<void>;
@@ -5198,6 +5199,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     navOrder?: string[];
     navButtonShape?: string;
     navPlusStyle?: string;
+    quickReactions?: string[];
   }) => {
     if (!firebaseUser || !privateData) return;
     const uid = firebaseUser.uid;
@@ -5208,6 +5210,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const nextNotificationToneId = normalizeNotificationToneId(
       updates.notificationToneId ?? privateData.notificationToneId
     );
+
+    const nextQuickReactions = Array.isArray(updates.quickReactions)
+      ? Array.from(
+          new Set(
+            updates.quickReactions
+              .filter((item): item is string => typeof item === 'string')
+              .map(item => item.trim().slice(0, 16))
+              .filter(Boolean)
+          )
+        ).slice(0, 16)
+      : privateData.quickReactions;
 
     const nextPriv: UserPrivate = {
       ...privateData,
@@ -5221,6 +5234,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       navOrder: updates.navOrder ?? privateData.navOrder,
       navButtonShape: updates.navButtonShape ?? privateData.navButtonShape,
       navPlusStyle: updates.navPlusStyle ?? privateData.navPlusStyle,
+      quickReactions: nextQuickReactions,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
     };
     setPrivateData(nextPriv);
@@ -5272,6 +5286,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       if (typeof nextPriv.navPlusStyle === 'string') {
         payload.navPlusStyle = nextPriv.navPlusStyle;
+      }
+      if (Array.isArray(nextPriv.quickReactions)) {
+        payload.quickReactions = nextPriv.quickReactions;
       }
       await updateDoc(doc(db, 'users_private', uid), payload);
     } catch (err) {
