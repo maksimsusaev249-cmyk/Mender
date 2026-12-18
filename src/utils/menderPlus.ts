@@ -11,7 +11,24 @@ export type MenderPlusBadgeStyle =
 export type MenderPlusSource = 'trial' | 'gift' | 'giveaway' | 'paid' | 'none';
 export type MenderPlusTierStatus = 'free' | 'trial' | 'active' | 'expired';
 
-export const MENDER_PLUS_TRIAL_DAYS = 30;
+export type MenderPlusPlanDays = 90 | 180 | 365;
+
+export interface MenderPlusPlanOption {
+  days: MenderPlusPlanDays;
+  months: 3 | 6 | 12;
+  label: string;
+  priceRubLabel: string;
+  badge?: string;
+}
+
+export const MENDER_PLUS_PLAN_OPTIONS: MenderPlusPlanOption[] = [
+  { days: 90, months: 3, label: '3 месяца', priceRubLabel: '799 ₽' },
+  { days: 180, months: 6, label: '6 месяцев', priceRubLabel: '1 390 ₽', badge: 'Выгодно' },
+  { days: 365, months: 12, label: '12 месяцев', priceRubLabel: '2 490 ₽', badge: 'Макс. выгода' },
+];
+
+export const MENDER_PLUS_DEFAULT_TRIAL_DAYS: MenderPlusPlanDays = 90;
+export const MENDER_PLUS_TRIAL_DAYS = 90;
 export const MENDER_PLUS_TRIAL_MS = MENDER_PLUS_TRIAL_DAYS * 24 * 60 * 60 * 1000;
 export const FREE_DAILY_VIDEO_STORIES = 3;
 export const PLUS_DAILY_VIDEO_STORIES = 20;

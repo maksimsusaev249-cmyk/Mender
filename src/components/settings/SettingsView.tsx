@@ -1937,7 +1937,7 @@ export const SettingsView: React.FC = () => {
                       subtitle: menderPlus.isActive
                         ? `${menderPlus.isTrial ? 'Пробный период' : 'Активна'} · ${formatMenderPlusRemaining(menderPlus)}`
                         : menderPlus.canClaimTrial
-                        ? '30 дней бесплатно без карты'
+                        ? 'Пробный: 3, 6 или 12 мес. бесплатно'
                         : 'Бесплатный тариф · Подробнее',
                       icon: Star,
                       color: 'bg-amber-500/15 text-amber-600',

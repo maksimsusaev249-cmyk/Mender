@@ -116,13 +116,24 @@ async function run() {
   assert.equal(res.json.status.reactionLimit, 1);
   assert.equal(res.json.status.dailyVideoStoryLimit, 3);
 
-  // 2. Claim 30-day free trial once; 2nd attempt fails with 409
-  res = await callApi('/api/mender-plus/trial/claim', { method: 'POST', token: aliceToken });
+  // 2. Reject invalid trial duration (e.g. 30 days), allow choosing 3 / 6 / 12 months (90 / 180 / 365 days) once
+  const badTrial = await callApi('/api/mender-plus/trial/claim', {
+    method: 'POST',
+    token: aliceToken,
+    body: { trialDays: 30 },
+  });
+  assert.equal(badTrial.status, 400);
+
+  res = await callApi('/api/mender-plus/trial/claim', {
+    method: 'POST',
+    token: aliceToken,
+    body: { trialDays: 180 },
+  });
   assert.equal(res.status, 200);
   assert.equal(res.json.status.isActive, true);
   assert.equal(res.json.status.isTrial, true);
   assert.equal(res.json.status.trialUsed, true);
-  assert.ok(res.json.status.daysLeft >= 29 && res.json.status.daysLeft <= 30);
+  assert.ok(res.json.status.daysLeft >= 179 && res.json.status.daysLeft <= 180);
   assert.equal(res.json.status.reactionLimit, 3);
   assert.equal(res.json.status.dailyVideoStoryLimit, 20);
 
@@ -516,7 +527,7 @@ async function run() {
   const checkoutAttempt = await callApi('/api/mender-plus/billing/checkout', {
     method: 'POST',
     token: aliceToken,
-    body: { provider: 'stripe', planDays: 30 },
+    body: { provider: 'stripe', planDays: 180 },
   });
   assert.equal(checkoutAttempt.status, 503);
   assert.equal(checkoutAttempt.json.configured, false);

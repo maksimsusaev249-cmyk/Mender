@@ -9,7 +9,7 @@ export type BadgeStyle = 'gold' | 'blue' | 'violet' | 'emerald' | 'ruby' | 'cosm
 export type MenderPlusSource = 'trial' | 'gift' | 'giveaway' | 'paid' | 'none';
 export type MenderPlusStatus = 'free' | 'trial' | 'active' | 'expired';
 
-export const MENDER_PLUS_TRIAL_DAYS = 30;
+export const MENDER_PLUS_TRIAL_DAYS = 90;
 export const DAY_MS = 24 * 60 * 60 * 1000;
 export const MENDER_PLUS_TRIAL_MS = MENDER_PLUS_TRIAL_DAYS * DAY_MS;
 export const FREE_DAILY_VIDEO_STORIES = 3;
@@ -26,11 +26,12 @@ const VALID_BADGE_STYLES = new Set<BadgeStyle>([
   'cosmic',
 ]);
 const VALID_GIFT_DAYS = new Set([7, 30, 90]);
+const VALID_TRIAL_DAYS = new Set([90, 180, 365]);
 
 const PLAN_PRICES_RUB: Record<number, { rub: number; usdCents: number; title: string }> = {
-  30: { rub: 299, usdCents: 399, title: 'Mender+ на 30 дней' },
-  90: { rub: 799, usdCents: 999, title: 'Mender+ на 90 дней' },
-  365: { rub: 2490, usdCents: 2999, title: 'Mender+ на 1 год' },
+  90: { rub: 799, usdCents: 999, title: 'Mender+ на 3 месяца' },
+  180: { rub: 1390, usdCents: 1699, title: 'Mender+ на 6 месяцев' },
+  365: { rub: 2490, usdCents: 2999, title: 'Mender+ на 12 месяцев' },
 };
 
 export interface MenderPlusStorageAdapter {
@@ -663,11 +664,18 @@ export async function handleMenderPlusRoute(params: {
   // POST /api/mender-plus/trial/claim
   // -----------------------------------------------------------------------
   if (pathname === '/api/mender-plus/trial/claim') {
+    const requestedTrialDays = body.trialDays !== undefined ? Number(body.trialDays) : 90;
+    if (!VALID_TRIAL_DAYS.has(requestedTrialDays)) {
+      return jsonResp(
+        { error: 'Выберите срок пробного периода: 3, 6 или 12 месяцев (90, 180 или 365 дней).' },
+        400
+      );
+    }
     const current = await resolveUserMenderPlusStatus(storage, uid, nowMs);
     if (current.trialUsed) {
       return jsonResp(
         {
-          error: 'Бесплатный 30-дневный пробный период Mender+ доступен только один раз на аккаунт.',
+          error: 'Бесплатный пробный период Mender+ доступен только один раз на аккаунт.',
           code: 'TRIAL_ALREADY_USED',
           status: current,
         },
@@ -685,7 +693,7 @@ export async function handleMenderPlusRoute(params: {
       );
     }
 
-    const granted = await grantMenderPlusDays(storage, uid, MENDER_PLUS_TRIAL_DAYS, 'trial', undefined, nowMs);
+    const granted = await grantMenderPlusDays(storage, uid, requestedTrialDays, 'trial', undefined, nowMs);
     const quotaDoc = await storage.getDoc(`mender_plus_daily_quotas/${uid}_${getDateKey(nowMs)}`);
     const usedVideo = Number(quotaDoc?.videoStoriesCount || 0);
     return jsonResp({
@@ -1448,10 +1456,10 @@ export async function handleMenderPlusRoute(params: {
   // -----------------------------------------------------------------------
   if (pathname === '/api/mender-plus/billing/checkout') {
     const provider = String(body.provider || (billing.yookassaConfigured ? 'yookassa' : 'stripe')).trim();
-    const planDays = Number(body.planDays || 30);
+    const planDays = Number(body.planDays || 90);
     const plan = PLAN_PRICES_RUB[planDays];
     if (!plan) {
-      return jsonResp({ error: 'Выберите тариф: 30, 90 или 365 дней' }, 400);
+      return jsonResp({ error: 'Выберите тариф: 3, 6 или 12 месяцев (90, 180 или 365 дней)' }, 400);
     }
 
     if (provider === 'stripe' && !billing.stripeConfigured) {

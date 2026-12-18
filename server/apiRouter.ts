@@ -35,7 +35,6 @@ import {
   validateCommunityHandleAndName,
 } from '../src/data/communityCategories.js';
 import {
-  MENDER_PLUS_TRIAL_MS,
   createMenderPlusStorage,
   handleMenderPlusRoute,
   resolveUserMenderPlusStatus,
@@ -2840,9 +2839,6 @@ async function handleApiRequestInner(
         await generateUniqueRecoveryCodesServer(5);
       const recoveryCodesUpdatedAtMs = Date.now();
 
-      const trialStartedAtMs = Date.now();
-      const trialExpiresAtMs = trialStartedAtMs + MENDER_PLUS_TRIAL_MS;
-
       const publicDoc = {
         uid,
         displayName: cleanName.slice(0, 80),
@@ -2856,10 +2852,10 @@ async function handleApiRequestInner(
         privacyFriends: 'everyone',
         followersCount: 0,
         followingCount: 0,
-        menderPlusStatus: 'trial',
-        menderPlusExpiresAtMs: trialExpiresAtMs,
-        menderPlusTrialUsed: true,
-        menderPlusSource: 'trial',
+        menderPlusStatus: 'free',
+        menderPlusExpiresAtMs: 0,
+        menderPlusTrialUsed: false,
+        menderPlusSource: 'none',
         menderPlusBadgeStyle: 'gold',
         menderPlusShowBadge: true,
         createdAt: SERVER_TIMESTAMP_SENTINEL,
@@ -2880,10 +2876,9 @@ async function handleApiRequestInner(
         notificationsEnabled: true,
         soundEnabled: true,
         twoFactorEnabled: Boolean(pinHash),
-        menderPlusTrialUsed: true,
-        menderPlusTrialStartedAtMs: trialStartedAtMs,
-        menderPlusExpiresAtMs: trialExpiresAtMs,
-        menderPlusSource: 'trial',
+        menderPlusTrialUsed: false,
+        menderPlusExpiresAtMs: 0,
+        menderPlusSource: 'none',
         createdAt: SERVER_TIMESTAMP_SENTINEL,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       };

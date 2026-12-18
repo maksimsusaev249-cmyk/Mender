@@ -525,7 +525,7 @@ interface AuthContextType {
   menderPlus: MenderPlusComputedState;
   menderPlusServerStatus: MenderPlusStatusPayload | null;
   refreshMenderPlusStatus: () => Promise<MenderPlusStatusPayload | null>;
-  claimMenderPlusTrial: () => Promise<MenderPlusStatusPayload>;
+  claimMenderPlusTrial: (trialDays?: 90 | 180 | 365) => Promise<MenderPlusStatusPayload>;
   updateMenderPlusBadge: (params: {
     badgeStyle?: MenderPlusBadgeStyle;
     showBadge?: boolean;
@@ -3320,41 +3320,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       } catch {
         // ignore
-      }
-      // Best-effort server 30-day free trial claim for newly onboarded Google/Phone accounts
-      try {
-        const tok = await auth.currentUser?.getIdToken().catch(() => '');
-        if (tok) {
-          const resp = await fetch(resolveApiUrl('/api/mender-plus/trial/claim'), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${tok}`,
-            },
-            body: JSON.stringify({}),
-          });
-          if (resp.ok) {
-            const payload = (await resp.json()) as { status?: MenderPlusStatusPayload };
-            if (payload.status) {
-              setMenderPlusServerStatus(payload.status);
-              setProfile(prev =>
-                prev
-                  ? {
-                      ...prev,
-                      menderPlusStatus: payload.status!.status,
-                      menderPlusExpiresAtMs: payload.status!.expiresAtMs,
-                      menderPlusTrialUsed: payload.status!.trialUsed,
-                      menderPlusSource: payload.status!.source,
-                      menderPlusBadgeStyle: payload.status!.badgeStyle,
-                      menderPlusShowBadge: payload.status!.showBadge,
-                    }
-                  : prev
-              );
-            }
-          }
-        }
-      } catch {
-        // ignore if offline
       }
     } catch (err) {
       if (
@@ -6964,26 +6929,29 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void refreshMenderPlusStatus();
   }, [firebaseUser?.uid, profile?.uid, refreshMenderPlusStatus]);
 
-  const claimMenderPlusTrial = useCallback(async (): Promise<MenderPlusStatusPayload> => {
-    const headers = await getSyncAuthHeader();
-    if (!headers.Authorization) {
-      throw new Error('Требуется авторизация для активации пробного периода');
-    }
-    const res = await fetch(resolveApiUrl('/api/mender-plus/trial/claim'), {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        ...headers,
-      },
-      body: JSON.stringify({}),
-    });
-    const data = (await res.json()) as { error?: string; status?: MenderPlusStatusPayload };
-    if (!res.ok || !data.status) {
-      throw new Error(data.error || 'Не удалось активировать пробный период');
-    }
-    applyServerStatusToProfile(data.status);
-    return data.status;
-  }, [getSyncAuthHeader, applyServerStatusToProfile]);
+  const claimMenderPlusTrial = useCallback(
+    async (trialDays: 90 | 180 | 365 = 90): Promise<MenderPlusStatusPayload> => {
+      const headers = await getSyncAuthHeader();
+      if (!headers.Authorization) {
+        throw new Error('Требуется авторизация для активации пробного периода');
+      }
+      const res = await fetch(resolveApiUrl('/api/mender-plus/trial/claim'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify({ trialDays }),
+      });
+      const data = (await res.json()) as { error?: string; status?: MenderPlusStatusPayload };
+      if (!res.ok || !data.status) {
+        throw new Error(data.error || 'Не удалось активировать пробный период');
+      }
+      applyServerStatusToProfile(data.status);
+      return data.status;
+    },
+    [getSyncAuthHeader, applyServerStatusToProfile]
+  );
 
   const updateMenderPlusBadge = useCallback(
     async (params: { badgeStyle?: MenderPlusBadgeStyle; showBadge?: boolean }) => {
