@@ -43,6 +43,7 @@ import { SearchModal } from '../search/SearchModal';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { Avatar } from '../common/Avatar';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { listChatDrafts } from '../../utils/offlineSync';
 import { Chat, ChatFolder } from '../../types';
@@ -605,11 +606,14 @@ export const ChatList: React.FC = () => {
           <div className="flex items-center justify-between gap-2 mb-0.5">
             <div className="flex items-center gap-1.5 min-w-0">
               <h4
-                className={`text-[14.5px] sm:text-[13.5px] font-semibold truncate ${
+                className={`text-[14.5px] sm:text-[13.5px] font-semibold truncate flex items-center gap-1 ${
                   isActive ? 'text-[#0077FF]' : 'text-[#18191C]'
                 }`}
               >
-                {chat.name}
+                <span className="truncate">{chat.name}</span>
+                {chat.type === 'direct' && peerProfile && !isAnySystemChat && (
+                  <MenderPlusBadge user={peerProfile} size="xs" />
+                )}
               </h4>
               {isAnySystemChat && (
                 <CheckCircle2
@@ -1186,8 +1190,9 @@ export const ChatList: React.FC = () => {
                         className="w-10 h-10 rounded-full border border-[#E1E3E6]"
                       />
                       <div className="min-w-0">
-                        <div className="text-xs font-semibold text-[#19191A] truncate">
-                          {person.displayName}
+                        <div className="text-xs font-semibold text-[#19191A] truncate flex items-center gap-1">
+                          <span className="truncate">{person.displayName}</span>
+                          <MenderPlusBadge user={person} size="xs" />
                         </div>
                         <div className="text-[11px] text-[#818C99] truncate">@{person.username}</div>
                       </div>

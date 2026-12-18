@@ -19,6 +19,11 @@ export interface ServerEnv {
   ALLOWED_ORIGINS?: string;
   MENDER_ADMIN_SECRET?: string;
   MENDER_ADMIN_UIDS?: string;
+  MENDER_PLUS_PUBLIC_URL?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_WEBHOOK_SECRET?: string;
+  YOOKASSA_SHOP_ID?: string;
+  YOOKASSA_SECRET_KEY?: string;
 }
 
 export interface ServiceAccountCredentials {

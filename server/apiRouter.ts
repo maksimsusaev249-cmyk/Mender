@@ -34,6 +34,12 @@ import {
   normalizeCommunityHandle,
   validateCommunityHandleAndName,
 } from '../src/data/communityCategories.js';
+import {
+  MENDER_PLUS_TRIAL_MS,
+  createMenderPlusStorage,
+  handleMenderPlusRoute,
+  resolveUserMenderPlusStatus,
+} from './menderPlusRouter.js';
 
 export interface ApiRouterDeps {
   createFirestore?: (env: ServerEnv) => Promise<{
@@ -2215,6 +2221,26 @@ async function handleApiRequestInner(
     return jsonResponse({ ok: true, requests: relayRequests });
   }
 
+  if (pathname.startsWith('/api/mender-plus/')) {
+    const authUser = await authenticateSyncUser(request, env, deps).catch(() => null);
+    let db: FirestoreRestClient | null = null;
+    try {
+      ({ db } = await getAdminContext(env, deps));
+    } catch {
+      db = null;
+    }
+    const mpResponse = await handleMenderPlusRoute({
+      request,
+      pathname,
+      url,
+      env,
+      authUser,
+      db,
+      fetchImpl,
+    });
+    if (mpResponse) return mpResponse;
+  }
+
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'Маршрут не найден' }, 404);
   }
@@ -2814,6 +2840,9 @@ async function handleApiRequestInner(
         await generateUniqueRecoveryCodesServer(5);
       const recoveryCodesUpdatedAtMs = Date.now();
 
+      const trialStartedAtMs = Date.now();
+      const trialExpiresAtMs = trialStartedAtMs + MENDER_PLUS_TRIAL_MS;
+
       const publicDoc = {
         uid,
         displayName: cleanName.slice(0, 80),
@@ -2827,6 +2856,12 @@ async function handleApiRequestInner(
         privacyFriends: 'everyone',
         followersCount: 0,
         followingCount: 0,
+        menderPlusStatus: 'trial',
+        menderPlusExpiresAtMs: trialExpiresAtMs,
+        menderPlusTrialUsed: true,
+        menderPlusSource: 'trial',
+        menderPlusBadgeStyle: 'gold',
+        menderPlusShowBadge: true,
         createdAt: SERVER_TIMESTAMP_SENTINEL,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       };
@@ -2845,6 +2880,10 @@ async function handleApiRequestInner(
         notificationsEnabled: true,
         soundEnabled: true,
         twoFactorEnabled: Boolean(pinHash),
+        menderPlusTrialUsed: true,
+        menderPlusTrialStartedAtMs: trialStartedAtMs,
+        menderPlusExpiresAtMs: trialExpiresAtMs,
+        menderPlusSource: 'trial',
         createdAt: SERVER_TIMESTAMP_SENTINEL,
         updatedAt: SERVER_TIMESTAMP_SENTINEL,
       };
@@ -6760,12 +6799,45 @@ async function handleApiRequestInner(
               }
               if (!rawData.senderId) rawData.senderId = verified.uid;
             }
+            if (rawData.reactions && typeof rawData.reactions === 'object') {
+              let dbOpt: FirestoreRestClient | null = null;
+              try {
+                ({ db: dbOpt } = await getAdminContext(env, deps));
+              } catch {
+                dbOpt = null;
+              }
+              const mpStatus = await resolveUserMenderPlusStatus(
+                createMenderPlusStorage(dbOpt),
+                verified.uid
+              );
+              const userReactionCount = Object.values(rawData.reactions as Record<string, unknown>).filter(
+                list => Array.isArray(list) && list.includes(verified.uid)
+              ).length;
+              if (userReactionCount > mpStatus.reactionLimit) {
+                return jsonResponse(
+                  {
+                    error: mpStatus.isActive
+                      ? `С Mender+ можно поставить до ${mpStatus.reactionLimit} разных реакций на сообщение`
+                      : 'На бесплатном тарифе можно поставить только 1 реакцию на сообщение (с Mender+ — до 3)',
+                    code: 'REACTION_LIMIT_EXCEEDED',
+                  },
+                  403
+                );
+              }
+            }
           } else if (cleanPath.startsWith('users/')) {
             const parts = cleanPath.split('/');
             const isChatAdminReview = parts[2] === 'memberships' && rawData.reviewedBy === verified.uid;
             if (parts[1] !== verified.uid && parts[3] !== verified.uid && !isChatAdminReview) {
               continue;
             }
+            delete rawData.menderPlusStatus;
+            delete rawData.menderPlusExpiresAtMs;
+            delete rawData.menderPlusTrialUsed;
+            delete rawData.menderPlusSource;
+            delete rawData.menderPlusTrialStartedAtMs;
+            delete rawData.menderPlusCustomerId;
+            delete rawData.menderPlusLastPaymentId;
           } else if (cleanPath.startsWith('friend_requests/')) {
             if (
               rawData.fromUid &&

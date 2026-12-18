@@ -59,7 +59,13 @@ import {
   UserSessionDoc,
   RecoveryCodeRecord,
   PasswordRecoveryRequestDoc,
+  MenderPlusStatusPayload,
 } from '../types';
+import {
+  getMenderPlusState,
+  type MenderPlusBadgeStyle,
+  type MenderPlusComputedState,
+} from '../utils/menderPlus';
 import {
   generateSalt,
   hashPin,
@@ -516,6 +522,14 @@ interface AuthContextType {
   inspectQrLinkPayload: (qrPayload: string) => Promise<QrLinkInspectResult>;
   confirmQrLinkPayload: (qrPayload: string) => Promise<QrLinkConfirmResult>;
   cancelQrLinkByMobile: (qrPayload: string) => Promise<void>;
+  menderPlus: MenderPlusComputedState;
+  menderPlusServerStatus: MenderPlusStatusPayload | null;
+  refreshMenderPlusStatus: () => Promise<MenderPlusStatusPayload | null>;
+  claimMenderPlusTrial: () => Promise<MenderPlusStatusPayload>;
+  updateMenderPlusBadge: (params: {
+    badgeStyle?: MenderPlusBadgeStyle;
+    showBadge?: boolean;
+  }) => Promise<void>;
   logout: () => Promise<void>;
   deleteAccount: (params?: { password?: string; pin?: string }) => Promise<void>;
 }
@@ -553,6 +567,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pendingRecoveryRequests, setPendingRecoveryRequests] = useState<PendingRecoveryRequestItem[]>([]);
   const [profile, setProfile] = useState<UserPublic | null>(null);
   const [privateData, setPrivateData] = useState<UserPrivate | null>(null);
+  const [menderPlusServerStatus, setMenderPlusServerStatus] =
+    useState<MenderPlusStatusPayload | null>(null);
+  const [menderPlusTickMs, setMenderPlusTickMs] = useState<number>(() => Date.now());
   const [blocks, setBlocks] = useState<UserBlock[]>([]);
   const [subscriptions, setSubscriptions] = useState<Subscription[]>([]);
   const [connections, setConnections] = useState<UserConnection[]>([]);
@@ -3303,6 +3320,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         );
       } catch {
         // ignore
+      }
+      // Best-effort server 30-day free trial claim for newly onboarded Google/Phone accounts
+      try {
+        const tok = await auth.currentUser?.getIdToken().catch(() => '');
+        if (tok) {
+          const resp = await fetch(resolveApiUrl('/api/mender-plus/trial/claim'), {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${tok}`,
+            },
+            body: JSON.stringify({}),
+          });
+          if (resp.ok) {
+            const payload = (await resp.json()) as { status?: MenderPlusStatusPayload };
+            if (payload.status) {
+              setMenderPlusServerStatus(payload.status);
+              setProfile(prev =>
+                prev
+                  ? {
+                      ...prev,
+                      menderPlusStatus: payload.status!.status,
+                      menderPlusExpiresAtMs: payload.status!.expiresAtMs,
+                      menderPlusTrialUsed: payload.status!.trialUsed,
+                      menderPlusSource: payload.status!.source,
+                      menderPlusBadgeStyle: payload.status!.badgeStyle,
+                      menderPlusShowBadge: payload.status!.showBadge,
+                    }
+                  : prev
+              );
+            }
+          }
+        }
+      } catch {
+        // ignore if offline
       }
     } catch (err) {
       if (
@@ -6848,6 +6900,133 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const effectiveIsPinVerified = !requiresPinGate || isPinVerified;
 
+  useEffect(() => {
+    const timer = setInterval(() => setMenderPlusTickMs(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const applyServerStatusToProfile = useCallback(
+    (st: MenderPlusStatusPayload) => {
+      setMenderPlusServerStatus(st);
+      setProfile(prev =>
+        prev && prev.uid === st.uid
+          ? {
+              ...prev,
+              menderPlusStatus: st.status,
+              menderPlusExpiresAtMs: st.expiresAtMs,
+              menderPlusTrialUsed: st.trialUsed,
+              menderPlusSource: st.source,
+              menderPlusBadgeStyle: st.badgeStyle,
+              menderPlusShowBadge: st.showBadge,
+            }
+          : prev
+      );
+      setPrivateData(prev =>
+        prev && prev.uid === st.uid
+          ? {
+              ...prev,
+              menderPlusTrialUsed: st.trialUsed,
+              menderPlusExpiresAtMs: st.expiresAtMs,
+              menderPlusSource: st.source,
+            }
+          : prev
+      );
+    },
+    []
+  );
+
+  const refreshMenderPlusStatus = useCallback(async (): Promise<MenderPlusStatusPayload | null> => {
+    if (!firebaseUser?.uid) return null;
+    try {
+      const headers = await getSyncAuthHeader();
+      if (!headers.Authorization) return null;
+      const res = await fetch(resolveApiUrl('/api/mender-plus/status'), {
+        method: 'GET',
+        headers,
+      });
+      if (!res.ok) return null;
+      const data = (await res.json()) as { status?: MenderPlusStatusPayload };
+      if (data.status) {
+        applyServerStatusToProfile(data.status);
+        return data.status;
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }, [firebaseUser?.uid, getSyncAuthHeader, applyServerStatusToProfile]);
+
+  useEffect(() => {
+    if (!firebaseUser?.uid || !profile?.uid) {
+      setMenderPlusServerStatus(null);
+      return;
+    }
+    void refreshMenderPlusStatus();
+  }, [firebaseUser?.uid, profile?.uid, refreshMenderPlusStatus]);
+
+  const claimMenderPlusTrial = useCallback(async (): Promise<MenderPlusStatusPayload> => {
+    const headers = await getSyncAuthHeader();
+    if (!headers.Authorization) {
+      throw new Error('Требуется авторизация для активации пробного периода');
+    }
+    const res = await fetch(resolveApiUrl('/api/mender-plus/trial/claim'), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        ...headers,
+      },
+      body: JSON.stringify({}),
+    });
+    const data = (await res.json()) as { error?: string; status?: MenderPlusStatusPayload };
+    if (!res.ok || !data.status) {
+      throw new Error(data.error || 'Не удалось активировать пробный период');
+    }
+    applyServerStatusToProfile(data.status);
+    return data.status;
+  }, [getSyncAuthHeader, applyServerStatusToProfile]);
+
+  const updateMenderPlusBadge = useCallback(
+    async (params: { badgeStyle?: MenderPlusBadgeStyle; showBadge?: boolean }) => {
+      const headers = await getSyncAuthHeader();
+      if (!headers.Authorization) {
+        throw new Error('Требуется авторизация');
+      }
+      const res = await fetch(resolveApiUrl('/api/mender-plus/badge'), {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...headers,
+        },
+        body: JSON.stringify(params),
+      });
+      const data = (await res.json()) as { error?: string; status?: MenderPlusStatusPayload };
+      if (!res.ok || !data.status) {
+        throw new Error(data.error || 'Не удалось обновить оформление звёздочки');
+      }
+      applyServerStatusToProfile(data.status);
+    },
+    [getSyncAuthHeader, applyServerStatusToProfile]
+  );
+
+  const menderPlus = useMemo(() => {
+    const mergedPub: Partial<UserPublic> | null = profile
+      ? {
+          ...profile,
+          ...(menderPlusServerStatus && menderPlusServerStatus.uid === profile.uid
+            ? {
+                menderPlusStatus: menderPlusServerStatus.status,
+                menderPlusExpiresAtMs: menderPlusServerStatus.expiresAtMs,
+                menderPlusTrialUsed: menderPlusServerStatus.trialUsed,
+                menderPlusSource: menderPlusServerStatus.source,
+                menderPlusBadgeStyle: menderPlusServerStatus.badgeStyle,
+                menderPlusShowBadge: menderPlusServerStatus.showBadge,
+              }
+            : {}),
+        }
+      : null;
+    return getMenderPlusState(mergedPub, privateData, menderPlusTickMs);
+  }, [profile, privateData, menderPlusServerStatus, menderPlusTickMs]);
+
   return (
     <AuthContext.Provider
       value={{
@@ -6942,6 +7121,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         inspectQrLinkPayload,
         confirmQrLinkPayload,
         cancelQrLinkByMobile,
+        menderPlus,
+        menderPlusServerStatus,
+        refreshMenderPlusStatus,
+        claimMenderPlusTrial,
+        updateMenderPlusBadge,
         logout,
         deleteAccount,
       }}

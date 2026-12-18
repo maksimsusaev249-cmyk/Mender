@@ -20,6 +20,12 @@
         "privacyFriends": { "type": "string", "enum": ["everyone", "friends", "friends_and_followers", "nobody"] },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
+        "menderPlusStatus": { "type": "string", "enum": ["free", "trial", "active", "expired"] },
+        "menderPlusExpiresAtMs": { "type": "integer" },
+        "menderPlusTrialUsed": { "type": "boolean" },
+        "menderPlusSource": { "type": "string", "enum": ["trial", "gift", "giveaway", "paid", "none"] },
+        "menderPlusBadgeStyle": { "type": "string", "enum": ["gold", "blue", "violet", "emerald", "ruby", "cosmic"] },
+        "menderPlusShowBadge": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -72,6 +78,12 @@
         "navButtonShape": { "type": "string", "maxLength": 32 },
         "navPlusStyle": { "type": "string", "maxLength": 32 },
         "quickReactions": { "type": "array" },
+        "menderPlusTrialUsed": { "type": "boolean" },
+        "menderPlusTrialStartedAtMs": { "type": "integer" },
+        "menderPlusExpiresAtMs": { "type": "integer" },
+        "menderPlusSource": { "type": "string", "enum": ["trial", "gift", "giveaway", "paid", "none"] },
+        "menderPlusCustomerId": { "type": "string", "maxLength": 128 },
+        "menderPlusLastPaymentId": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -414,6 +426,12 @@
         "transferFromOwnerId": { "type": "string", "maxLength": 128 },
         "transferTargetAdminUid": { "type": "string", "maxLength": 128 },
         "transferExpiresAtMs": { "type": "integer" },
+        "giftId": { "type": "string", "maxLength": 128 },
+        "giftDays": { "type": "integer" },
+        "giftRecipientId": { "type": "string", "maxLength": 128 },
+        "giveawayId": { "type": "string", "maxLength": 128 },
+        "giveawayWinnersCount": { "type": "integer" },
+        "giveawayDays": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -1310,6 +1328,134 @@
         "messageId", "threadId", "communityId", "senderId", "senderRole",
         "senderName", "senderAvatar", "content", "createdAt"
       ]
+    },
+    "MenderStory": {
+      "title": "MenderStory",
+      "description": "24-hour story published by a personal profile, channel, or community.",
+      "type": "object",
+      "properties": {
+        "storyId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerType": { "type": "string", "enum": ["user", "channel", "community"] },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorAvatar": { "type": "string", "maxLength": 2000 },
+        "targetName": { "type": "string", "maxLength": 100 },
+        "targetAvatar": { "type": "string", "maxLength": 2000 },
+        "mediaType": { "type": "string", "enum": ["video", "image"] },
+        "mediaUrl": { "type": "string", "maxLength": 800000 },
+        "caption": { "type": "string", "maxLength": 400 },
+        "durationSec": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "expiresAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["storyId", "ownerType", "ownerId", "authorId", "mediaType", "mediaUrl", "createdAtMs", "expiresAtMs", "createdAt", "updatedAt"]
+    },
+    "StoryHighlight": {
+      "title": "StoryHighlight",
+      "description": "Saved Highlights (Актуальное) collection for profiles, channels, and communities.",
+      "type": "object",
+      "properties": {
+        "highlightId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerType": { "type": "string", "enum": ["user", "channel", "community"] },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 60 },
+        "coverUrl": { "type": "string", "maxLength": 800000 },
+        "items": { "type": "array" },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAtMs": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["highlightId", "ownerType", "ownerId", "title", "items", "createdBy", "createdAtMs", "updatedAtMs", "createdAt", "updatedAt"]
+    },
+    "MenderPlusGift": {
+      "title": "MenderPlusGift",
+      "description": "Direct chat Mender+ subscription gift (7, 30, or 90 days).",
+      "type": "object",
+      "properties": {
+        "giftId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "senderId": { "type": "string", "maxLength": 128 },
+        "senderName": { "type": "string", "maxLength": 80 },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "recipientName": { "type": "string", "maxLength": 80 },
+        "durationDays": { "type": "integer" },
+        "status": { "type": "string", "enum": ["pending", "claimed", "cancelled"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAtMs": { "type": "integer" },
+        "claimedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["giftId", "chatId", "senderId", "recipientId", "durationDays", "status", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "MenderPlusGiveaway": {
+      "title": "MenderPlusGiveaway",
+      "description": "Server-fair Mender+ subscription giveaway in a group or channel.",
+      "type": "object",
+      "properties": {
+        "giveawayId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "chatType": { "type": "string", "enum": ["group", "channel"] },
+        "chatName": { "type": "string", "maxLength": 100 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 80 },
+        "durationDays": { "type": "integer" },
+        "winnersCount": { "type": "integer" },
+        "participantIds": { "type": "array" },
+        "winnerIds": { "type": "array" },
+        "winnerNames": { "type": "object" },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "endsAtMs": { "type": "integer" },
+        "createdAtMs": { "type": "integer" },
+        "drawnAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["giveawayId", "chatId", "chatType", "creatorId", "durationDays", "winnersCount", "participantIds", "winnerIds", "status", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "MenderPlusDailyQuota": {
+      "title": "MenderPlusDailyQuota",
+      "description": "Server-enforced daily video story publishing counter per user.",
+      "type": "object",
+      "properties": {
+        "quotaId": { "type": "string", "maxLength": 160 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "videoStoriesCount": { "type": "integer" },
+        "totalStoriesCount": { "type": "integer" },
+        "updatedAtMs": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["quotaId", "uid", "dateKey", "videoStoriesCount", "totalStoriesCount", "updatedAtMs", "updatedAt"]
+    },
+    "MenderPlusPayment": {
+      "title": "MenderPlusPayment",
+      "description": "Server-managed payment transaction record for Mender+.",
+      "type": "object",
+      "properties": {
+        "paymentId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "provider": { "type": "string", "enum": ["stripe", "yookassa"] },
+        "externalSessionId": { "type": "string", "maxLength": 256 },
+        "planDays": { "type": "integer" },
+        "amountMinor": { "type": "integer" },
+        "currency": { "type": "string", "maxLength": 8 },
+        "status": { "type": "string", "enum": ["pending", "paid", "failed", "cancelled"] },
+        "kind": { "type": "string", "enum": ["subscription", "gift"] },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "createdAtMs": { "type": "integer" },
+        "paidAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["paymentId", "uid", "provider", "planDays", "amountMinor", "currency", "status", "kind", "createdAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -1512,6 +1658,30 @@
     "/qr_link_sessions/{sessionId}": {
       "schema": "QrLinkSession",
       "description": "Server-only ephemeral QR link sessions managed exclusively by server REST APIs."
+    },
+    "/mender_stories/{storyId}": {
+      "schema": "MenderStory",
+      "description": "24-hour video and image stories for personal profiles, channels, and communities."
+    },
+    "/mender_highlights/{highlightId}": {
+      "schema": "StoryHighlight",
+      "description": "Saved story Highlights (Актуальное) for personal profiles, channels, and communities."
+    },
+    "/mender_plus_gifts/{giftId}": {
+      "schema": "MenderPlusGift",
+      "description": "Direct chat Mender+ gifts (7, 30, or 90 days)."
+    },
+    "/mender_plus_giveaways/{giveawayId}": {
+      "schema": "MenderPlusGiveaway",
+      "description": "Server-fair Mender+ subscription giveaways for groups and channels."
+    },
+    "/mender_plus_daily_quotas/{quotaId}": {
+      "schema": "MenderPlusDailyQuota",
+      "description": "Server-only daily video story usage counters."
+    },
+    "/mender_plus_payments/{paymentId}": {
+      "schema": "MenderPlusPayment",
+      "description": "Server-managed Mender+ payment transactions."
     }
   }
 }

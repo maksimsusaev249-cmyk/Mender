@@ -31,6 +31,8 @@ import { StickerStudioModal } from '../chats/StickerStudioModal';
 import { renderRichText } from '../../utils/richText';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
+import { StoriesStrip } from '../stories/StoriesAndHighlights';
 import { useCommunities } from '../../context/CommunityContext';
 import {
   OFFICIAL_MENDER_COMMUNITY_ID,
@@ -419,6 +421,9 @@ export const SocialFeed: React.FC = () => {
           </button>
         </div>
 
+        {/* Истории пользователей, каналов и сообществ */}
+        <StoriesStrip title="Истории" className="mb-3" />
+
         {/* Объединённый блок «Что нового (+)»: текст + папка + фото/видео */}
         <div className="mb-3">
           <WhatsNewComposer />
@@ -494,8 +499,12 @@ export const SocialFeed: React.FC = () => {
                         className="w-10 h-10 rounded-full object-cover shrink-0"
                       />
                       <div className="min-w-0">
-                        <h4 className="text-sm font-semibold text-[#2A5885] hover:underline truncate">
-                          {post.authorName}
+                        <h4 className="text-sm font-semibold text-[#2A5885] hover:underline flex items-center gap-1 min-w-0">
+                          <span className="truncate">{post.authorName}</span>
+                          <MenderPlusBadge
+                            user={userById.get(post.authorId) || (post.authorId === profile?.uid ? profile : undefined)}
+                            size="xs"
+                          />
                         </h4>
                         <p className="text-xs text-[#818C99] truncate">
                           {formatTime(post.createdAt)}
@@ -732,10 +741,14 @@ export const SocialFeed: React.FC = () => {
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       <span
                                         onClick={() => openUserProfile(comment.authorId)}
-                                        className="font-semibold text-[#2A5885] hover:underline cursor-pointer truncate"
+                                        className="font-semibold text-[#2A5885] hover:underline cursor-pointer truncate inline-flex items-center gap-1"
                                         title={`Открыть профиль ${comment.authorName}`}
                                       >
-                                        {comment.authorName}
+                                        <span className="truncate">{comment.authorName}</span>
+                                        <MenderPlusBadge
+                                          user={userById.get(comment.authorId) || (comment.authorId === profile?.uid ? profile : undefined)}
+                                          size="xs"
+                                        />
                                       </span>
                                       {comment.replyToAuthorName && (
                                         <span className="text-[10px] text-[#0077FF] bg-[#EBF3FF] px-1.5 py-0.5 rounded font-medium truncate">

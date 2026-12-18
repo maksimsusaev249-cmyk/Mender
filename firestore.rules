@@ -195,7 +195,10 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'uid', 'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
         'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends',
-        'followersCount', 'followingCount', 'createdAt', 'updatedAt'
+        'followersCount', 'followingCount',
+        'menderPlusStatus', 'menderPlusExpiresAtMs', 'menderPlusTrialUsed',
+        'menderPlusSource', 'menderPlusBadgeStyle', 'menderPlusShowBadge',
+        'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
       && isOwner(data.uid)
@@ -213,6 +216,12 @@ service cloud.firestore {
       && (!('privacyFriends' in data) || (data.privacyFriends is string && data.privacyFriends.size() <= 30 && data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody']))
       && data.followersCount is int && data.followersCount >= 0
       && data.followingCount is int && data.followingCount >= 0
+      && (!('menderPlusStatus' in data) || (data.menderPlusStatus is string && data.menderPlusStatus in ['free', 'trial', 'active', 'expired']))
+      && (!('menderPlusExpiresAtMs' in data) || (data.menderPlusExpiresAtMs is int && data.menderPlusExpiresAtMs >= 0))
+      && (!('menderPlusTrialUsed' in data) || data.menderPlusTrialUsed is bool)
+      && (!('menderPlusSource' in data) || (data.menderPlusSource is string && data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none']))
+      && (!('menderPlusBadgeStyle' in data) || (data.menderPlusBadgeStyle is string && data.menderPlusBadgeStyle in ['gold', 'blue', 'violet', 'emerald', 'ruby', 'cosmic']))
+      && (!('menderPlusShowBadge' in data) || data.menderPlusShowBadge is bool)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -326,6 +335,8 @@ service cloud.firestore {
         'pinFailedAttempts', 'pinLockoutUntilMs',
         'navOrder', 'navButtonShape', 'navPlusStyle',
         'quickReactions',
+        'menderPlusTrialUsed', 'menderPlusTrialStartedAtMs', 'menderPlusExpiresAtMs',
+        'menderPlusSource', 'menderPlusCustomerId', 'menderPlusLastPaymentId',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.uid)
@@ -357,6 +368,12 @@ service cloud.firestore {
       && (!('navButtonShape' in data) || (data.navButtonShape is string && data.navButtonShape.size() <= 32))
       && (!('navPlusStyle' in data) || (data.navPlusStyle is string && data.navPlusStyle.size() <= 32))
       && (!('quickReactions' in data) || (data.quickReactions is list && data.quickReactions.size() <= 16 && (data.quickReactions.size() == 0 || (data.quickReactions[0] is string && data.quickReactions[0].size() <= 16))))
+      && (!('menderPlusTrialUsed' in data) || data.menderPlusTrialUsed is bool)
+      && (!('menderPlusTrialStartedAtMs' in data) || (data.menderPlusTrialStartedAtMs is int && data.menderPlusTrialStartedAtMs >= 0))
+      && (!('menderPlusExpiresAtMs' in data) || (data.menderPlusExpiresAtMs is int && data.menderPlusExpiresAtMs >= 0))
+      && (!('menderPlusSource' in data) || (data.menderPlusSource is string && data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none']))
+      && (!('menderPlusCustomerId' in data) || (data.menderPlusCustomerId is string && data.menderPlusCustomerId.size() <= 128))
+      && (!('menderPlusLastPaymentId' in data) || (data.menderPlusLastPaymentId is string && data.menderPlusLastPaymentId.size() <= 128))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -623,6 +640,8 @@ service cloud.firestore {
         'deletedForUserIds',
         'transferId', 'transferChatId', 'transferChatName', 'transferChatType',
         'transferFromOwnerId', 'transferTargetAdminUid', 'transferExpiresAtMs',
+        'giftId', 'giftDays', 'giftRecipientId',
+        'giveawayId', 'giveawayWinnersCount', 'giveawayDays',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.messageId)
@@ -655,6 +674,12 @@ service cloud.firestore {
       && (!('transferFromOwnerId' in data) || isValidId(data.transferFromOwnerId))
       && (!('transferTargetAdminUid' in data) || isValidId(data.transferTargetAdminUid))
       && (!('transferExpiresAtMs' in data) || (data.transferExpiresAtMs is int && data.transferExpiresAtMs > 0))
+      && (!('giftId' in data) || isValidId(data.giftId))
+      && (!('giftDays' in data) || (data.giftDays is int && data.giftDays in [7, 30, 90]))
+      && (!('giftRecipientId' in data) || isValidId(data.giftRecipientId))
+      && (!('giveawayId' in data) || isValidId(data.giveawayId))
+      && (!('giveawayWinnersCount' in data) || (data.giveawayWinnersCount is int && data.giveawayWinnersCount >= 1 && data.giveawayWinnersCount <= 50))
+      && (!('giveawayDays' in data) || (data.giveawayDays is int && data.giveawayDays in [7, 30, 90]))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -1410,6 +1435,10 @@ service cloud.firestore {
         && incoming().uid == userId
         && incoming().followersCount == 0
         && incoming().followingCount == 0
+        && (!('menderPlusStatus' in incoming()) || incoming().menderPlusStatus == 'free')
+        && (!('menderPlusExpiresAtMs' in incoming()) || incoming().menderPlusExpiresAtMs == 0)
+        && (!('menderPlusTrialUsed' in incoming()) || incoming().menderPlusTrialUsed == false)
+        && (!('menderPlusSource' in incoming()) || incoming().menderPlusSource == 'none')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -1424,6 +1453,10 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
               'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends', 'updatedAt'
+            ])
+            ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'menderPlusBadgeStyle', 'menderPlusShowBadge', 'updatedAt'
             ])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isPrivateAccount', 'updatedAt'])
@@ -1852,6 +1885,12 @@ service cloud.firestore {
         && isOwner(userId)
         && isValidUserPrivate(incoming())
         && incoming().uid == userId
+        && !('menderPlusTrialUsed' in incoming())
+        && !('menderPlusTrialStartedAtMs' in incoming())
+        && !('menderPlusExpiresAtMs' in incoming())
+        && !('menderPlusSource' in incoming())
+        && !('menderPlusCustomerId' in incoming())
+        && !('menderPlusLastPaymentId' in incoming())
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
@@ -3652,6 +3691,65 @@ service cloud.firestore {
             && isChatStaff(existing().chatId)
           )
         );
+    }
+
+    match /mender_stories/{storyId} {
+      allow get: if isSignedIn() && isValidId(storyId);
+      allow list: if isSignedIn() && existing().ownerType in ['user', 'channel', 'community'];
+      allow create: if false;
+      allow update: if false;
+      allow delete: if isVerified() && isValidId(storyId) && isOwner(existing().authorId);
+    }
+
+    match /mender_highlights/{highlightId} {
+      allow get: if isSignedIn() && isValidId(highlightId);
+      allow list: if isSignedIn() && existing().ownerType in ['user', 'channel', 'community'];
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /mender_plus_gifts/{giftId} {
+      allow get: if isSignedIn()
+        && isValidId(giftId)
+        && (
+          resource == null
+          || isOwner(existing().senderId)
+          || isOwner(existing().recipientId)
+        );
+      allow list: if isSignedIn()
+        && (isOwner(existing().senderId) || isOwner(existing().recipientId));
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /mender_plus_giveaways/{giveawayId} {
+      allow get: if isSignedIn() && isValidId(giveawayId);
+      allow list: if isSignedIn() && existing().status in ['active', 'completed'];
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /mender_plus_daily_quotas/{quotaId} {
+      allow get: if isSignedIn()
+        && isValidCompositeId(quotaId)
+        && (resource == null || isOwner(existing().uid));
+      allow list: if false;
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    match /mender_plus_payments/{paymentId} {
+      allow get: if isSignedIn()
+        && isValidId(paymentId)
+        && (resource == null || isOwner(existing().uid));
+      allow list: if isSignedIn() && isOwner(existing().uid);
+      allow create: if false;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

@@ -48,6 +48,7 @@ import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { MediaLightbox } from '../common/MediaLightbox';
 import { ClientMediaMessage } from '../chats/ClientMediaMessage';
 import { ClientDialogComposer, ClientDialogSendPayload } from '../chats/ClientDialogComposer';
+import { StoriesStrip, HighlightsStrip } from '../stories/StoriesAndHighlights';
 
 interface CommunityPageProps {
   onBack: () => void;
@@ -73,7 +74,7 @@ const ROLE_LABELS: Record<CommunityRole, string> = {
 };
 
 export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
-  const { firebaseUser } = useAuth();
+  const { firebaseUser, menderPlus } = useAuth();
   const {
     categories,
     selectedCommunity,
@@ -983,6 +984,30 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
       {/* TAB: FEED or ANNOUNCEMENTS */}
       {(tab === 'feed' || tab === 'announcements') && (
         <div className="space-y-3">
+          {/* Истории и Актуальное сообщества */}
+          {tab === 'feed' && (
+            <div className="space-y-2.5">
+              <StoriesStrip
+                ownerType="community"
+                ownerId={selectedCommunity.communityId}
+                ownerName={selectedCommunity.name}
+                canPublish={Boolean(isOwner && menderPlus.isActive)}
+                publishBlockedReason={
+                  isOwner && !menderPlus.isActive
+                    ? 'Публикация историй от имени сообщества доступна владельцу с Mender+'
+                    : undefined
+                }
+                title="Истории сообщества"
+              />
+              <HighlightsStrip
+                ownerType="community"
+                ownerId={selectedCommunity.communityId}
+                ownerName={selectedCommunity.name}
+                canEdit={Boolean(isOwner && menderPlus.isActive)}
+              />
+            </div>
+          )}
+
           {/* Community Folders Bar */}
           {(selectedFolders.length > 0 || isStaff) && (
             <div className="bg-white border border-[#ECEFF4] rounded-2xl p-3 space-y-2.5">

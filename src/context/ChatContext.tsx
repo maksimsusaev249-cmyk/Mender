@@ -535,6 +535,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     getSyncAuthHeader,
     isEmailVerificationPending,
     verifySecurityPinAction,
+    menderPlus,
   } = useAuth();
   const hasCloudAuth = Boolean(
     isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
@@ -6588,6 +6589,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const existingListForEmoji = normalizedMap[cleanEmoji] || [];
     const hasMyEmojiReaction = existingListForEmoji.includes(myActorUid);
+
+    if (!hasMyEmojiReaction) {
+      const myDistinctReactionsCount = Object.values(normalizedMap).filter(list =>
+        Array.isArray(list) && list.includes(myActorUid)
+      ).length;
+      const myReactionLimit = menderPlus?.reactionLimit ?? 1;
+      if (myDistinctReactionsCount >= myReactionLimit) {
+        throw new Error(
+          menderPlus?.isActive
+            ? `С Mender+ можно поставить до ${myReactionLimit} разных реакций на одно сообщение`
+            : 'На бесплатном тарифе можно поставить только 1 реакцию на сообщение (с Mender+ — до 3)'
+        );
+      }
+    }
 
     if (targetChatObj.type === 'group' || targetChatObj.type === 'channel') {
       const policy = resolveAvailableReactionsForChat(DEFAULT_QUICK_REACTIONS, targetChatObj);

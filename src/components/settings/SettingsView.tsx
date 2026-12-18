@@ -62,7 +62,12 @@ import {
   RefreshCw,
   Menu,
   Smile,
+  Star,
 } from 'lucide-react';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
+import { MenderPlusSettingsPanel } from './MenderPlusSettingsPanel';
+import { HighlightsStrip } from '../stories/StoriesAndHighlights';
+import { formatMenderPlusRemaining } from '../../utils/menderPlus';
 import {
   CALL_RINGTONES,
   NOTIFICATION_TONES,
@@ -191,6 +196,7 @@ export const SettingsView: React.FC = () => {
     subscribeBackAndBefriend,
     declineFriendRequest,
     removeFriend,
+    menderPlus,
   } = useAuth();
   const {
     usersDirectory,
@@ -288,6 +294,7 @@ export const SettingsView: React.FC = () => {
   const [settingsSubTab, setSettingsSubTab] = useState<
     | 'menu'
     | 'profile'
+    | 'mender_plus'
     | 'appearance'
     | 'quick_reactions'
     | 'buttons'
@@ -1202,6 +1209,12 @@ export const SettingsView: React.FC = () => {
                       <h1 className="text-lg font-bold text-[#19191A] truncate">
                         {profile?.displayName || 'Пользователь'}
                       </h1>
+                      <MenderPlusBadge
+                        active={menderPlus.isActive}
+                        badgeStyle={menderPlus.badgeStyle}
+                        user={{ ...profile, menderPlusShowBadge: menderPlus.showBadge }}
+                        size="md"
+                      />
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#E8F9E8] text-[#2E7D32] text-[10px] font-semibold">
                         <span className="w-1.5 h-1.5 rounded-full bg-[#4BB34B]" />
                         в сети
@@ -1306,6 +1319,18 @@ export const SettingsView: React.FC = () => {
               </div>
               </div>
             </div>
+
+            {/* Актуальное (Highlights) личного профиля */}
+            {profile?.uid && (
+              <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 shadow-xs">
+                <HighlightsStrip
+                  ownerType="user"
+                  ownerId={profile.uid}
+                  ownerName={profile.displayName}
+                  canEdit={menderPlus.isActive}
+                />
+              </div>
+            )}
 
             {/* Блок «Что у вас нового?» (текст + выбор папки + до 9 фото/видео: Карусель или Сетка) */}
             <WhatsNewComposer
@@ -1876,8 +1901,14 @@ export const SettingsView: React.FC = () => {
                     </div>
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="text-sm font-bold text-[#19191A] truncate">
-                      {profile?.displayName || 'Пользователь'}
+                    <div className="text-sm font-bold text-[#19191A] truncate flex items-center gap-1.5">
+                      <span className="truncate">{profile?.displayName || 'Пользователь'}</span>
+                      <MenderPlusBadge
+                        active={menderPlus.isActive}
+                        badgeStyle={menderPlus.badgeStyle}
+                        user={{ ...profile, menderPlusShowBadge: menderPlus.showBadge }}
+                        size="sm"
+                      />
                     </div>
                     <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
                     <div className="text-[11px] text-[#0077FF] font-semibold mt-1">
@@ -1899,6 +1930,17 @@ export const SettingsView: React.FC = () => {
                       subtitle: 'Имя, @username, фото и описание',
                       icon: User,
                       color: 'bg-[#0077FF]/12 text-[#0077FF]',
+                    },
+                    {
+                      id: 'mender_plus' as const,
+                      title: 'Mender+ ⭐',
+                      subtitle: menderPlus.isActive
+                        ? `${menderPlus.isTrial ? 'Пробный период' : 'Активна'} · ${formatMenderPlusRemaining(menderPlus)}`
+                        : menderPlus.canClaimTrial
+                        ? '30 дней бесплатно без карты'
+                        : 'Бесплатный тариф · Подробнее',
+                      icon: Star,
+                      color: 'bg-amber-500/15 text-amber-600',
                     },
                     {
                       id: 'appearance' as const,
@@ -2040,6 +2082,7 @@ export const SettingsView: React.FC = () => {
                 <div className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
                   {[
                     { id: 'profile' as const, label: 'Профиль' },
+                    { id: 'mender_plus' as const, label: 'Mender+ ⭐' },
                     { id: 'appearance' as const, label: 'Темы' },
                     { id: 'quick_reactions' as const, label: 'Реакции' },
                     { id: 'buttons' as const, label: 'Кнопки' },
@@ -2063,6 +2106,9 @@ export const SettingsView: React.FC = () => {
                     </button>
                   ))}
                 </div>
+
+                {/* КАТЕГОРИЯ MENDER+ ⭐ */}
+                {activeDesktopSettingsTab === 'mender_plus' && <MenderPlusSettingsPanel />}
 
                 {/* КАТЕГОРИЯ 1: ПРОФИЛЬ И ДАННЫЕ */}
                 {activeDesktopSettingsTab === 'profile' && (

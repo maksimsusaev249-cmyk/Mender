@@ -22,6 +22,8 @@ import {
 import { Post, PostComment, Chat, UserConnection, FriendsPrivacyLevel } from '../../types';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { Avatar } from '../common/Avatar';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
+import { HighlightsStrip } from '../stories/StoriesAndHighlights';
 
 export const UserProfileModal: React.FC = () => {
   const {
@@ -59,6 +61,7 @@ export const UserProfileModal: React.FC = () => {
     cancelFriendRequest,
     removeFriend,
     fetchUserConnections,
+    menderPlus,
   } = useAuth();
 
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
@@ -319,8 +322,9 @@ export const UserProfileModal: React.FC = () => {
 
                 <div className="text-center sm:text-left min-w-0 flex-1">
                   <div className="flex items-center justify-center sm:justify-start gap-2 flex-wrap">
-                    <h1 className="text-lg font-bold text-[#19191A] truncate">
-                      {viewedUserProfile.displayName}
+                    <h1 className="text-lg font-bold text-[#19191A] truncate inline-flex items-center gap-1.5">
+                      <span className="truncate">{viewedUserProfile.displayName}</span>
+                      <MenderPlusBadge user={viewedUserProfile} size="sm" />
                     </h1>
                     {viewedUserProfile.isPrivateAccount && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
@@ -540,6 +544,14 @@ export const UserProfileModal: React.FC = () => {
             </div>
           ) : (
             <>
+              {/* Актуальное (Highlights) */}
+              <HighlightsStrip
+                ownerType="user"
+                ownerId={viewedUserProfile.uid}
+                ownerName={viewedUserProfile.displayName}
+                canEdit={isMe && menderPlus.isActive}
+              />
+
               {/* Folders Strip */}
               <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-2.5 shadow-xs">
                 <div className="text-xs font-semibold text-[#818C99] flex items-center gap-1.5">

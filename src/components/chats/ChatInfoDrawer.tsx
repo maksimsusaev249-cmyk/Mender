@@ -45,6 +45,8 @@ import { Chat, ChatInvite, ChatJoinRequest, ChatMember, Message, UserPublic, Vis
 import { getSyncCachedMediaUrl, resolvePlayableMediaUrl } from '../../utils/media';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { LeaveChatModal } from './LeaveChatModal';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
+import { StoriesStrip, HighlightsStrip } from '../stories/StoriesAndHighlights';
 import QRCode from 'qrcode';
 import { auth } from '../../firebase';
 import { useAuth } from '../../context/AuthContext';
@@ -145,7 +147,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   onRemoveMember,
   initialModal = null,
 }) => {
-  const { profile: myProfile, isCloudSession, isEmailVerificationPending } = useAuth();
+  const { profile: myProfile, isCloudSession, isEmailVerificationPending, menderPlus } = useAuth();
   const hasCloudAuth = Boolean(isCloudSession && !isEmailVerificationPending && auth.currentUser);
 
   const [drawerTab, setDrawerTab] = useState<'overview' | 'media'>('overview');
@@ -956,7 +958,12 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
               />
             </div>
             <div className="min-w-0 flex-1">
-              <h4 className="text-base font-bold text-[#19191A] truncate">{activeChat.name}</h4>
+              <h4 className="text-base font-bold text-[#19191A] truncate flex items-center gap-1.5">
+                <span className="truncate">{activeChat.name}</span>
+                {isDirectChat && !isSystemChat && otherUser && (
+                  <MenderPlusBadge user={otherUser} size="xs" />
+                )}
+              </h4>
               {groupAvatarError && (
                 <div className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 px-2 py-0.5 rounded-md mt-1">
                   {groupAvatarError}
@@ -1196,6 +1203,30 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
             </div>
           ) : (
             <>
+              {/* Истории и Актуальное канала */}
+              {isChannelChat && !isSystemChat && (
+                <div className="space-y-2.5">
+                  <StoriesStrip
+                    ownerType="channel"
+                    ownerId={activeChat.chatId}
+                    ownerName={activeChat.name}
+                    canPublish={Boolean(myUid && activeChat.ownerId === myUid && menderPlus.isActive)}
+                    publishBlockedReason={
+                      myUid && activeChat.ownerId === myUid && !menderPlus.isActive
+                        ? 'Публикация историй от имени канала доступна владельцу с Mender+'
+                        : undefined
+                    }
+                    title="Истории канала"
+                  />
+                  <HighlightsStrip
+                    ownerType="channel"
+                    ownerId={activeChat.chatId}
+                    ownerName={activeChat.name}
+                    canEdit={Boolean(myUid && activeChat.ownerId === myUid && menderPlus.isActive)}
+                  />
+                </div>
+              )}
+
               {/* Unified Management Card for Groups & Channels (Owner, Admin, Moderator) */}
               {activeChat.type !== 'direct' && !isSystemChat && (
                 <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">

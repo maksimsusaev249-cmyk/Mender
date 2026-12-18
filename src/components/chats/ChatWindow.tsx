@@ -57,6 +57,8 @@ import {
   UserCheck,
   RefreshCw,
   Lock,
+  Gift,
+  Trophy,
 } from 'lucide-react';
 import { resolveApiUrl } from '../../utils/api';
 import { auth, db } from '../../firebase';
@@ -68,7 +70,9 @@ import { StickerStudioModal } from './StickerStudioModal';
 import { ChatInfoDrawer } from './ChatInfoDrawer';
 import { LeaveChatModal } from './LeaveChatModal';
 import { ClientDialogWindow } from './ClientDialogWindow';
+import { SendGiftModal, CreateGiveawayModal, MenderPlusInteractiveCard } from './GiftAndGiveawayModals';
 import { Avatar } from '../common/Avatar';
+import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
@@ -90,7 +94,7 @@ import {
   submitInviteJoinOrRequest,
   updateChatAccessSettings,
 } from '../../utils/chatInvites';
-import { Message, Chat, ChatJoinRequest } from '../../types';
+import { Message, Chat, ChatJoinRequest, MenderPlusGift, MenderPlusGiveaway } from '../../types';
 import {
   getMessageReactionSummary,
   loadQuickReactions,
@@ -227,6 +231,7 @@ export const ChatWindow: React.FC = () => {
     unblockUser,
     isUserBlocked,
     submitReport,
+    getSyncAuthHeader,
   } = useAuth();
   const { activeClientDialog } = useCommunities();
 
@@ -312,6 +317,12 @@ export const ChatWindow: React.FC = () => {
   const [togglingJoinByReq, setTogglingJoinByReq] = useState(false);
   const [publicRequestSending, setPublicRequestSending] = useState(false);
   const [publicRequestStatusMsg, setPublicRequestStatusMsg] = useState<string | null>(null);
+
+  // Mender+ Gifts & Giveaways state
+  const [showGiftModal, setShowGiftModal] = useState(false);
+  const [showGiveawayModal, setShowGiveawayModal] = useState(false);
+  const [giftsMap, setGiftsMap] = useState<Record<string, MenderPlusGift>>({});
+  const [giveawaysMap, setGiveawaysMap] = useState<Record<string, MenderPlusGiveaway>>({});
 
   // Scroll-to-bottom & Drag-drop
   const [showScrollBottom, setShowScrollBottom] = useState(false);
@@ -698,6 +709,56 @@ export const ChatWindow: React.FC = () => {
       setPinnedMessageId(activeChat.pinnedMessageId || null);
     }
   }, [activeChat?.chatId, activeChat?.pinnedMessageId]);
+
+  const interactiveMessagesCount = useMemo(
+    () => messages.filter(m => Boolean(m.giftId || m.giveawayId)).length,
+    [messages]
+  );
+
+  const refreshMenderPlusInteractive = useCallback(async () => {
+    if (!activeChat?.chatId || !profile?.uid) return;
+    try {
+      const headers = await getSyncAuthHeader();
+      if (!headers.Authorization) return;
+      if (activeChat.type === 'direct') {
+        const res = await fetch(
+          resolveApiUrl(`/api/mender-plus/gifts/list?chatId=${encodeURIComponent(activeChat.chatId)}`),
+          { headers }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { gifts?: MenderPlusGift[] };
+          const nextMap: Record<string, MenderPlusGift> = {};
+          for (const g of data.gifts || []) {
+            nextMap[g.giftId] = g;
+          }
+          setGiftsMap(nextMap);
+        }
+      } else {
+        const res = await fetch(
+          resolveApiUrl(`/api/mender-plus/giveaways/list?chatId=${encodeURIComponent(activeChat.chatId)}`),
+          { headers }
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { giveaways?: MenderPlusGiveaway[] };
+          const nextMap: Record<string, MenderPlusGiveaway> = {};
+          for (const g of data.giveaways || []) {
+            nextMap[g.giveawayId] = g;
+          }
+          setGiveawaysMap(nextMap);
+        }
+      }
+    } catch {
+      // ignore transient network errors
+    }
+  }, [activeChat?.chatId, activeChat?.type, profile?.uid, getSyncAuthHeader]);
+
+  useEffect(() => {
+    setGiftsMap({});
+    setGiveawaysMap({});
+    if (activeChat?.chatId) {
+      void refreshMenderPlusInteractive();
+    }
+  }, [activeChat?.chatId, interactiveMessagesCount, refreshMenderPlusInteractive]);
 
   useEffect(() => {
     if (!showHeaderMenu) {
@@ -1786,6 +1847,9 @@ export const ChatWindow: React.FC = () => {
           >
             <h3 className="text-sm font-bold text-[#18191C] group-hover:text-[#0077FF] flex items-center gap-1.5 truncate transition-colors">
               <span className="truncate">{activeChat.name}</span>
+              {!isSystemChat && activeChat.type === 'direct' && otherUser && (
+                <MenderPlusBadge user={otherUser} size="xs" />
+              )}
               {isSystemChat && <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
               {activeChat.isPinned && <Pin className="w-3 h-3 text-[#0077FF] shrink-0" />}
             </h3>
@@ -1904,6 +1968,30 @@ export const ChatWindow: React.FC = () => {
                 <Video className="w-4 h-4" />
               </button>
             </>
+          )}
+
+          {!isSystemChat && activeChat.type === 'direct' && otherUser && (
+            <button
+              type="button"
+              onClick={() => setShowGiftModal(true)}
+              className="hidden sm:flex min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-amber-50 text-amber-600 transition-colors cursor-pointer items-center justify-center"
+              title="Подарить Mender+"
+              aria-label="Подарить Mender+"
+            >
+              <Gift className="w-4 h-4" />
+            </button>
+          )}
+
+          {!isSystemChat && activeChat.type !== 'direct' && isOwnerOrAdmin && (
+            <button
+              type="button"
+              onClick={() => setShowGiveawayModal(true)}
+              className="hidden sm:flex min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-violet-50 text-violet-600 transition-colors cursor-pointer items-center justify-center"
+              title="Розыгрыш Mender+"
+              aria-label="Розыгрыш Mender+"
+            >
+              <Trophy className="w-4 h-4" />
+            </button>
           )}
 
           {!isSystemChat && (
@@ -2079,6 +2167,36 @@ export const ChatWindow: React.FC = () => {
                       <Info className="w-4 h-4 text-[#0077FF] shrink-0" />
                       <span>Информация и медиа</span>
                     </button>
+
+                    {!isSystemChat && activeChat.type === 'direct' && otherUser && (
+                      <button
+                        type="button"
+                        disabled={headerMenuBusy}
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setShowGiftModal(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-amber-50 flex items-center gap-3 text-left text-xs font-semibold text-amber-700 cursor-pointer transition-colors"
+                      >
+                        <Gift className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span>Подарить Mender+</span>
+                      </button>
+                    )}
+
+                    {!isSystemChat && activeChat.type !== 'direct' && isOwnerOrAdmin && (
+                      <button
+                        type="button"
+                        disabled={headerMenuBusy}
+                        onClick={() => {
+                          setShowHeaderMenu(false);
+                          setShowGiveawayModal(true);
+                        }}
+                        className="w-full min-h-[40px] px-3 py-2 rounded-xl hover:bg-violet-50 flex items-center gap-3 text-left text-xs font-semibold text-violet-700 cursor-pointer transition-colors"
+                      >
+                        <Trophy className="w-4 h-4 text-violet-600 shrink-0" />
+                        <span>Розыгрыш Mender+</span>
+                      </button>
+                    )}
 
                     {!isSystemChat && (
                       <button
@@ -2555,9 +2673,10 @@ export const ChatWindow: React.FC = () => {
                           <button
                             type="button"
                             onClick={() => openUserProfile(msg.senderId)}
-                            className="text-[11px] font-semibold text-[#0077FF] hover:underline text-left cursor-pointer truncate max-w-[180px]"
+                            className="text-[11px] font-semibold text-[#0077FF] hover:underline text-left cursor-pointer truncate max-w-[180px] inline-flex items-center gap-1"
                           >
-                            {senderName}
+                            <span className="truncate">{senderName}</span>
+                            <MenderPlusBadge user={senderObj} size="xs" />
                           </button>
                           {senderTagLabel && (
                             <span
@@ -3022,6 +3141,15 @@ export const ChatWindow: React.FC = () => {
                               </div>
                             );
                           })()
+                        ) : (msg.giftId || msg.giveawayId) ? (
+                          <MenderPlusInteractiveCard
+                            msg={msg}
+                            myUid={profile?.uid || ''}
+                            isChatAdminOrOwner={isOwnerOrAdmin}
+                            giftsMap={giftsMap}
+                            giveawaysMap={giveawaysMap}
+                            onRefreshInteractive={() => void refreshMenderPlusInteractive()}
+                          />
                         ) : (
                           <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">
                             {renderHighlightedText(msg.content)}
@@ -4654,6 +4782,31 @@ export const ChatWindow: React.FC = () => {
             </div>
           </div>
         )}
+
+      {showGiftModal && activeChat.type === 'direct' && otherUser && (
+        <SendGiftModal
+          chatId={activeChat.chatId}
+          recipientId={otherUser.uid}
+          recipientName={otherUser.displayName}
+          onClose={() => setShowGiftModal(false)}
+          onSent={() => {
+            void refreshMenderPlusInteractive();
+            void refreshPageDataNow({ force: true });
+          }}
+        />
+      )}
+
+      {showGiveawayModal && activeChat.type !== 'direct' && (
+        <CreateGiveawayModal
+          chatId={activeChat.chatId}
+          chatName={activeChat.name}
+          onClose={() => setShowGiveawayModal(false)}
+          onCreated={() => {
+            void refreshMenderPlusInteractive();
+            void refreshPageDataNow({ force: true });
+          }}
+        />
+      )}
     </div>
   );
 };

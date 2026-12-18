@@ -82,6 +82,12 @@ export interface UserPublic {
   relationshipMode?: 'friends' | 'subscribers';
   followersCount: number;
   followingCount: number;
+  menderPlusStatus?: 'free' | 'trial' | 'active' | 'expired';
+  menderPlusExpiresAtMs?: number;
+  menderPlusTrialUsed?: boolean;
+  menderPlusSource?: 'trial' | 'gift' | 'giveaway' | 'paid' | 'none';
+  menderPlusBadgeStyle?: 'gold' | 'blue' | 'violet' | 'emerald' | 'ruby' | 'cosmic';
+  menderPlusShowBadge?: boolean;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -168,6 +174,12 @@ export interface UserPrivate {
   navButtonShape?: string;
   navPlusStyle?: string;
   quickReactions?: string[];
+  menderPlusTrialUsed?: boolean;
+  menderPlusTrialStartedAtMs?: number;
+  menderPlusExpiresAtMs?: number;
+  menderPlusSource?: 'trial' | 'gift' | 'giveaway' | 'paid' | 'none';
+  menderPlusCustomerId?: string;
+  menderPlusLastPaymentId?: string;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -362,6 +374,12 @@ export interface Message {
   transferFromOwnerId?: string;
   transferTargetAdminUid?: string;
   transferExpiresAtMs?: number;
+  giftId?: string;
+  giftDays?: number;
+  giftRecipientId?: string;
+  giveawayId?: string;
+  giveawayWinnersCount?: number;
+  giveawayDays?: number;
   createdAt?: any;
   updatedAt?: any;
 }
@@ -871,6 +889,113 @@ export interface CommunityAuditLog {
   details: string;
   createdAt?: any;
 }
+
+export type StoryOwnerType = 'user' | 'channel' | 'community';
+
+export interface StoryItem {
+  storyId: string;
+  ownerType: StoryOwnerType;
+  ownerId: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar: string;
+  authorBadgeStyle?: 'gold' | 'blue' | 'violet' | 'emerald' | 'ruby' | 'cosmic';
+  authorHasMenderPlus?: boolean;
+  targetName: string;
+  targetAvatar: string;
+  mediaType: 'video' | 'image';
+  mediaUrl: string;
+  caption: string;
+  durationSec: number;
+  createdAtMs: number;
+  expiresAtMs: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface StoryHighlightItem {
+  storyId: string;
+  mediaType: 'video' | 'image';
+  mediaUrl: string;
+  caption: string;
+  createdAtMs: number;
+}
+
+export interface StoryHighlight {
+  highlightId: string;
+  ownerType: StoryOwnerType;
+  ownerId: string;
+  title: string;
+  coverUrl: string;
+  items: StoryHighlightItem[];
+  createdBy: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface MenderPlusGift {
+  giftId: string;
+  chatId: string;
+  messageId: string;
+  senderId: string;
+  senderName: string;
+  recipientId: string;
+  recipientName: string;
+  durationDays: 7 | 30 | 90;
+  status: 'pending' | 'claimed' | 'cancelled';
+  note: string;
+  createdAtMs: number;
+  claimedAtMs?: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface MenderPlusGiveaway {
+  giveawayId: string;
+  chatId: string;
+  chatType: 'group' | 'channel';
+  chatName: string;
+  creatorId: string;
+  creatorName: string;
+  durationDays: 7 | 30 | 90;
+  winnersCount: number;
+  participantIds: string[];
+  winnerIds: string[];
+  winnerNames: Record<string, string>;
+  status: 'active' | 'completed';
+  messageId: string;
+  endsAtMs: number;
+  createdAtMs: number;
+  drawnAtMs?: number;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export interface MenderPlusStatusPayload {
+  uid: string;
+  isActive: boolean;
+  isTrial: boolean;
+  status: 'free' | 'trial' | 'active' | 'expired';
+  source: 'trial' | 'gift' | 'giveaway' | 'paid' | 'none';
+  expiresAtMs: number;
+  daysLeft: number;
+  trialUsed: boolean;
+  canClaimTrial: boolean;
+  badgeStyle: 'gold' | 'blue' | 'violet' | 'emerald' | 'ruby' | 'cosmic';
+  showBadge: boolean;
+  reactionLimit: number;
+  dailyVideoStoryLimit: number;
+  todayVideoStoriesUsed: number;
+  todayVideoStoriesRemaining: number;
+  billing: {
+    stripeConfigured: boolean;
+    yookassaConfigured: boolean;
+    anyConfigured: boolean;
+  };
+}
+
 
 
 
