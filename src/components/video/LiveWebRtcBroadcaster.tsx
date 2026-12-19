@@ -21,7 +21,7 @@ import {
   AlertCircle,
   Users,
 } from 'lucide-react';
-import { db } from '../../firebase';
+import { auth, db } from '../../firebase';
 import { LiveStreamViewer } from '../../types';
 import { getLiveRtcConfig, isViewerActive } from '../../utils/liveStream';
 
@@ -156,7 +156,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
 
   // Real WebRTC Signaling: answer viewer offers via Firestore
   useEffect(() => {
-    if (!isLive) {
+    if (!isLive || !auth.currentUser) {
       closeAllPeers();
       return;
     }
@@ -165,7 +165,9 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
       collection(db, 'live_streams', streamId, 'viewers'),
       where('streamId', '==', streamId)
     );
-    const unsub = onSnapshot(q, async snap => {
+    const unsub = onSnapshot(
+      q,
+      async snap => {
       const stream = localStreamRef.current;
       const activeIds = new Set<string>();
 
@@ -259,7 +261,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
         if (p.connectionState === 'connected') count += 1;
       });
       setConnectedPeersCount(count);
-    });
+    }, () => {});
 
     return () => unsub();
   }, [isLive, streamId, closeAllPeers]);

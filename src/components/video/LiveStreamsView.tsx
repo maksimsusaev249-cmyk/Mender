@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
   collection,
   deleteDoc,
@@ -22,7 +22,7 @@ import {
   Play,
   MessageSquare,
 } from 'lucide-react';
-import { db } from '../../firebase';
+import { auth, db } from '../../firebase';
 import { LiveStream, LiveStreamMessage, LiveStreamViewer } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeId } from '../../utils/crypto';
@@ -37,10 +37,42 @@ import { LiveWebRtcViewer } from './LiveWebRtcViewer';
 import { LiveStreamModal } from './LiveStreamModal';
 import { formatVideoDate } from './VideoCard';
 
+function getLocalStreamsKey(uid: string): string {
+  return `mender_local_live_streams_v1_${uid}`;
+}
+
+function getLocalChatKey(streamId: string): string {
+  return `mender_local_live_chat_v1_${streamId}`;
+}
+
+function loadLocalStreams(uid: string): LiveStream[] {
+  try {
+    const raw = localStorage.getItem(getLocalStreamsKey(uid));
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalStreams(uid: string, streams: LiveStream[]): void {
+  try {
+    localStorage.setItem(getLocalStreamsKey(uid), JSON.stringify(streams));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export const LiveStreamsView: React.FC = () => {
   const { firebaseUser, profile, isCloudSession } = useAuth();
+  const hasCloudAuth = Boolean(
+    isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
+
   const [publicStreams, setPublicStreams] = useState<LiveStream[]>([]);
   const [myStreams, setMyStreams] = useState<LiveStream[]>([]);
+  const [localStreams, setLocalStreams] = useState<LiveStream[]>([]);
   const [selectedStreamId, setSelectedStreamId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [editingStream, setEditingStream] = useState<LiveStream | null>(null);
@@ -50,9 +82,31 @@ export const LiveStreamsView: React.FC = () => {
   const [chatText, setChatText] = useState('');
   const [sending, setSending] = useState(false);
 
-  // Subscribe to real public streams & user's own streams
+  // Load local streams when not in cloud mode
   useEffect(() => {
-    if (!firebaseUser?.uid || !isCloudSession) {
+    const uid = firebaseUser?.uid;
+    if (!uid || hasCloudAuth) {
+      setLocalStreams([]);
+      return;
+    }
+    setLocalStreams(loadLocalStreams(uid));
+  }, [firebaseUser?.uid, hasCloudAuth]);
+
+  const upsertLocalStream = useCallback(
+    (stream: LiveStream) => {
+      if (!firebaseUser?.uid) return;
+      setLocalStreams(prev => {
+        const next = [stream, ...prev.filter(s => s.streamId !== stream.streamId)];
+        saveLocalStreams(firebaseUser.uid, next);
+        return next;
+      });
+    },
+    [firebaseUser?.uid]
+  );
+
+  // Subscribe to real public streams & user's own streams in cloud mode
+  useEffect(() => {
+    if (!firebaseUser?.uid || !hasCloudAuth) {
       setPublicStreams([]);
       setMyStreams([]);
       return;
@@ -84,30 +138,46 @@ export const LiveStreamsView: React.FC = () => {
       unsubPub();
       unsubMy();
     };
-  }, [firebaseUser?.uid, isCloudSession]);
+  }, [firebaseUser?.uid, hasCloudAuth]);
 
   const allStreams = useMemo(() => {
     const map = new Map<string, LiveStream>();
-    publicStreams.forEach(s => map.set(s.streamId, s));
-    myStreams.forEach(s => map.set(s.streamId, s));
+    if (hasCloudAuth) {
+      publicStreams.forEach(s => map.set(s.streamId, s));
+      myStreams.forEach(s => map.set(s.streamId, s));
+    } else {
+      localStreams.forEach(s => map.set(s.streamId, s));
+    }
     return Array.from(map.values()).sort((a, b) => {
       if (a.status === 'live' && b.status !== 'live') return -1;
       if (b.status === 'live' && a.status !== 'live') return 1;
       return (b.startedAtMs || 0) - (a.startedAtMs || 0);
     });
-  }, [publicStreams, myStreams]);
+  }, [hasCloudAuth, publicStreams, myStreams, localStreams]);
 
   const selectedStream = allStreams.find(s => s.streamId === selectedStreamId) || null;
   const isOwner = Boolean(selectedStream && firebaseUser?.uid === selectedStream.authorId);
 
   // Subscribe to real-time live chat & real viewer presence when watching a stream
   useEffect(() => {
-    if (!selectedStream || !firebaseUser?.uid || !isCloudSession) {
+    if (!selectedStream || !firebaseUser?.uid) {
       setMessages([]);
       setViewers([]);
       return;
     }
     const sid = selectedStream.streamId;
+
+    if (!hasCloudAuth) {
+      setViewers([]);
+      try {
+        const raw = localStorage.getItem(getLocalChatKey(sid));
+        setMessages(raw ? (JSON.parse(raw) as LiveStreamMessage[]) : []);
+      } catch {
+        setMessages([]);
+      }
+      return;
+    }
+
     const unsubMsgs = onSnapshot(
       query(collection(db, 'live_streams', sid, 'messages'), where('streamId', '==', sid)),
       snap => {
@@ -156,7 +226,7 @@ export const LiveStreamsView: React.FC = () => {
         deleteDoc(viewerRef).catch(() => {});
       }
     };
-  }, [selectedStream?.streamId, selectedStream?.mode, firebaseUser?.uid, isCloudSession, isOwner, profile?.displayName, profile?.avatarUrl]);
+  }, [selectedStream?.streamId, selectedStream?.mode, firebaseUser?.uid, hasCloudAuth, isOwner, profile?.displayName, profile?.avatarUrl]);
 
   const activeViewersCount = viewers.filter(v => isViewerActive(v.lastSeenMs)).length;
 
@@ -165,6 +235,32 @@ export const LiveStreamsView: React.FC = () => {
     if (!selectedStream || !firebaseUser || !profile || !chatText.trim() || sending) return;
     setSending(true);
     const msgId = sanitizeId(`lmsg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+
+    if (!hasCloudAuth) {
+      const localMsg: LiveStreamMessage = {
+        messageId: msgId,
+        streamId: selectedStream.streamId,
+        authorId: firebaseUser.uid,
+        authorName: profile.displayName.slice(0, 80),
+        authorUsername: profile.username.slice(0, 40),
+        authorAvatar: profile.avatarUrl.slice(0, 500),
+        content: chatText.trim().slice(0, 500),
+        createdAt: { seconds: Math.floor(Date.now() / 1000) },
+      };
+      setMessages(prev => {
+        const next = [...prev, localMsg];
+        try {
+          localStorage.setItem(getLocalChatKey(selectedStream.streamId), JSON.stringify(next));
+        } catch {
+          // ignore
+        }
+        return next;
+      });
+      setChatText('');
+      setSending(false);
+      return;
+    }
+
     try {
       await setDoc(doc(db, 'live_streams', selectedStream.streamId, 'messages', msgId), {
         messageId: msgId,
@@ -184,12 +280,29 @@ export const LiveStreamsView: React.FC = () => {
 
   const handleDeleteStream = async (stream: LiveStream) => {
     if (!firebaseUser || stream.authorId !== firebaseUser.uid) return;
+    if (!hasCloudAuth) {
+      setLocalStreams(prev => {
+        const next = prev.filter(s => s.streamId !== stream.streamId);
+        saveLocalStreams(firebaseUser.uid, next);
+        return next;
+      });
+      if (selectedStreamId === stream.streamId) setSelectedStreamId(null);
+      return;
+    }
     await deleteDoc(doc(db, 'live_streams', stream.streamId)).catch(() => {});
     await deleteDoc(doc(db, 'users', firebaseUser.uid, 'private_live_keys', stream.streamId)).catch(() => {});
     if (selectedStreamId === stream.streamId) setSelectedStreamId(null);
   };
 
   const handleSetStatus = async (stream: LiveStream, nextStatus: 'live' | 'ended') => {
+    if (!hasCloudAuth) {
+      upsertLocalStream({
+        ...stream,
+        status: nextStatus,
+        ...(nextStatus === 'live' ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
+      });
+      return;
+    }
     await updateDoc(doc(db, 'live_streams', stream.streamId), {
       status: nextStatus,
       ...(nextStatus === 'live' ? { startedAtMs: Date.now() } : { endedAtMs: Date.now() }),
@@ -226,7 +339,7 @@ export const LiveStreamsView: React.FC = () => {
                 className="px-3 py-1.5 rounded-xl bg-white hover:bg-[#F0F2F5] border border-[#E1E3E6] text-xs font-semibold text-[#19191A] inline-flex items-center gap-1.5 cursor-pointer"
               >
                 <Settings className="w-3.5 h-3.5 text-[#0077FF]" />
-                <span>Настройки OBS и ключ</span>
+                <span>Настройки OBS</span>
               </button>
               {selectedStream.mode !== 'webrtc' && (
                 selectedStream.status === 'live' ? (
@@ -260,6 +373,12 @@ export const LiveStreamsView: React.FC = () => {
             </div>
           )}
         </div>
+
+        {!hasCloudAuth && (
+          <div className="px-3.5 py-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-600 dark:text-amber-300">
+            Локальный режим: трансляция и камера/OBS проверяются на этом устройстве. Для показа другим пользователям подключите облачный аккаунт.
+          </div>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Left: Real Player */}
@@ -373,11 +492,26 @@ export const LiveStreamsView: React.FC = () => {
                       {canDel && (
                         <button
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            if (!hasCloudAuth) {
+                              setMessages(prev => {
+                                const next = prev.filter(m => m.messageId !== msg.messageId);
+                                try {
+                                  localStorage.setItem(
+                                    getLocalChatKey(selectedStream.streamId),
+                                    JSON.stringify(next)
+                                  );
+                                } catch {
+                                  // ignore
+                                }
+                                return next;
+                              });
+                              return;
+                            }
                             void deleteDoc(
                               doc(db, 'live_streams', selectedStream.streamId, 'messages', msg.messageId)
-                            )
-                          }
+                            );
+                          }}
                           className="opacity-0 group-hover:opacity-100 p-1 text-[#818C99] hover:text-[#E64646] cursor-pointer"
                           title="Удалить"
                         >
@@ -421,6 +555,7 @@ export const LiveStreamsView: React.FC = () => {
               setEditingStream(null);
             }}
             onSaved={saved => {
+              if (!hasCloudAuth) upsertLocalStream(saved);
               setShowCreateModal(false);
               setEditingStream(null);
               setSelectedStreamId(saved.streamId);
@@ -437,10 +572,10 @@ export const LiveStreamsView: React.FC = () => {
         <div className="space-y-1">
           <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
             <Radio className="w-4 h-4 text-[#E64646]" />
-            <span>Прямые эфиры и OBS</span>
+            <span>Прямые эфиры</span>
           </h2>
           <p className="text-xs text-[#818C99]">
-            Настоящие трансляции через OBS Virtual Camera (WebRTC), свой RTMP/HLS-сервер (.m3u8) или YouTube/Twitch/VK Live.
+            Выходите в эфир с камеры, экрана или OBS Studio в пару кликов.
           </p>
         </div>
 
@@ -457,18 +592,20 @@ export const LiveStreamsView: React.FC = () => {
         </button>
       </div>
 
-      {!isCloudSession ? (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-5 text-xs text-amber-900">
-          Для создания и просмотра реальных прямых эфиров войдите в облачный аккаунт (Google или Email + пароль).
+      {!hasCloudAuth && (
+        <div className="px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-600 dark:text-amber-300">
+          Вы в локальном режиме: можно создать эфир и проверить камеру / OBS на этом устройстве. Для показа другим зрителям подключите облачный аккаунт в Настройках.
         </div>
-      ) : allStreams.length === 0 ? (
+      )}
+
+      {allStreams.length === 0 ? (
         <div className="bg-white border border-[#E1E3E6] rounded-2xl p-10 text-center space-y-3">
-          <div className="w-14 h-14 rounded-2xl bg-[#FFEAEA] text-[#E64646] flex items-center justify-center mx-auto">
+          <div className="w-14 h-14 rounded-2xl bg-[#E64646]/12 text-[#E64646] flex items-center justify-center mx-auto">
             <Radio className="w-7 h-7" />
           </div>
           <h3 className="text-sm font-bold text-[#19191A]">Активных эфиров сейчас нет</h3>
           <p className="text-xs text-[#818C99] max-w-md mx-auto">
-            Здесь показываются только настоящие трансляции пользователей Mender. Запустите свой эфир через OBS Studio прямо сейчас.
+            Нажмите «Создать эфир», выберите камеру, экран или OBS — и трансляция запустится без сложных настроек.
           </p>
         </div>
       ) : (
@@ -527,6 +664,7 @@ export const LiveStreamsView: React.FC = () => {
             setEditingStream(null);
           }}
           onSaved={saved => {
+            if (!hasCloudAuth) upsertLocalStream(saved);
             setShowCreateModal(false);
             setEditingStream(null);
             setSelectedStreamId(saved.streamId);

@@ -20,8 +20,10 @@ import {
   Loader2,
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
-import { db } from '../../firebase';
+import { auth, db, formatFirestoreErrorForUser } from '../../firebase';
 import { LiveStream, LiveStreamMode, VisibilityType } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { sanitizeId } from '../../utils/crypto';
@@ -45,7 +47,10 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   onClose,
   onSaved,
 }) => {
-  const { firebaseUser, profile } = useAuth();
+  const { firebaseUser, profile, isCloudSession } = useAuth();
+  const hasCloudAuth = Boolean(
+    isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
 
   const [mode, setMode] = useState<LiveStreamMode>(existingStream?.mode || 'webrtc');
   const [title, setTitle] = useState(existingStream?.title || '');
@@ -54,6 +59,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const [visibility, setVisibility] = useState<VisibilityType>(
     existingStream?.visibility || 'public'
   );
+  const [showAdvanced, setShowAdvanced] = useState(Boolean(existingStream));
 
   // HLS / OBS RTMP real fields (no fake server URLs)
   const [ingestUrl, setIngestUrl] = useState('');
@@ -72,6 +78,20 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
   useEffect(() => {
     if (!existingStream || !firebaseUser?.uid) return;
+    if (!hasCloudAuth) {
+      try {
+        const raw = localStorage.getItem(`mender_local_live_key_${existingStream.streamId}`);
+        if (raw) {
+          const parsed = JSON.parse(raw) as { ingestUrl?: string; streamKey?: string };
+          if (parsed.ingestUrl) setIngestUrl(parsed.ingestUrl);
+          if (parsed.streamKey) setStreamKey(parsed.streamKey);
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return;
+    }
+
     getDoc(doc(db, 'users', firebaseUser.uid, 'private_live_keys', existingStream.streamId))
       .then(snap => {
         if (snap.exists()) {
@@ -81,7 +101,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
         }
       })
       .catch(() => {});
-  }, [existingStream, firebaseUser?.uid]);
+  }, [existingStream, firebaseUser?.uid, hasCloudAuth]);
 
   const copyText = (val: string, field: string) => {
     navigator.clipboard?.writeText(val).catch(() => {});
@@ -100,7 +120,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !profile) {
-      setErrorMsg('Войдите в облачный аккаунт, чтобы создать эфир.');
+      setErrorMsg('Войдите в аккаунт, чтобы создать эфир.');
       return;
     }
     const cleanTitle = title.trim().slice(0, 140);
@@ -133,29 +153,52 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
     setSaving(true);
     setErrorMsg(null);
-    const streamId = existingStream?.streamId || sanitizeId(`live_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const streamId =
+      existingStream?.streamId ||
+      sanitizeId(`live_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+
+    const streamDoc: LiveStream = {
+      streamId,
+      authorId: firebaseUser.uid,
+      authorName: profile.displayName.slice(0, 80),
+      authorUsername: profile.username.slice(0, 40),
+      authorAvatar: profile.avatarUrl.slice(0, 2000),
+      title: cleanTitle,
+      description: description.trim().slice(0, 2000),
+      category,
+      mode,
+      status: existingStream?.status || (mode === 'webrtc' ? 'scheduled' : 'live'),
+      visibility,
+      ...(mode === 'hls' ? { hlsUrl: hlsUrl.trim() } : {}),
+      ...(mode === 'external' && parsedExternal
+        ? { externalUrl: parsedExternal.originalUrl, externalPlatform: parsedExternal.platform }
+        : {}),
+      createdAt: existingStream?.createdAt || (hasCloudAuth ? serverTimestamp() : Date.now()),
+      updatedAt: hasCloudAuth ? serverTimestamp() : Date.now(),
+      ...(mode !== 'webrtc' && !existingStream ? { startedAtMs: Date.now() } : {}),
+    };
+
+    if (!hasCloudAuth) {
+      if (mode === 'hls') {
+        try {
+          localStorage.setItem(
+            `mender_local_live_key_${streamId}`,
+            JSON.stringify({
+              ingestUrl: ingestUrl.trim().slice(0, 300),
+              streamKey: streamKey.trim().slice(0, 160),
+            })
+          );
+        } catch {
+          // ignore storage errors
+        }
+      }
+      setSaving(false);
+      onSaved(streamDoc);
+      return;
+    }
 
     try {
-      const streamDoc: LiveStream = {
-        streamId,
-        authorId: firebaseUser.uid,
-        authorName: profile.displayName.slice(0, 80),
-        authorUsername: profile.username.slice(0, 40),
-        authorAvatar: profile.avatarUrl.slice(0, 2000),
-        title: cleanTitle,
-        description: description.trim().slice(0, 2000),
-        category,
-        mode,
-        status: existingStream?.status || (mode === 'webrtc' ? 'scheduled' : 'live'),
-        visibility,
-        ...(mode === 'hls' ? { hlsUrl: hlsUrl.trim() } : {}),
-        ...(mode === 'external' && parsedExternal
-          ? { externalUrl: parsedExternal.originalUrl, externalPlatform: parsedExternal.platform }
-          : {}),
-        createdAt: existingStream?.createdAt || serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        ...(mode !== 'webrtc' && !existingStream ? { startedAtMs: Date.now() } : {}),
-      };
+      await auth.currentUser?.getIdToken().catch(() => {});
 
       if (existingStream) {
         await updateDoc(doc(db, 'live_streams', streamId), {
@@ -186,7 +229,9 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
       onSaved(streamDoc);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Не удалось сохранить настройки эфира.');
+      setErrorMsg(
+        formatFirestoreErrorForUser(err, 'Не удалось сохранить настройки эфира. Попробуйте ещё раз.')
+      );
     } finally {
       setSaving(false);
     }
@@ -198,13 +243,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col animate-sheetUp"
+        className="w-full max-w-lg bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col animate-sheetUp"
         onClick={e => e.stopPropagation()}
       >
-        <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between">
+        <div className="px-5 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between">
           <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
             <Radio className="w-4 h-4 text-[#E64646]" />
-            <span>{existingStream ? 'Настройки эфира и OBS' : 'Создать прямой эфир'}</span>
+            <span>{existingStream ? 'Настройки эфира и OBS' : 'Новый эфир'}</span>
           </h2>
           <button
             type="button"
@@ -215,133 +260,136 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
           {errorMsg && (
-            <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-start gap-2">
+            <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
             </div>
           )}
 
-          {/* Mode selector */}
-          <div className="space-y-1.5">
-            <label className="text-xs font-bold text-[#19191A]">Способ подключения эфира</label>
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setMode('webrtc')}
-                className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 ${
-                  mode === 'webrtc'
-                    ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
-                    : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
-                }`}
-              >
-                <Camera className="w-4 h-4" />
-                <div className="text-xs font-bold">OBS Virtual Cam</div>
-                <div className="text-[10px] opacity-80">Прямой WebRTC без сервера</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMode('hls')}
-                className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 ${
-                  mode === 'hls'
-                    ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
-                    : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
-                }`}
-              >
-                <Server className="w-4 h-4" />
-                <div className="text-xs font-bold">OBS → RTMP/HLS</div>
-                <div className="text-[10px] opacity-80">Свой сервер / .m3u8</div>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMode('external')}
-                className={`p-3 rounded-xl border text-left cursor-pointer transition-all space-y-1 ${
-                  mode === 'external'
-                    ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
-                    : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
-                }`}
-              >
-                <Globe className="w-4 h-4" />
-                <div className="text-xs font-bold">Внешний эфир</div>
-                <div className="text-[10px] opacity-80">YouTube / Twitch / VK</div>
-              </button>
+          {!hasCloudAuth && (
+            <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-600 dark:text-amber-300">
+              Локальный режим: эфир откроется для проверки на этом устройстве. Для показа другим зрителям подключите облачный аккаунт.
             </div>
+          )}
+
+          {/* Simple 3-source selector */}
+          <div className="grid grid-cols-3 gap-2">
+            <button
+              type="button"
+              onClick={() => setMode('webrtc')}
+              className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all space-y-0.5 ${
+                mode === 'webrtc'
+                  ? 'bg-[#0077FF]/12 border-[#0077FF] text-[#0077FF]'
+                  : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
+              }`}
+            >
+              <Camera className="w-4 h-4" />
+              <div className="text-xs font-bold leading-tight">Камера / OBS</div>
+              <div className="text-[10px] opacity-75">Сразу без сервера</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMode('hls')}
+              className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all space-y-0.5 ${
+                mode === 'hls'
+                  ? 'bg-[#0077FF]/12 border-[#0077FF] text-[#0077FF]'
+                  : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
+              }`}
+            >
+              <Server className="w-4 h-4" />
+              <div className="text-xs font-bold leading-tight">OBS (.m3u8)</div>
+              <div className="text-[10px] opacity-75">Свой RTMP/HLS</div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMode('external')}
+              className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all space-y-0.5 ${
+                mode === 'external'
+                  ? 'bg-[#0077FF]/12 border-[#0077FF] text-[#0077FF]'
+                  : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
+              }`}
+            >
+              <Globe className="w-4 h-4" />
+              <div className="text-xs font-bold leading-tight">Ссылка</div>
+              <div className="text-[10px] opacity-75">YouTube / VK / Twitch</div>
+            </button>
           </div>
 
-          <div className="space-y-2.5">
-            <input
-              type="text"
-              value={title}
-              onChange={e => setTitle(e.target.value)}
-              maxLength={140}
-              placeholder="Название эфира *"
-              className="v7-input text-xs"
-            />
-            <textarea
-              rows={2}
-              value={description}
-              onChange={e => setDescription(e.target.value)}
-              maxLength={2000}
-              placeholder="Описание трансляции (необязательно)"
-              className="v7-input text-xs resize-none"
-            />
-            <div className="grid grid-cols-2 gap-2.5">
-              <select
-                value={category}
-                onChange={e => setCategory(e.target.value)}
-                className="v7-input text-xs"
-              >
-                {VIDEO_CATEGORIES.map(c => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={visibility}
-                onChange={e => setVisibility(e.target.value as VisibilityType)}
-                className="v7-input text-xs"
-              >
-                <option value="public">Открытый (видят все)</option>
-                <option value="private">Приватный (только я)</option>
-              </select>
-            </div>
-          </div>
+          <input
+            type="text"
+            autoFocus
+            value={title}
+            onChange={e => setTitle(e.target.value)}
+            maxLength={140}
+            placeholder="Название эфира *"
+            className="v7-input text-sm"
+          />
 
-          {/* Mode-specific honest setup */}
           {mode === 'webrtc' && (
-            <div className="p-3.5 rounded-xl bg-[#F0F6FF] border border-[#0077FF]/25 space-y-1.5 text-xs text-[#2C3E50]">
-              <div className="font-bold text-[#0077FF]">Как подключить OBS прямо сейчас:</div>
-              <ol className="list-decimal list-inside space-y-1 text-[11px] leading-relaxed">
-                <li>Откройте <strong>OBS Studio</strong> и настройте сцену.</li>
-                <li>Нажмите справа <strong>«Запустить виртуальную камеру»</strong>.</li>
-                <li>После создания эфира выберите устройство <em>OBS Virtual Camera</em> и нажмите <strong>«Начать эфир»</strong>.</li>
-              </ol>
-              <p className="text-[11px] text-[#626D7A]">
-                Трансляция идёт напрямую по WebRTC без стороннего RTMP-сервера.
-              </p>
+            <div className="px-3 py-2.5 rounded-xl bg-[#0077FF]/10 border border-[#0077FF]/25 text-[11px] leading-relaxed text-[#19191A]">
+              В <strong>OBS Studio</strong> нажмите <strong>«Запустить виртуальную камеру»</strong>, затем откройте эфир, выберите её (или обычную камеру / экран) и нажмите <strong>«Начать эфир»</strong>.
             </div>
           )}
 
           {mode === 'hls' && (
-            <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-              <div className="text-[11px] text-[#626D7A] leading-relaxed">
-                <strong>Честно:</strong> у браузерного хостинга нет встроенного RTMP-приёмника (порт 1935). Подключите ваш реальный медиасервер (например, <strong>MediaMTX</strong>, <strong>Nginx-RTMP</strong>, <strong>Cloudflare Stream</strong> или <strong>Mux</strong>), вставьте данные ниже — плеер Mender проиграет настоящий поток <code>.m3u8</code> через <code>hls.js</code>.
+            <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold text-[#19191A]">
+                  Ссылка на поток HLS (.m3u8) *
+                </label>
+                <div className="flex gap-1.5">
+                  <input
+                    type="url"
+                    value={hlsUrl}
+                    onChange={e => {
+                      setHlsUrl(e.target.value);
+                      setProbeResult(null);
+                    }}
+                    placeholder="https://your-server.com/live/stream.m3u8"
+                    className="v7-input text-xs font-mono flex-1"
+                  />
+                  <button
+                    type="button"
+                    disabled={probing || !hlsUrl.trim()}
+                    onClick={() => void handleProbeHls()}
+                    className="px-3 rounded-xl bg-[#0077FF]/12 hover:bg-[#0077FF]/20 disabled:opacity-50 text-[#0077FF] text-[11px] font-bold shrink-0 cursor-pointer flex items-center gap-1"
+                  >
+                    {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+                    <span>Проверить</span>
+                  </button>
+                </div>
+                {probeResult && (
+                  <div
+                    className={`p-2 rounded-lg text-[11px] flex items-start gap-1.5 ${
+                      probeResult.ok
+                        ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-300 border border-emerald-500/25'
+                        : 'bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/25'
+                    }`}
+                  >
+                    {probeResult.ok ? (
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                    )}
+                    <span>{probeResult.message}</span>
+                  </div>
+                )}
               </div>
 
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-[#19191A]">
-                  Ingest-сервер для OBS (rtmp:// / srt://)
+                  Ingest-сервер OBS (необязательно, rtmp:// / srt://)
                 </label>
                 <div className="flex gap-1.5">
                   <input
                     type="text"
                     value={ingestUrl}
                     onChange={e => setIngestUrl(e.target.value)}
-                    placeholder="Например: rtmp://stream.your-domain.com/live"
+                    placeholder="rtmp://stream.your-domain.com/live"
                     className="v7-input text-xs font-mono flex-1"
                   />
                   {ingestUrl && (
@@ -359,7 +407,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-[#19191A]">
-                  Ключ трансляции (хранится только у вас)
+                  Ключ трансляции (только для вас)
                 </label>
                 <div className="flex gap-1.5">
                   <input
@@ -394,56 +442,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                   </button>
                 </div>
               </div>
-
-              <div className="space-y-1.5">
-                <label className="text-[11px] font-bold text-[#19191A]">
-                  Публичная ссылка воспроизведения HLS (.m3u8) *
-                </label>
-                <div className="flex gap-1.5">
-                  <input
-                    type="url"
-                    value={hlsUrl}
-                    onChange={e => {
-                      setHlsUrl(e.target.value);
-                      setProbeResult(null);
-                    }}
-                    placeholder="https://your-server.com/live/stream.m3u8"
-                    className="v7-input text-xs font-mono flex-1"
-                  />
-                  <button
-                    type="button"
-                    disabled={probing || !hlsUrl.trim()}
-                    onClick={() => void handleProbeHls()}
-                    className="px-3 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] disabled:opacity-50 text-[#0077FF] text-[11px] font-bold shrink-0 cursor-pointer flex items-center gap-1"
-                  >
-                    {probing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-                    <span>Проверить</span>
-                  </button>
-                </div>
-                {probeResult && (
-                  <div
-                    className={`p-2 rounded-lg text-[11px] flex items-start gap-1.5 ${
-                      probeResult.ok
-                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                        : 'bg-amber-50 text-amber-800 border border-amber-200'
-                    }`}
-                  >
-                    {probeResult.ok ? (
-                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    ) : (
-                      <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                    )}
-                    <span>{probeResult.message}</span>
-                  </div>
-                )}
-              </div>
             </div>
           )}
 
           {mode === 'external' && (
             <div className="space-y-1.5">
               <label className="text-[11px] font-bold text-[#19191A]">
-                Ссылка на реальный прямой эфир (YouTube Live, Twitch, Rutube, VK Видео Live)
+                Ссылка на эфир (YouTube Live, Twitch, Rutube, VK Видео Live)
               </label>
               <input
                 type="url"
@@ -454,6 +459,51 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               />
             </div>
           )}
+
+          {/* Collapsible extra settings to keep creating simple */}
+          <div className="border border-[#E1E3E6] rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowAdvanced(v => !v)}
+              className="w-full px-3 py-2 bg-[#F7F8FA] text-xs font-semibold text-[#818C99] hover:text-[#19191A] flex items-center justify-between cursor-pointer"
+            >
+              <span>Дополнительно: {category} · {visibility === 'public' ? 'Открытый' : 'Приватный'}</span>
+              {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            </button>
+            {showAdvanced && (
+              <div className="p-3 space-y-2.5 border-t border-[#E1E3E6]">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <select
+                    value={category}
+                    onChange={e => setCategory(e.target.value)}
+                    className="v7-input text-xs"
+                  >
+                    {VIDEO_CATEGORIES.map(c => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={visibility}
+                    onChange={e => setVisibility(e.target.value as VisibilityType)}
+                    className="v7-input text-xs"
+                  >
+                    <option value="public">Открытый (видят все)</option>
+                    <option value="private">Приватный (только я)</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={2}
+                  value={description}
+                  onChange={e => setDescription(e.target.value)}
+                  maxLength={2000}
+                  placeholder="Описание трансляции (необязательно)"
+                  className="v7-input text-xs resize-none"
+                />
+              </div>
+            )}
+          </div>
 
           <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E1E3E6]">
             <button
