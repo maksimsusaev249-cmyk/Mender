@@ -112,8 +112,6 @@ export const LiveStreamsView: React.FC = () => {
   const [myStreams, setMyStreams] = useState<LiveStream[]>([]);
   const [localStreams, setLocalStreams] = useState<LiveStream[]>([]);
   const [platformSettings, setPlatformSettings] = useState<LivePlatformSettings | null>(null);
-  const [showAccessSettings, setShowAccessSettings] = useState(false);
-  const [creatorSearch, setCreatorSearch] = useState('');
 
   const [selectedStreamId, setSelectedStreamId] = useState<string | null>(null);
   const [showCreateModal, setShowCreateModal] = useState(false);
@@ -204,33 +202,6 @@ export const LiveStreamsView: React.FC = () => {
         !ownerOnlyCreate ||
         platformSettings?.allowedCreatorIds?.includes(firebaseUser.uid))
   );
-
-  const savePlatformSettings = async (patch: Partial<LivePlatformSettings>) => {
-    if (!firebaseUser?.uid || !isPlatformOwner) return;
-    const next: LivePlatformSettings = {
-      ownerId: platformSettings?.ownerId || firebaseUser.uid,
-      ownerEmail: platformSettings?.ownerEmail || currentUserEmail,
-      ownerOnlyCreate:
-        typeof patch.ownerOnlyCreate === 'boolean'
-          ? patch.ownerOnlyCreate
-          : ownerOnlyCreate,
-      allowedCreatorIds: patch.allowedCreatorIds ?? platformSettings?.allowedCreatorIds ?? [],
-    };
-    setPlatformSettings(next);
-    if (!hasCloudAuth) {
-      try {
-        localStorage.setItem(LOCAL_LIVE_PLATFORM_SETTINGS_KEY, JSON.stringify(next));
-      } catch {
-        // ignore
-      }
-      return;
-    }
-    await setDoc(
-      doc(db, 'app_config', 'live_settings'),
-      { ...next, updatedAt: serverTimestamp() },
-      { merge: true }
-    ).catch(() => {});
-  };
 
   // Load local streams when not in cloud mode
   useEffect(() => {
@@ -337,15 +308,6 @@ export const LiveStreamsView: React.FC = () => {
     usersDirectory.forEach(u => map.set(u.uid, { displayName: u.displayName, username: u.username }));
     return map;
   }, [usersDirectory]);
-
-  const filteredCreatorCandidates = useMemo(() => {
-    const q = creatorSearch.trim().toLowerCase().replace(/^@/, '');
-    const list = usersDirectory.filter(u => u.uid !== firebaseUser?.uid);
-    if (!q) return list.slice(0, 5);
-    return list
-      .filter(u => u.displayName.toLowerCase().includes(q) || u.username.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [creatorSearch, usersDirectory, firebaseUser?.uid]);
 
   // Subscribe to real-time live chat & real viewer presence when watching a stream
   useEffect(() => {
@@ -1522,21 +1484,6 @@ export const LiveStreamsView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {isPlatformOwner && (
-            <button
-              type="button"
-              onClick={() => setShowAccessSettings(v => !v)}
-              className={`px-3 py-2.5 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
-                showAccessSettings
-                  ? 'bg-[#0077FF] border-[#0077FF] text-white'
-                  : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A]'
-              }`}
-            >
-              <Crown className="w-3.5 h-3.5" />
-              <span>Права эфиров</span>
-            </button>
-          )}
-
           {canCreateLive ? (
             <button
               type="button"
@@ -1557,87 +1504,6 @@ export const LiveStreamsView: React.FC = () => {
           )}
         </div>
       </div>
-
-      {/* Owner Access Control Drawer */}
-      {isPlatformOwner && showAccessSettings && (
-        <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-3 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="space-y-0.5">
-              <div className="font-bold text-[#19191A] flex items-center gap-1.5">
-                <Crown className="w-4 h-4 text-[#0077FF]" />
-                <span>Кто может создавать эфиры</span>
-              </div>
-              <div className="text-[11px] text-[#818C99]">
-                По умолчанию создавать прямые эфиры может только владелец.
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => void savePlatformSettings({ ownerOnlyCreate: true })}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                  ownerOnlyCreate
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#F0F2F5] text-[#19191A]'
-                }`}
-              >
-                Только владелец
-              </button>
-              <button
-                type="button"
-                onClick={() => void savePlatformSettings({ ownerOnlyCreate: false })}
-                className={`px-3 py-1.5 rounded-lg text-[11px] font-bold cursor-pointer ${
-                  !ownerOnlyCreate
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#F0F2F5] text-[#19191A]'
-                }`}
-              >
-                Все пользователи
-              </button>
-            </div>
-          </div>
-
-          {ownerOnlyCreate && usersDirectory.length > 0 && (
-            <div className="pt-2 border-t border-[#E1E3E6] space-y-2">
-              <div className="text-[11px] font-semibold text-[#818C99]">
-                Дополнительно разрешить создание эфиров:
-              </div>
-              <input
-                type="text"
-                value={creatorSearch}
-                onChange={e => setCreatorSearch(e.target.value)}
-                placeholder="Найти пользователя по имени или @username..."
-                className="v7-input text-xs"
-              />
-              <div className="flex flex-wrap gap-1.5">
-                {filteredCreatorCandidates.map(u => {
-                  const allowed = platformSettings?.allowedCreatorIds?.includes(u.uid);
-                  return (
-                    <button
-                      key={`cr_${u.uid}`}
-                      type="button"
-                      onClick={() => {
-                        const prev = platformSettings?.allowedCreatorIds || [];
-                        const next = allowed
-                          ? prev.filter(id => id !== u.uid)
-                          : [...prev, u.uid].slice(0, 50);
-                        void savePlatformSettings({ allowedCreatorIds: next });
-                      }}
-                      className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
-                        allowed
-                          ? 'bg-emerald-500 text-white'
-                          : 'bg-[#F7F8FA] border border-[#E1E3E6] text-[#19191A]'
-                      }`}
-                    >
-                      {u.displayName} {allowed ? '✓' : '+'}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
 
       {!hasCloudAuth && (
         <div className="px-4 py-3 rounded-2xl bg-amber-500/10 border border-amber-500/25 text-xs text-amber-600 dark:text-amber-300">
