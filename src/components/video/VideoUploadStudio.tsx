@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
-import { MenderVideo, VideoCategory, VisibilityType } from '../../types';
+import { MenderVideo, VideoCategory, VideoContentType, VisibilityType } from '../../types';
 import {
   validateVideoFile,
   validateCoverImageFile,
@@ -13,9 +13,18 @@ import {
 } from '../../utils/media';
 import { formatVideoDuration } from './VideoCard';
 import { UniversalVideoPlayer } from './UniversalVideoPlayer';
+import { VideoPrivacyControls } from './VideoPrivacyControls';
+import {
+  DEFAULT_VIDEO_PRIVACY,
+  VideoPrivacySettings,
+  extractVideoPrivacy,
+  isReelVideo,
+  watchAccessToVisibility,
+} from '../../utils/videoPrivacy';
 import {
   Upload,
   Film,
+  Clapperboard,
   Image as ImageIcon,
   CheckCircle2,
   AlertTriangle,
@@ -52,6 +61,8 @@ interface UploadQueueItem {
   category: VideoCategory;
   hashtagsInput: string;
   visibility: VisibilityType;
+  contentType: VideoContentType;
+  privacy: VideoPrivacySettings;
   duration: number;
   extractedFrames: ExtractedVideoFrame[];
   selectedThumbDataUrl: string;
@@ -68,10 +79,12 @@ export const VideoUploadStudio: React.FC = () => {
   const {
     editingVideo,
     setEditingVideo,
+    uploadDefaultContentType,
     publishOrSaveVideo,
     deleteVideo,
     setVideoSubView,
     openVideoPlayer,
+    openReels,
   } = useVideo();
   const { profile } = useAuth();
 
@@ -101,6 +114,8 @@ export const VideoUploadStudio: React.FC = () => {
             category: (editingVideo.category as VideoCategory) || 'Технологии и IT',
             hashtagsInput: (editingVideo.hashtags || []).join(' '),
             visibility: editingVideo.visibility || 'public',
+            contentType: isReelVideo(editingVideo) ? 'reel' : 'video',
+            privacy: extractVideoPrivacy(editingVideo),
             duration: editingVideo.duration || 15,
             extractedFrames: resolvedThumb ? [{ timeSec: 0, dataUrl: resolvedThumb }] : [],
             selectedThumbDataUrl: resolvedThumb || editingVideo.thumbnailUrl || '',
@@ -151,8 +166,10 @@ export const VideoUploadStudio: React.FC = () => {
         title: defaultTitle || 'Новое видео',
         description: '',
         category: 'Технологии и IT',
-        hashtagsInput: '#mender #видео',
+        hashtagsInput: uploadDefaultContentType === 'reel' ? '#mender #рилс' : '#mender #видео',
         visibility: 'public',
+        contentType: uploadDefaultContentType || 'video',
+        privacy: { ...DEFAULT_VIDEO_PRIVACY },
         duration: 10,
         extractedFrames: [],
         selectedThumbDataUrl: '',
@@ -311,12 +328,13 @@ export const VideoUploadStudio: React.FC = () => {
         customCoverFile: item.customCoverFile,
         duration: item.duration,
         status: targetStatus,
-        visibility: item.visibility,
+        visibility: watchAccessToVisibility(item.privacy.watchAccess),
+        contentType: item.contentType,
+        privacy: item.privacy,
         onProgress: pct => {
           updateQueueItem(item.queueId, it => ({ ...it, uploadProgress: pct }));
         },
       });
-
       updateQueueItem(item.queueId, it => ({
         ...it,
         isUploading: false,
@@ -327,7 +345,11 @@ export const VideoUploadStudio: React.FC = () => {
       if (editingVideo) {
         setEditingVideo(null);
         if (targetStatus === 'published') {
-          openVideoPlayer(savedVideo.videoId);
+          if (item.contentType === 'reel') {
+            openReels(savedVideo.videoId);
+          } else {
+            openVideoPlayer(savedVideo.videoId);
+          }
         } else {
           setVideoSubView('my_videos');
         }
@@ -595,10 +617,57 @@ export const VideoUploadStudio: React.FC = () => {
                   />
                 </div>
 
-                {/* Category & Visibility */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {/* Format Switch: Video (16:9) vs Reel (9:16) + Category */}
+                <div className="space-y-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-semibold text-[#19191A]">Формат публикации</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateQueueItem(currentItem.queueId, it => ({
+                            ...it,
+                            contentType: 'video',
+                          }))
+                        }
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                          currentItem.contentType === 'video'
+                            ? 'bg-[#E5EBF1] border-[#0077FF] text-[#0077FF]'
+                            : 'bg-white border-[#E1E3E6] text-[#19191A] hover:bg-[#F7F8FA]'
+                        }`}
+                      >
+                        <Film className="w-4 h-4 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Видео (16:9)</div>
+                          <div className="text-[10px] opacity-80 truncate">Обычный ролик</div>
+                        </div>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateQueueItem(currentItem.queueId, it => ({
+                            ...it,
+                            contentType: 'reel',
+                          }))
+                        }
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 ${
+                          currentItem.contentType === 'reel'
+                            ? 'bg-[#E5EBF1] border-[#0077FF] text-[#0077FF]'
+                            : 'bg-white border-[#E1E3E6] text-[#19191A] hover:bg-[#F7F8FA]'
+                        }`}
+                      >
+                        <Clapperboard className="w-4 h-4 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold">Рилс (9:16)</div>
+                          <div className="text-[10px] opacity-80 truncate">Вертикальная лента</div>
+                        </div>
+                      </button>
+                    </div>
+                  </div>
+
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#19191A]">Категория видео</label>
+                    <label className="text-xs font-semibold text-[#19191A]">Категория</label>
                     <select
                       value={currentItem.category}
                       onChange={e =>
@@ -617,22 +686,17 @@ export const VideoUploadStudio: React.FC = () => {
                     </select>
                   </div>
 
-                  <div className="space-y-1">
-                    <label className="text-xs font-semibold text-[#19191A]">Доступность</label>
-                    <select
-                      value={currentItem.visibility}
-                      onChange={e =>
-                        updateQueueItem(currentItem.queueId, it => ({
-                          ...it,
-                          visibility: e.target.value as VisibilityType,
-                        }))
-                      }
-                      className="v7-input text-xs cursor-pointer"
-                    >
-                      <option value="public">Публичное (видят все пользователи)</option>
-                      <option value="private">Приватное (только для меня)</option>
-                    </select>
-                  </div>
+                  {/* Full Granular Privacy Controls */}
+                  <VideoPrivacyControls
+                    value={currentItem.privacy}
+                    onChange={nextPrivacy =>
+                      updateQueueItem(currentItem.queueId, it => ({
+                        ...it,
+                        privacy: nextPrivacy,
+                        visibility: watchAccessToVisibility(nextPrivacy.watchAccess),
+                      }))
+                    }
+                  />
                 </div>
 
                 {/* Hashtags */}

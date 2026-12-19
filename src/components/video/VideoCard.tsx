@@ -11,7 +11,10 @@ import {
   Trash2,
   Film,
   VolumeX,
+  Clapperboard,
+  Lock,
 } from 'lucide-react';
+import { isReelVideo, getWatchAccessLabel } from '../../utils/videoPrivacy';
 
 export function formatVideoDuration(seconds: number): string {
   const total = Math.max(0, Math.round(seconds || 0));
@@ -170,12 +173,28 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           </div>
         )}
 
-        {/* Draft / Private status indicator for author */}
-        {video.status === 'draft' && (
-          <div className="absolute top-2.5 left-2.5 z-20 px-2 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider">
-            Черновик
-          </div>
-        )}
+        {/* Draft / Reel / Privacy status indicator */}
+        <div className="absolute top-2.5 left-2.5 z-20 flex items-center gap-1.5">
+          {video.status === 'draft' && (
+            <div className="px-2 py-0.5 rounded bg-amber-500 text-white text-[10px] font-bold uppercase tracking-wider">
+              Черновик
+            </div>
+          )}
+          {isReelVideo(video) && (
+            <div className="px-2 py-0.5 rounded bg-[#0077FF] text-white text-[10px] font-bold inline-flex items-center gap-1 shadow-xs">
+              <Clapperboard className="w-3 h-3" />
+              <span>Рилс</span>
+            </div>
+          )}
+          {video.watchAccess && video.watchAccess !== 'everyone' && (
+            <div
+              className="px-1.5 py-0.5 rounded bg-black/75 text-white text-[10px] font-medium inline-flex items-center gap-1"
+              title={`Доступ: ${getWatchAccessLabel(video.watchAccess)}`}
+            >
+              <Lock className="w-3 h-3" />
+            </div>
+          )}
+        </div>
 
         {/* Play overlay icon when hovering before preview starts */}
         {!isPlayingPreview && (

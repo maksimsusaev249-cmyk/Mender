@@ -6,6 +6,21 @@ import { MenderVideo, MenderVideoComment } from '../../types';
 import { resolvePlayableMediaUrl } from '../../utils/media';
 import { formatVideoDate, formatVideoDuration, VideoCard } from './VideoCard';
 import { UniversalVideoPlayer } from './UniversalVideoPlayer';
+import { ShareVideoModal } from './ShareVideoModal';
+import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
+import { StickerStudioModal } from '../chats/StickerStudioModal';
+import {
+  getCommentAccessLabel,
+  getCommentAccessResult,
+  getCommentMediaAccessLabel,
+  getCommentMediaAccessResult,
+  getDownloadAccessLabel,
+  getDownloadAccessResult,
+  getShareAccessLabel,
+  getShareAccessResult,
+  getWatchAccessLabel,
+  isReelVideo,
+} from '../../utils/videoPrivacy';
 import {
   ArrowLeft,
   Heart,
@@ -23,6 +38,13 @@ import {
   Play,
   ListVideo,
   CheckCircle2,
+  Share2,
+  Download,
+  Smile,
+  Lock,
+  Shield,
+  Clapperboard,
+  Loader2,
 } from 'lucide-react';
 
 interface VideoPlayerViewProps {
@@ -44,10 +66,13 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     toggleLikeVideoComment,
     deleteVideoComment,
     openVideoPlayer,
+    openReels,
     openAuthorProfile,
     openUploadStudio,
     deleteVideo,
+    downloadVideo,
     setVideoSubView,
+    accessContext,
   } = useVideo();
 
   const {
@@ -58,7 +83,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     submitReport,
   } = useAuth();
 
-  const { usersDirectory, startDirectChatWithUser, setActiveChatId, setActiveTab } = useChat();
+  const { usersDirectory, customStickers, startDirectChatWithUser, setActiveChatId, setActiveTab } = useChat();
 
   const video = allAccessibleVideos.find(v => v.videoId === activeVideoId) || null;
   const activePlaylist = allAccessiblePlaylists.find(p => p.playlistId === activePlaylistId) || null;
@@ -68,6 +93,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const [commentText, setCommentText] = useState('');
   const [replyingTo, setReplyingTo] = useState<MenderVideoComment | null>(null);
   const [replyText, setReplyText] = useState('');
+  const [showCommentPicker, setShowCommentPicker] = useState(false);
+  const [showStickerStudio, setShowStickerStudio] = useState(false);
+  const [commentError, setCommentError] = useState<string | null>(null);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [isDownloading, setIsDownloading] = useState(false);
+  const [actionToast, setActionToast] = useState<string | null>(null);
 
   // Report modal state
   const [reportTarget, setReportTarget] = useState<{
@@ -79,6 +110,11 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const [reportCustomText, setReportCustomText] = useState('');
   const [reportSubmitted, setReportSubmitted] = useState(false);
   const [confirmDeleteVideo, setConfirmDeleteVideo] = useState(false);
+
+  const showToast = (msg: string) => {
+    setActionToast(msg);
+    window.setTimeout(() => setActionToast(null), 2400);
+  };
 
   useEffect(() => {
     if (!video) return;
@@ -126,6 +162,11 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const authorDoc = usersDirectory.find(u => u.uid === video.authorId);
   const followersCount = authorDoc?.followersCount ?? 0;
 
+  const commentAccess = getCommentAccessResult(video, firebaseUser?.uid || null, accessContext);
+  const mediaAccess = getCommentMediaAccessResult(video, firebaseUser?.uid || null, accessContext);
+  const shareAccess = getShareAccessResult(video, firebaseUser?.uid || null, accessContext);
+  const downloadAccess = getDownloadAccessResult(video, firebaseUser?.uid || null, accessContext);
+
   const allComments = videoCommentsMap[video.videoId] || [];
   const rootComments = allComments.filter(c => !c.parentCommentId);
   const getReplies = (parentId: string) =>
@@ -160,12 +201,53 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     setActiveTab('chats');
   };
 
+  const handleDownloadClick = async () => {
+    if (!downloadAccess.allowed) {
+      showToast(downloadAccess.reason || 'Скачивание этого видео запрещено.');
+      return;
+    }
+    if (isDownloading) return;
+    setIsDownloading(true);
+    const res = await downloadVideo(video);
+    setIsDownloading(false);
+    if (res.ok) showToast('Видео сохранено на устройство');
+    else showToast(res.error || 'Не удалось скачать видео');
+  };
+
   const handlePostRootComment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!commentText.trim()) return;
+    if (!commentAccess.allowed) {
+      setCommentError(commentAccess.reason || 'Комментирование ограничено.');
+      return;
+    }
     const text = commentText.trim();
     setCommentText('');
-    await addVideoComment(video, text, null);
+    setCommentError(null);
+    try {
+      await addVideoComment(video, text, null);
+    } catch (err: any) {
+      setCommentError(err?.message || 'Не удалось отправить комментарий.');
+    }
+  };
+
+  const handleSendCommentMedia = async (media: {
+    mediaUrl?: string;
+    mediaFile?: File | null;
+    mediaType: 'gif' | 'sticker';
+  }) => {
+    if (!mediaAccess.allowed) {
+      setCommentError(mediaAccess.reason || 'GIF и стикеры ограничены.');
+      return;
+    }
+    setShowCommentPicker(false);
+    setCommentError(null);
+    try {
+      await addVideoComment(video, commentText, null, media);
+      setCommentText('');
+    } catch (err: any) {
+      setCommentError(err?.message || 'Не удалось отправить GIF/стикер.');
+    }
   };
 
   const handlePostReply = async (e: React.FormEvent) => {
@@ -288,6 +370,54 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                     <ListPlus className="w-4 h-4 text-[#0077FF]" />
                     <span>В плейлист</span>
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (!shareAccess.allowed) {
+                        showToast(shareAccess.reason || 'Пересылка ограничена.');
+                        return;
+                      }
+                      setShowShareModal(true);
+                    }}
+                    className={`px-3.5 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+                      !shareAccess.allowed ? 'opacity-60' : ''
+                    }`}
+                    title={shareAccess.allowed ? 'Поделиться в чате' : shareAccess.reason}
+                  >
+                    <Share2 className="w-4 h-4 text-[#0077FF]" />
+                    <span>Поделиться</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void handleDownloadClick()}
+                    disabled={isDownloading}
+                    className={`px-3.5 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
+                      !downloadAccess.allowed ? 'opacity-60' : ''
+                    }`}
+                    title={downloadAccess.allowed ? 'Скачать видео' : downloadAccess.reason}
+                  >
+                    {isDownloading ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
+                    ) : downloadAccess.allowed ? (
+                      <Download className="w-4 h-4 text-[#0077FF]" />
+                    ) : (
+                      <Lock className="w-3.5 h-3.5 text-[#818C99]" />
+                    )}
+                    <span>Скачать</span>
+                  </button>
+
+                  {isReelVideo(video) && (
+                    <button
+                      type="button"
+                      onClick={() => openReels(video.videoId)}
+                      className="px-3.5 py-2 rounded-lg bg-[#E5EBF1] hover:bg-[#D8E3EE] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                    >
+                      <Clapperboard className="w-4 h-4" />
+                      <span>Открыть в Рилсах</span>
+                    </button>
+                  )}
 
                   {isOwnVideo ? (
                     <>
@@ -429,6 +559,20 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                 )}
               </div>
             )}
+            {/* Owner Privacy Summary */}
+            {isOwnVideo && (
+              <div className="p-2.5 rounded-xl bg-[#F0F6FF] border border-[#0077FF]/20 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#2A5885]">
+                <span className="font-bold inline-flex items-center gap-1">
+                  <Shield className="w-3.5 h-3.5 text-[#0077FF]" />
+                  Приватность:
+                </span>
+                <span>Смотреть: <strong>{getWatchAccessLabel(video.watchAccess)}</strong></span>
+                <span>Комментарии: <strong>{getCommentAccessLabel(video.commentAccess)}</strong></span>
+                <span>Пересылка: <strong>{getShareAccessLabel(video.shareAccess)}</strong></span>
+                <span>Скачивание: <strong>{getDownloadAccessLabel(video.downloadAccess)}</strong></span>
+                <span>GIF/стикеры: <strong>{getCommentMediaAccessLabel(video.commentMediaAccess)}</strong></span>
+              </div>
+            )}
           </div>
 
           {/* Threaded Comments Section */}
@@ -439,33 +583,101 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
               </h3>
             </div>
 
-            {/* New Root Comment Form */}
-            <form onSubmit={handlePostRootComment} className="flex items-start gap-3">
-              {profile?.avatarUrl && (
-                <img
-                  src={profile.avatarUrl}
-                  alt={profile.displayName}
-                  className="w-9 h-9 rounded-full object-cover shrink-0 border border-[#E1E3E6]"
-                />
-              )}
-              <div className="flex-1 flex items-center gap-2">
-                <input
-                  type="text"
-                  value={commentText}
-                  onChange={e => setCommentText(e.target.value)}
-                  placeholder="Написать комментарий к видео..."
-                  className="v7-input text-xs py-2.5"
-                />
-                <button
-                  type="submit"
-                  disabled={!commentText.trim()}
-                  className="px-4 py-2.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
-                >
-                  <Send className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">Отправить</span>
-                </button>
+            {commentError && (
+              <div className="p-2.5 rounded-lg bg-[#FFEAEA] text-[#E64646] text-xs font-medium">
+                {commentError}
               </div>
-            </form>
+            )}
+
+            {/* New Root Comment Form */}
+            {!commentAccess.allowed ? (
+              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#818C99] flex items-center gap-2">
+                <Lock className="w-4 h-4 shrink-0" />
+                <span>{commentAccess.reason}</span>
+              </div>
+            ) : (
+              <form onSubmit={handlePostRootComment} className="flex items-start gap-2.5 relative">
+                {profile?.avatarUrl && (
+                  <img
+                    src={profile.avatarUrl}
+                    alt={profile.displayName}
+                    className="w-9 h-9 rounded-full object-cover shrink-0 border border-[#E1E3E6]"
+                  />
+                )}
+                <div className="flex-1 flex items-center gap-2 relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowCommentPicker(prev => !prev)}
+                    className={`p-2 rounded-full transition-colors cursor-pointer shrink-0 ${
+                      mediaAccess.allowed
+                        ? 'bg-[#F0F2F5] hover:bg-[#E5EBF1] text-[#656565] hover:text-[#0077FF]'
+                        : 'bg-[#F0F2F5]/60 text-[#818C99]'
+                    }`}
+                    title={
+                      mediaAccess.allowed
+                        ? 'Эмодзи, GIF и стикеры'
+                        : mediaAccess.reason || 'GIF и стикеры ограничены'
+                    }
+                  >
+                    <Smile className="w-4 h-4" />
+                  </button>
+
+                  {showCommentPicker && (
+                    <div className="absolute left-0 bottom-full mb-2 z-40">
+                      <ChatEmojiPicker
+                        userId={profile?.uid || 'default'}
+                        onSelect={emoji => setCommentText(prev => `${prev}${emoji}`)}
+                        onClose={() => setShowCommentPicker(false)}
+                        customStickers={customStickers}
+                        onSelectSticker={
+                          mediaAccess.allowed
+                            ? st =>
+                                void handleSendCommentMedia({
+                                  mediaUrl: st.imageUrl,
+                                  mediaType: 'sticker',
+                                })
+                            : undefined
+                        }
+                        onSelectGif={
+                          mediaAccess.allowed
+                            ? gif =>
+                                void handleSendCommentMedia({
+                                  mediaUrl: gif.file ? undefined : gif.url,
+                                  mediaFile: gif.file || null,
+                                  mediaType: 'gif',
+                                })
+                            : undefined
+                        }
+                        onOpenStickerStudio={
+                          mediaAccess.allowed
+                            ? () => {
+                                setShowCommentPicker(false);
+                                setShowStickerStudio(true);
+                              }
+                            : undefined
+                        }
+                      />
+                    </div>
+                  )}
+
+                  <input
+                    type="text"
+                    value={commentText}
+                    onChange={e => setCommentText(e.target.value)}
+                    placeholder="Написать комментарий к видео..."
+                    className="v7-input text-xs py-2.5"
+                  />
+                  <button
+                    type="submit"
+                    disabled={!commentText.trim()}
+                    className="px-4 py-2.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Отправить</span>
+                  </button>
+                </div>
+              </form>
+            )}
 
             {/* Comments List with Replies */}
             {rootComments.length === 0 ? (
@@ -511,9 +723,22 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                             </span>
                           </div>
 
-                          <p className="text-xs text-[#19191A] mt-1 break-words leading-relaxed">
-                            {comment.content}
-                          </p>
+                          {comment.content && (
+                            <p className="text-xs text-[#19191A] mt-1 break-words leading-relaxed whitespace-pre-wrap">
+                              {comment.content}
+                            </p>
+                          )}
+                          {comment.mediaUrl && comment.mediaType && comment.mediaType !== 'none' && (
+                            <img
+                              src={comment.mediaUrl}
+                              alt={comment.mediaType}
+                              className={`mt-2 rounded-xl object-contain ${
+                                comment.mediaType === 'sticker'
+                                  ? 'max-h-28 w-auto'
+                                  : 'max-h-52 max-w-full border border-[#E1E3E6]'
+                              }`}
+                            />
+                          )}
 
                           {/* Comment Action Bar */}
                           <div className="flex flex-wrap items-center gap-4 mt-2 pt-1.5 border-t border-[#E1E3E6] text-[11px]">
@@ -614,9 +839,20 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                                       {formatVideoDate(reply.createdAt)}
                                     </span>
                                   </div>
-                                  <p className="text-xs text-[#19191A] mt-0.5 break-words">
-                                    {reply.content}
-                                  </p>
+                                  {reply.content && (
+                                    <p className="text-xs text-[#19191A] mt-0.5 break-words">
+                                      {reply.content}
+                                    </p>
+                                  )}
+                                  {reply.mediaUrl && reply.mediaType && reply.mediaType !== 'none' && (
+                                    <img
+                                      src={reply.mediaUrl}
+                                      alt={reply.mediaType}
+                                      className={`mt-1.5 rounded-lg object-contain ${
+                                        reply.mediaType === 'sticker' ? 'max-h-24 w-auto' : 'max-h-40 max-w-full'
+                                      }`}
+                                    />
+                                  )}
                                   <div className="flex items-center gap-3 mt-1.5 text-[11px]">
                                     <button
                                       type="button"
@@ -859,6 +1095,27 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
               </form>
             )}
           </div>
+        </div>
+      )}
+      {showShareModal && (
+        <ShareVideoModal video={video} onClose={() => setShowShareModal(false)} />
+      )}
+
+      {showStickerStudio && (
+        <StickerStudioModal
+          onClose={() => setShowStickerStudio(false)}
+          onStickerCreatedAndSend={st => {
+            setShowStickerStudio(false);
+            if (st?.imageUrl) {
+              void handleSendCommentMedia({ mediaUrl: st.imageUrl, mediaType: 'sticker' });
+            }
+          }}
+        />
+      )}
+
+      {actionToast && (
+        <div className="fixed bottom-24 sm:bottom-8 left-1/2 -translate-x-1/2 z-[140] px-4 py-2 rounded-full bg-[#19191A]/90 text-white text-xs font-semibold shadow-xl">
+          {actionToast}
         </div>
       )}
     </div>

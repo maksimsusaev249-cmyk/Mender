@@ -537,6 +537,19 @@ export type VideoCategory =
   | 'Творчество'
   | 'Блоги';
 
+export type VideoContentType = 'video' | 'reel';
+export type VideoWatchAccess = 'everyone' | 'subscribers' | 'selected' | 'friends' | 'only_me';
+export type VideoCommentAccess = 'everyone' | 'subscribers' | 'selected' | 'friends' | 'nobody';
+export type VideoShareAccess = 'everyone' | 'subscribers' | 'friends' | 'only_me';
+export type VideoDownloadAccess = 'everyone' | 'subscribers' | 'friends' | 'only_me' | 'nobody';
+export type VideoCommentMediaAccess =
+  | 'everyone'
+  | 'subscribers'
+  | 'friends'
+  | 'selected'
+  | 'only_me'
+  | 'nobody';
+
 export interface MenderVideo {
   videoId: string;
   authorId: string;
@@ -554,6 +567,16 @@ export interface MenderVideo {
   mimeType: string;
   status: 'draft' | 'published';
   visibility: VisibilityType;
+  contentType?: VideoContentType;
+  isReel?: boolean;
+  watchAccess?: VideoWatchAccess;
+  watchAllowedUserIds?: string[];
+  commentAccess?: VideoCommentAccess;
+  commentAllowedUserIds?: string[];
+  shareAccess?: VideoShareAccess;
+  downloadAccess?: VideoDownloadAccess;
+  commentMediaAccess?: VideoCommentMediaAccess;
+  commentMediaAllowedUserIds?: string[];
   viewsCount: number;
   likesCount: number;
   commentsCount: number;

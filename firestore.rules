@@ -938,7 +938,13 @@ service cloud.firestore {
         'videoId', 'authorId', 'authorName', 'authorUsername', 'authorAvatar',
         'title', 'description', 'category', 'hashtags',
         'videoUrl', 'thumbnailUrl', 'duration', 'sizeBytes', 'mimeType',
-        'status', 'visibility', 'viewsCount', 'likesCount', 'commentsCount',
+        'status', 'visibility',
+        'contentType', 'isReel',
+        'watchAccess', 'watchAllowedUserIds',
+        'commentAccess', 'commentAllowedUserIds',
+        'shareAccess', 'downloadAccess',
+        'commentMediaAccess', 'commentMediaAllowedUserIds',
+        'viewsCount', 'likesCount', 'commentsCount',
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.videoId)
@@ -957,11 +963,61 @@ service cloud.firestore {
       && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
       && data.status is string && data.status.size() <= 20 && data.status in ['published', 'draft']
       && data.visibility is string && data.visibility.size() <= 20 && data.visibility in ['public', 'private']
+      && (!('contentType' in data) || data.contentType in ['video', 'reel'])
+      && (!('isReel' in data) || data.isReel is bool)
+      && (!('watchAccess' in data) || data.watchAccess in ['everyone', 'subscribers', 'selected', 'friends', 'only_me'])
+      && (!('watchAllowedUserIds' in data) || isValidOptionalUidList(data.watchAllowedUserIds))
+      && (!('commentAccess' in data) || data.commentAccess in ['everyone', 'subscribers', 'selected', 'friends', 'nobody'])
+      && (!('commentAllowedUserIds' in data) || isValidOptionalUidList(data.commentAllowedUserIds))
+      && (!('shareAccess' in data) || data.shareAccess in ['everyone', 'subscribers', 'friends', 'only_me'])
+      && (!('downloadAccess' in data) || data.downloadAccess in ['everyone', 'subscribers', 'friends', 'only_me', 'nobody'])
+      && (!('commentMediaAccess' in data) || data.commentMediaAccess in ['everyone', 'subscribers', 'friends', 'selected', 'only_me', 'nobody'])
+      && (!('commentMediaAllowedUserIds' in data) || isValidOptionalUidList(data.commentMediaAllowedUserIds))
       && data.viewsCount is int && data.viewsCount >= 0
       && data.likesCount is int && data.likesCount >= 0
       && data.commentsCount is int && data.commentsCount >= 0
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
+    }
+
+    function isValidOptionalUidList(items) {
+      return items is list && items.size() <= 50 && (items.size() == 0 || items[0] is string);
+    }
+
+    function matchesVideoAudience(authorId, mode, allowedIds) {
+      return mode == 'everyone'
+        || (mode == 'selected' && request.auth.uid in allowedIds)
+        || (mode in ['friends', 'subscribers']
+          && exists(/databases/$(database)/documents/users/$(authorId)/connections/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(authorId)/connections/$(request.auth.uid)).data.relation in (mode == 'friends' ? ['friend'] : ['friend', 'follower']));
+    }
+
+    function canViewMenderVideoDoc(data) {
+      return isOwner(data.authorId)
+        || (data.status == 'published' && (
+          data.visibility == 'public'
+          || matchesVideoAudience(data.authorId, data.get('watchAccess', 'everyone'), data.get('watchAllowedUserIds', []))
+        ));
+    }
+
+    function canCommentOnMenderVideo(videoData) {
+      return videoData.get('commentAccess', 'everyone') != 'nobody'
+        && (isOwner(videoData.authorId) || (
+          canViewMenderVideoDoc(videoData)
+          && matchesVideoAudience(videoData.authorId, videoData.get('commentAccess', 'everyone'), videoData.get('commentAllowedUserIds', []))
+        ));
+    }
+
+    function canSendMediaInMenderVideoComment(videoData, commentData) {
+      return !('mediaUrl' in commentData)
+        || commentData.mediaUrl.size() == 0
+        || (
+          videoData.get('commentMediaAccess', 'everyone') != 'nobody'
+          && (
+            isOwner(videoData.authorId)
+            || matchesVideoAudience(videoData.authorId, videoData.get('commentMediaAccess', 'everyone'), videoData.get('commentMediaAllowedUserIds', []))
+          )
+        );
     }
 
     function isValidMenderVideoView(data) {
@@ -1854,6 +1910,27 @@ service cloud.firestore {
           && isOwner(existing().recipientId);
       }
 
+      match /liked_videos/{videoId} {
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(videoId) && isOwner(userId);
+        allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().userId);
+
+        allow create: if isVerified()
+          && isValidId(userId)
+          && isValidId(videoId)
+          && isOwner(userId)
+          && isValidMenderVideoLike(incoming())
+          && incoming().videoId == videoId
+          && incoming().userId == userId
+          && incoming().createdAt == request.time;
+
+        allow update: if false;
+
+        allow delete: if isVerified()
+          && isValidId(userId)
+          && isValidId(videoId)
+          && isOwner(userId);
+      }
+
       match /liked_posts/{postId} {
         allow get: if isSignedIn() && isValidId(userId) && isValidId(postId) && isOwner(userId);
         allow list: if isSignedIn() && isOwner(userId) && isOwner(existing().userId);
@@ -2705,10 +2782,10 @@ service cloud.firestore {
     match /mender_videos/{videoId} {
       allow get: if isSignedIn()
         && isValidId(videoId)
-        && (existing().visibility == 'public' || isOwner(existing().authorId));
+        && canViewMenderVideoDoc(existing());
 
       allow list: if isSignedIn()
-        && (existing().visibility == 'public' || isOwner(existing().authorId));
+        && canViewMenderVideoDoc(existing());
 
       allow create: if isVerified()
         && isValidId(videoId)
@@ -2732,25 +2809,25 @@ service cloud.firestore {
           (isOwner(existing().authorId) && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'category', 'hashtags', 'videoUrl',
             'thumbnailUrl', 'duration', 'sizeBytes', 'mimeType',
-            'status', 'visibility', 'updatedAt'
+            'status', 'visibility',
+            'contentType', 'isReel',
+            'watchAccess', 'watchAllowedUserIds',
+            'commentAccess', 'commentAllowedUserIds',
+            'shareAccess', 'downloadAccess',
+            'commentMediaAccess', 'commentMediaAllowedUserIds',
+            'updatedAt'
           ]))
           ||
           (
-            (existing().visibility == 'public' || isOwner(existing().authorId))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
-            && incoming().viewsCount == existing().viewsCount + 1
-          )
-          ||
-          (
-            (existing().visibility == 'public' || isOwner(existing().authorId))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
-            && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1)
-          )
-          ||
-          (
-            (existing().visibility == 'public' || isOwner(existing().authorId))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
-            && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1)
+            canViewMenderVideoDoc(existing())
+            && (
+              (incoming().diff(existing()).affectedKeys().hasOnly(['viewsCount', 'updatedAt'])
+                && incoming().viewsCount == existing().viewsCount + 1)
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+                && (incoming().likesCount == existing().likesCount + 1 || incoming().likesCount == existing().likesCount - 1))
+              || (incoming().diff(existing()).affectedKeys().hasOnly(['commentsCount', 'updatedAt'])
+                && (incoming().commentsCount == existing().commentsCount + 1 || incoming().commentsCount == existing().commentsCount - 1))
+            )
           )
         );
 
@@ -2800,19 +2877,19 @@ service cloud.firestore {
           && isValidId(videoId)
           && isValidId(commentId)
           && existing().videoId == videoId
-          && (
-            get(/databases/$(database)/documents/mender_videos/$(videoId)).data.visibility == 'public'
-            || get(/databases/$(database)/documents/mender_videos/$(videoId)).data.authorId == request.auth.uid
-          );
+          && canViewMenderVideoDoc(get(/databases/$(database)/documents/mender_videos/$(videoId)).data);
 
         allow list: if isSignedIn()
-          && existing().videoId == videoId;
+          && existing().videoId == videoId
+          && canViewMenderVideoDoc(get(/databases/$(database)/documents/mender_videos/$(videoId)).data);
 
         allow create: if isVerified()
           && isValidId(videoId)
           && isValidId(commentId)
           && isValidMenderVideoComment(incoming())
           && exists(/databases/$(database)/documents/mender_videos/$(videoId))
+          && canCommentOnMenderVideo(get(/databases/$(database)/documents/mender_videos/$(videoId)).data)
+          && canSendMediaInMenderVideoComment(get(/databases/$(database)/documents/mender_videos/$(videoId)).data, incoming())
           && incoming().commentId == commentId
           && incoming().videoId == videoId
           && isOwner(incoming().authorId)

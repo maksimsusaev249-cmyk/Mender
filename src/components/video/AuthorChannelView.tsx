@@ -5,6 +5,7 @@ import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { MenderVideo, UserPublic, VideoPlaylist } from '../../types';
+import { isReelVideo } from '../../utils/videoPrivacy';
 import { VideoCard } from './VideoCard';
 import {
   ArrowLeft,
@@ -29,6 +30,7 @@ export const AuthorChannelView: React.FC<AuthorChannelViewProps> = ({ onOpenPlay
     allAccessibleVideos,
     allAccessiblePlaylists,
     openVideoPlayer,
+    openReels,
     openAuthorProfile,
     openUploadStudio,
     deleteVideo,
@@ -68,7 +70,7 @@ export const AuthorChannelView: React.FC<AuthorChannelViewProps> = ({ onOpenPlay
 
   const authorVideos = allAccessibleVideos.filter(v => {
     if (v.authorId !== authorId) return false;
-    if (!isMe && (v.status !== 'published' || v.visibility !== 'public')) return false;
+    if (!isMe && v.status !== 'published') return false;
     return true;
   });
 
@@ -279,7 +281,7 @@ export const AuthorChannelView: React.FC<AuthorChannelViewProps> = ({ onOpenPlay
                 key={video.videoId}
                 video={video}
                 isOwnVideo={isMe}
-                onSelectVideo={v => openVideoPlayer(v.videoId)}
+                onSelectVideo={v => (isReelVideo(v) ? openReels(v.videoId) : openVideoPlayer(v.videoId))}
                 onSelectAuthor={aId => openAuthorProfile(aId)}
                 onAddToPlaylist={v => onOpenPlaylistModal(v)}
                 onEditVideo={v => openUploadStudio(v)}

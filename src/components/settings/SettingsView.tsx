@@ -1,6 +1,8 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
+import { useVideo } from '../../context/VideoContext';
+import { isReelVideo } from '../../utils/videoPrivacy';
 import {
   Check,
   Sparkles,
@@ -63,6 +65,7 @@ import {
   Menu,
   Smile,
   Star,
+  Clapperboard,
 } from 'lucide-react';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { MenderPlusSettingsPanel } from './MenderPlusSettingsPanel';
@@ -238,6 +241,7 @@ export const SettingsView: React.FC = () => {
     toggleLikeComment,
     refreshPageDataNow,
   } = useChat();
+  const { likedVideos, openVideoPlayer, openReels } = useVideo();
 
   const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
     refreshPageDataNow({ force: true })
@@ -313,6 +317,7 @@ export const SettingsView: React.FC = () => {
   const [dragOverReactionEmoji, setDragOverReactionEmoji] = useState<string | null>(null);
   const [selectedQuickReaction, setSelectedQuickReaction] = useState<string | null>(null);
   const [profileTab, setProfileTab] = useState<'my_posts' | 'liked_posts'>('my_posts');
+  const [likedKindTab, setLikedKindTab] = useState<'all' | 'posts' | 'videos'>('all');
 
   const handleCreateDesktopShortcut = async () => {
     setShortcutCreatedMessage(null);
@@ -1047,7 +1052,7 @@ export const SettingsView: React.FC = () => {
                     }}
                     className="px-3 py-1 rounded-lg bg-[#EDEFEF] hover:bg-[#E5E7E8] text-xs text-[#2C3138] font-medium cursor-pointer"
                   >
-                    Понравилось ❤️: <span className="font-bold text-[#E64646]">{likedPosts.length}</span>
+                    Понравилось ❤️: <span className="font-bold text-[#E64646]">{likedPosts.length + likedVideos.length}</span>
                   </button>
                 </div>
               </div>
@@ -1260,7 +1265,7 @@ export const SettingsView: React.FC = () => {
                         onClick={() => setProfileTab('liked_posts')}
                         className="flex items-center gap-1 text-[#818C99] hover:text-[#E64646] cursor-pointer"
                       >
-                        <span className="font-bold text-[#19191A]">{likedPosts.length}</span>
+                        <span className="font-bold text-[#19191A]">{likedPosts.length + likedVideos.length}</span>
                         <span>понравилось</span>
                       </button>
                       <span className="flex items-center gap-1 text-[#818C99]">
@@ -1467,20 +1472,148 @@ export const SettingsView: React.FC = () => {
                 }`}
               >
                 <Heart className="w-3.5 h-3.5 fill-current" />
-                <span>Понравилось ({likedPosts.length})</span>
+                <span>Понравилось ({likedPosts.length + likedVideos.length})</span>
               </button>
             </div>
 
+            {profileTab === 'liked_posts' && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setLikedKindTab('all')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
+                    likedKindTab === 'all'
+                      ? 'bg-[#0077FF] text-white'
+                      : 'bg-white border border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                  }`}
+                >
+                  Все ({likedPosts.length + likedVideos.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLikedKindTab('posts')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-colors ${
+                    likedKindTab === 'posts'
+                      ? 'bg-[#0077FF] text-white'
+                      : 'bg-white border border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                  }`}
+                >
+                  Публикации ({likedPosts.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLikedKindTab('videos')}
+                  className={`px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer transition-colors flex items-center gap-1 ${
+                    likedKindTab === 'videos'
+                      ? 'bg-[#0077FF] text-white'
+                      : 'bg-white border border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                  }`}
+                >
+                  <Clapperboard className="w-3.5 h-3.5" />
+                  <span>Видео и рилсы ({likedVideos.length})</span>
+                </button>
+              </div>
+            )}
+
+            {/* Понравившиеся видео и рилсы */}
+            {profileTab === 'liked_posts' && likedKindTab !== 'posts' && (
+              <div className="space-y-2.5">
+                {likedVideos.length > 0 ? (
+                  <>
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-xs font-bold text-[#19191A] flex items-center gap-1.5">
+                        <Film className="w-3.5 h-3.5 text-[#0077FF]" />
+                        <span>Понравившиеся видео и рилсы ({likedVideos.length})</span>
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      {likedVideos.map(video => {
+                        const reel = isReelVideo(video);
+                        return (
+                          <button
+                            key={video.videoId}
+                            type="button"
+                            onClick={() => {
+                              setActiveTab('video');
+                              if (reel) {
+                                openReels(video.videoId);
+                              } else {
+                                openVideoPlayer(video.videoId);
+                              }
+                            }}
+                            className="group bg-white border border-[#E1E3E6] hover:border-[#0077FF]/40 rounded-xl overflow-hidden text-left shadow-xs transition-all cursor-pointer flex flex-col"
+                          >
+                            <div className="relative aspect-video bg-[#14171A] overflow-hidden">
+                              {video.thumbnailUrl ? (
+                                <img
+                                  src={video.thumbnailUrl}
+                                  alt={video.title}
+                                  referrerPolicy="no-referrer"
+                                  className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-300"
+                                />
+                              ) : (
+                                <div className="w-full h-full flex items-center justify-center text-white/40">
+                                  <Film className="w-7 h-7" />
+                                </div>
+                              )}
+                              <div className="absolute inset-0 bg-black/15 group-hover:bg-black/25 transition-colors flex items-center justify-center">
+                                <div className="w-9 h-9 rounded-full bg-black/60 text-white flex items-center justify-center">
+                                  <Play className="w-4 h-4 fill-current ml-0.5" />
+                                </div>
+                              </div>
+                              {reel && (
+                                <span className="absolute top-2 left-2 px-2 py-0.5 rounded-full bg-black/70 text-white text-[10px] font-bold flex items-center gap-1">
+                                  <Clapperboard className="w-3 h-3" />
+                                  <span>Рилс</span>
+                                </span>
+                              )}
+                            </div>
+                            <div className="p-3 space-y-1 flex-1 flex flex-col justify-between">
+                              <h4 className="text-xs font-bold text-[#19191A] line-clamp-2 group-hover:text-[#0077FF] transition-colors">
+                                {video.title}
+                              </h4>
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-[#818C99] pt-1">
+                                <span className="truncate">{video.authorName}</span>
+                                <span className="shrink-0 flex items-center gap-2 tabular-nums">
+                                  <span className="flex items-center gap-0.5">
+                                    <Eye className="w-3 h-3" />
+                                    {video.viewsCount || 0}
+                                  </span>
+                                  <span className="flex items-center gap-0.5 text-[#E64646]">
+                                    <Heart className="w-3 h-3 fill-current" />
+                                    {video.likesCount || 0}
+                                  </span>
+                                </span>
+                              </div>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : likedKindTab === 'videos' ? (
+                  <div className="bg-white border border-[#E1E3E6] rounded-xl p-6 text-center text-xs text-[#818C99] shadow-xs">
+                    Вы пока не отметили «Нравится» ни на одном видео или рилсе.
+                  </div>
+                ) : null}
+              </div>
+            )}
+
             {/* Список публикаций на стене */}
+            {(profileTab !== 'liked_posts' || likedKindTab !== 'videos') && (
             <div className="space-y-3">
               {displayedProfilePosts.length === 0 ? (
+                profileTab === 'liked_posts' && likedKindTab === 'all' && likedVideos.length > 0 ? null : (
                 <div className="bg-white border border-[#E1E3E6] rounded-xl p-6 text-center text-xs text-[#818C99] shadow-xs">
                   {selectedFolderId !== 'all'
                     ? 'В выбранной папке пока нет записей. Нажмите «В папку» на любой записи, чтобы добавить её сюда.'
                     : profileTab === 'my_posts'
                     ? 'На стене пока нет ни одной записи. Опубликуйте первую запись выше!'
-                    : 'Вы пока не отметили «Нравится» ни на одной записи.'}
+                    : likedKindTab === 'posts'
+                    ? 'Вы пока не отметили «Нравится» ни на одной записи.'
+                    : 'Вы пока не отметили «Нравится» ни на одной записи, видео или рилсе.'}
                 </div>
+                )
               ) : (
                 displayedProfilePosts.map((post: Post) => {
                   const isAuthor = Boolean(profile?.uid && post.authorId === profile.uid);
@@ -1805,6 +1938,7 @@ export const SettingsView: React.FC = () => {
                 })
               )}
             </div>
+            )}
           </div>
         )}
 

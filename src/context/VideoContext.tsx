@@ -27,6 +27,8 @@ import {
   VideoPlaylist,
   VideoNotification,
   VisibilityType,
+  CommentMediaType,
+  VideoContentType,
 } from '../types';
 import { sanitizeId } from '../utils/crypto';
 import {
@@ -35,12 +37,27 @@ import {
   validateCoverImageFile,
   listOfflineVideoIds,
   cacheMediaUrlForOffline,
+  resolvePlayableMediaUrl,
 } from '../utils/media';
+import { saveBlobOnDesktopOrBrowser } from '../utils/electron';
 import {
   saveOfflineSnapshot,
   loadOfflineSnapshot,
   sanitizeForSnapshot,
 } from '../utils/offlineSync';
+import {
+  DEFAULT_VIDEO_PRIVACY,
+  VideoAccessContext,
+  VideoPrivacySettings,
+  canWatchVideo,
+  extractVideoPrivacy,
+  getCommentAccessResult,
+  getCommentMediaAccessResult,
+  getDownloadAccessResult,
+  isReelVideo,
+  sanitizeAllowedUserIds,
+  watchAccessToVisibility,
+} from '../utils/videoPrivacy';
 
 function extractTsMs(ts: any, fallbackId?: string): number {
   if (ts) {
@@ -63,6 +80,7 @@ function extractTsMs(ts: any, fallbackId?: string): number {
 
 export type VideoSubView =
   | 'home'
+  | 'reels'
   | 'watch'
   | 'upload'
   | 'author'
@@ -74,6 +92,9 @@ interface VideoContextType {
   publicVideos: MenderVideo[];
   myVideos: MenderVideo[];
   allAccessibleVideos: MenderVideo[];
+  regularVideos: MenderVideo[];
+  reels: MenderVideo[];
+  likedVideos: MenderVideo[];
   videoLikesByMe: Record<string, boolean>;
   videoCommentsMap: Record<string, MenderVideoComment[]>;
   publicPlaylists: VideoPlaylist[];
@@ -83,17 +104,22 @@ interface VideoContextType {
   unreadNotificationsCount: number;
   offlineVideoIds: Record<string, boolean>;
   refreshOfflineVideoIds: () => Promise<void>;
+  accessContext: VideoAccessContext;
   // Navigation state inside Mender Video
   videoSubView: VideoSubView;
   setVideoSubView: (view: VideoSubView) => void;
   activeVideoId: string | null;
+  activeReelId: string | null;
   activePlaylistId: string | null;
   selectedAuthorId: string | null;
   editingVideo: MenderVideo | null;
+  uploadDefaultContentType: VideoContentType;
   setEditingVideo: (video: MenderVideo | null) => void;
   openVideoPlayer: (videoId: string, playlistId?: string | null) => void;
+  openReels: (reelId?: string | null) => void;
   openAuthorProfile: (authorId: string) => void;
-  openUploadStudio: (videoToEdit?: MenderVideo | null) => void;
+  openUploadStudio: (videoToEdit?: MenderVideo | null, defaultContentType?: VideoContentType) => void;
+  refreshVideosFeed: () => Promise<void>;
   // Actions
   publishOrSaveVideo: (params: {
     file?: File | null;
@@ -106,7 +132,9 @@ interface VideoContextType {
     customCoverFile?: File | null;
     duration: number;
     status: 'draft' | 'published';
-    visibility: VisibilityType;
+    visibility?: VisibilityType;
+    contentType?: VideoContentType;
+    privacy?: VideoPrivacySettings;
     onProgress?: (pct: number) => void;
   }) => Promise<MenderVideo>;
   updateVideoMetadata: (
@@ -118,17 +146,21 @@ interface VideoContextType {
       hashtags: string[];
       thumbnailUrl: string;
       status: 'draft' | 'published';
-      visibility: VisibilityType;
+      visibility?: VisibilityType;
+      contentType?: VideoContentType;
+      privacy?: VideoPrivacySettings;
     }
   ) => Promise<void>;
   deleteVideo: (videoId: string) => Promise<void>;
+  downloadVideo: (video: MenderVideo) => Promise<{ ok: boolean; error?: string }>;
   recordUniqueVideoView: (video: MenderVideo) => Promise<void>;
   toggleLikeVideo: (video: MenderVideo) => Promise<void>;
   subscribeToVideoComments: (videoId: string) => () => void;
   addVideoComment: (
     video: MenderVideo,
     content: string,
-    parentComment?: MenderVideoComment | null
+    parentComment?: MenderVideoComment | null,
+    mediaOptions?: { mediaUrl?: string; mediaFile?: File | null; mediaType?: CommentMediaType }
   ) => Promise<void>;
   toggleLikeVideoComment: (video: MenderVideo, comment: MenderVideoComment) => Promise<void>;
   deleteVideoComment: (video: MenderVideo, comment: MenderVideoComment) => Promise<void>;
@@ -159,13 +191,15 @@ interface VideoContextType {
 const VideoContext = createContext<VideoContextType | undefined>(undefined);
 
 export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, profile, isAuthReady, isCloudSession } = useAuth();
+  const { firebaseUser, profile, isAuthReady, isCloudSession, friendsUids, subscriptions, isSubscribed } = useAuth();
   const hasCloudAuth = Boolean(
     isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
   );
 
   const [publicVideos, setPublicVideos] = useState<MenderVideo[]>([]);
   const [myVideos, setMyVideos] = useState<MenderVideo[]>([]);
+  const [selectedAccessVideos, setSelectedAccessVideos] = useState<MenderVideo[]>([]);
+  const [fetchedLikedExtraVideos, setFetchedLikedExtraVideos] = useState<MenderVideo[]>([]);
   const [videoLikesByMe, setVideoLikesByMe] = useState<Record<string, boolean>>({});
   const [videoCommentsMap, setVideoCommentsMap] = useState<Record<string, MenderVideoComment[]>>({});
   const [publicPlaylists, setPublicPlaylists] = useState<VideoPlaylist[]>([]);
@@ -175,12 +209,23 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const [videoSubView, setVideoSubView] = useState<VideoSubView>('home');
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
+  const [activeReelId, setActiveReelId] = useState<string | null>(null);
   const [activePlaylistId, setActivePlaylistId] = useState<string | null>(null);
   const [selectedAuthorId, setSelectedAuthorId] = useState<string | null>(null);
   const [editingVideo, setEditingVideo] = useState<MenderVideo | null>(null);
+  const [uploadDefaultContentType, setUploadDefaultContentType] = useState<VideoContentType>('video');
 
   const checkedLikesRef = useRef<Set<string>>(new Set());
+  const fetchedLikedVideoIdsRef = useRef<Set<string>>(new Set());
   const inFlightViewSetRef = useRef<Set<string>>(new Set());
+
+  const accessContext = React.useMemo<VideoAccessContext>(
+    () => ({
+      friendsUids: friendsUids || [],
+      isSubscribedToAuthor: (authorId: string) => isSubscribed(authorId),
+    }),
+    [friendsUids, isSubscribed]
+  );
 
   const refreshOfflineVideoIds = useCallback(async () => {
     const ids = await listOfflineVideoIds();
@@ -195,15 +240,53 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     void refreshOfflineVideoIds();
   }, [refreshOfflineVideoIds]);
 
+  const refreshVideosFeed = useCallback(async () => {
+    const uid = hasCloudAuth ? firebaseUser?.uid : null;
+    if (!uid) return;
+    try {
+      const [pubSnap, mySnap] = await Promise.all([
+        getDocs(query(collection(db, 'mender_videos'), where('visibility', '==', 'public'))),
+        getDocs(query(collection(db, 'mender_videos'), where('authorId', '==', uid))),
+      ]);
+      const pubList = pubSnap.docs
+        .map(d => d.data() as MenderVideo)
+        .filter(v => v.status === 'published')
+        .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId));
+      const myList = mySnap.docs
+        .map(d => d.data() as MenderVideo)
+        .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId));
+
+      setPublicVideos(pubList);
+      setMyVideos(myList);
+
+      [...pubList, ...myList].forEach(v => {
+        if (!checkedLikesRef.current.has(v.videoId)) {
+          checkedLikesRef.current.add(v.videoId);
+          getDoc(doc(db, 'mender_videos', v.videoId, 'likes', uid))
+            .then(likeSnap => {
+              setVideoLikesByMe(prev => ({ ...prev, [v.videoId]: likeSnap.exists() }));
+            })
+            .catch(() => {});
+        }
+      });
+    } catch (err) {
+      if (isRecoverableFirestoreWatchError(err)) return;
+      handleFirestoreError(err, OperationType.LIST, 'mender_videos (refresh)');
+    }
+  }, [hasCloudAuth, firebaseUser?.uid]);
+
   useEffect(() => {
     if (!isAuthReady || !firebaseUser || !profile) {
       setPublicVideos([]);
       setMyVideos([]);
+      setSelectedAccessVideos([]);
+      setFetchedLikedExtraVideos([]);
       setVideoLikesByMe({});
       setPublicPlaylists([]);
       setMyPlaylists([]);
       setVideoNotifications([]);
       checkedLikesRef.current.clear();
+      fetchedLikedVideoIdsRef.current.clear();
       return;
     }
 
@@ -215,12 +298,16 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       loadOfflineSnapshot<MenderVideo[]>(`video_my_videos_${uid}`),
       loadOfflineSnapshot<VideoPlaylist[]>(`video_pub_playlists_${uid}`),
       loadOfflineSnapshot<VideoPlaylist[]>(`video_my_playlists_${uid}`),
-    ]).then(([pubV, myV, pubP, myP]) => {
+      loadOfflineSnapshot<Record<string, boolean>>(`video_likes_by_me_${uid}`),
+    ]).then(([pubV, myV, pubP, myP, likesSnap]) => {
       if (!active) return;
       if (pubV?.length) setPublicVideos(prev => (prev.length === 0 ? pubV : prev));
       if (myV?.length) setMyVideos(prev => (prev.length === 0 ? myV : prev));
       if (pubP?.length) setPublicPlaylists(prev => (prev.length === 0 ? pubP : prev));
       if (myP?.length) setMyPlaylists(prev => (prev.length === 0 ? myP : prev));
+      if (likesSnap && Object.keys(likesSnap).length > 0) {
+        setVideoLikesByMe(prev => (Object.keys(prev).length === 0 ? likesSnap : prev));
+      }
     });
 
     if (!hasCloudAuth) {
@@ -347,6 +434,62 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     );
 
+    // 6. Videos shared directly with me via "selected users" privacy
+    const selectedVideosQuery = query(
+      collection(db, 'mender_videos'),
+      where('watchAllowedUserIds', 'array-contains', uid)
+    );
+    const unsubSelectedVideos = onSnapshot(
+      selectedVideosQuery,
+      snap => {
+        const list = snap.docs
+          .map(d => d.data() as MenderVideo)
+          .filter(v => v.status === 'published');
+        setSelectedAccessVideos(list);
+      },
+      () => {
+        // Silently ignore if index/permission isn't ready yet
+      }
+    );
+
+    // 7. User's liked videos index (persistent cross-device «Понравилось»)
+    const likedVideosQuery = query(
+      collection(db, 'users', uid, 'liked_videos'),
+      where('userId', '==', uid)
+    );
+    const unsubLikedVideos = onSnapshot(
+      likedVideosQuery,
+      snap => {
+        const nextMap: Record<string, boolean> = {};
+        snap.docs.forEach(d => {
+          const data = d.data() as { videoId?: string };
+          const vidId = data.videoId || d.id;
+          if (vidId) {
+            nextMap[vidId] = true;
+            if (!fetchedLikedVideoIdsRef.current.has(vidId)) {
+              fetchedLikedVideoIdsRef.current.add(vidId);
+              getDoc(doc(db, 'mender_videos', vidId))
+                .then(vSnap => {
+                  if (vSnap.exists()) {
+                    const vData = vSnap.data() as MenderVideo;
+                    setFetchedLikedExtraVideos(prev =>
+                      prev.some(item => item.videoId === vData.videoId)
+                        ? prev.map(item => (item.videoId === vData.videoId ? vData : item))
+                        : [vData, ...prev]
+                    );
+                  }
+                })
+                .catch(() => {});
+            }
+          }
+        });
+        setVideoLikesByMe(prev => ({ ...prev, ...nextMap }));
+      },
+      () => {
+        // Silently ignore if subcollection rules are still propagating
+      }
+    );
+
     const handleAppRefreshed = () => {
       if (!active || !hasCloudAuth) return;
       void Promise.all([
@@ -395,6 +538,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       window.removeEventListener('mender:app-refreshed', handleAppRefreshed);
       unsubPubVideos();
       unsubMyVideos();
+      unsubSelectedVideos();
+      unsubLikedVideos();
       unsubPubPlaylists();
       unsubMyPlaylists();
       unsubNotifs();
@@ -426,14 +571,109 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     }
   }, [firebaseUser?.uid, publicVideos, myVideos, publicPlaylists, myPlaylists]);
 
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid) return;
+    void saveOfflineSnapshot(`video_likes_by_me_${uid}`, videoLikesByMe);
+  }, [firebaseUser?.uid, videoLikesByMe]);
+
+  // Also fetch friends-only & subscribers-only videos from authors I follow/befriend
+  const [relationVideos, setRelationVideos] = useState<MenderVideo[]>([]);
+  const friendAuthorsKey = React.useMemo(
+    () => Array.from(new Set(friendsUids || [])).sort().slice(0, 10).join(','),
+    [friendsUids]
+  );
+  const subAuthorsKey = React.useMemo(() => {
+    const set = new Set<string>(friendsUids || []);
+    (subscriptions || []).forEach(s => {
+      if (s.targetType === 'user' && s.targetId) set.add(s.targetId);
+    });
+    return Array.from(set).sort().slice(0, 10).join(',');
+  }, [friendsUids, subscriptions]);
+
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid || (!friendAuthorsKey && !subAuthorsKey)) {
+      setRelationVideos([]);
+      return;
+    }
+    const friendUids = friendAuthorsKey.split(',').filter(Boolean).slice(0, 10);
+    const subUids = subAuthorsKey.split(',').filter(Boolean).slice(0, 10);
+
+    let active = true;
+    const tasks: Array<Promise<any>> = [];
+    if (friendUids.length > 0) {
+      tasks.push(
+        getDocs(
+          query(
+            collection(db, 'mender_videos'),
+            where('authorId', 'in', friendUids),
+            where('watchAccess', '==', 'friends')
+          )
+        ).catch(() => null)
+      );
+    }
+    if (subUids.length > 0) {
+      tasks.push(
+        getDocs(
+          query(
+            collection(db, 'mender_videos'),
+            where('authorId', 'in', subUids),
+            where('watchAccess', '==', 'subscribers')
+          )
+        ).catch(() => null)
+      );
+    }
+    Promise.all(tasks).then(snaps => {
+      if (!active) return;
+      const merged = new Map<string, MenderVideo>();
+      snaps.forEach(sn => {
+        sn?.docs.forEach((d: any) => {
+          const v = d.data() as MenderVideo;
+          if (v.status === 'published') merged.set(v.videoId, v);
+        });
+      });
+      setRelationVideos(Array.from(merged.values()));
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasCloudAuth, firebaseUser?.uid, friendAuthorsKey, subAuthorsKey]);
+
   const allAccessibleVideos: MenderVideo[] = React.useMemo(() => {
     const map = new Map<string, MenderVideo>();
     publicVideos.forEach(v => map.set(v.videoId, v));
+    selectedAccessVideos.forEach(v => map.set(v.videoId, v));
+    relationVideos.forEach(v => map.set(v.videoId, v));
+    fetchedLikedExtraVideos.forEach(v => map.set(v.videoId, v));
     myVideos.forEach(v => map.set(v.videoId, v));
-    return Array.from(map.values()).sort(
-      (a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId)
-    );
-  }, [publicVideos, myVideos]);
+    const viewerUid = firebaseUser?.uid || null;
+    return Array.from(map.values())
+      .filter(v => canWatchVideo(v, viewerUid, accessContext))
+      .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId));
+  }, [
+    publicVideos,
+    selectedAccessVideos,
+    relationVideos,
+    fetchedLikedExtraVideos,
+    myVideos,
+    firebaseUser?.uid,
+    accessContext,
+  ]);
+
+  const regularVideos: MenderVideo[] = React.useMemo(
+    () => allAccessibleVideos.filter(v => !isReelVideo(v)),
+    [allAccessibleVideos]
+  );
+
+  const reels: MenderVideo[] = React.useMemo(
+    () => allAccessibleVideos.filter(v => v.status === 'published' && isReelVideo(v)),
+    [allAccessibleVideos]
+  );
+
+  const likedVideos: MenderVideo[] = React.useMemo(
+    () => allAccessibleVideos.filter(v => Boolean(videoLikesByMe[v.videoId])),
+    [allAccessibleVideos, videoLikesByMe]
+  );
 
   const allAccessiblePlaylists: VideoPlaylist[] = React.useMemo(() => {
     const map = new Map<string, VideoPlaylist>();
@@ -455,15 +695,24 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setVideoSubView('watch');
   }, []);
 
+  const openReels = useCallback((reelId: string | null = null) => {
+    setActiveReelId(reelId);
+    setVideoSubView('reels');
+  }, []);
+
   const openAuthorProfile = useCallback((authorId: string) => {
     setSelectedAuthorId(authorId);
     setVideoSubView('author');
   }, []);
 
-  const openUploadStudio = useCallback((videoToEdit: MenderVideo | null = null) => {
-    setEditingVideo(videoToEdit);
-    setVideoSubView('upload');
-  }, []);
+  const openUploadStudio = useCallback(
+    (videoToEdit: MenderVideo | null = null, defaultContentType: VideoContentType = 'video') => {
+      setEditingVideo(videoToEdit);
+      setUploadDefaultContentType(videoToEdit ? (isReelVideo(videoToEdit) ? 'reel' : 'video') : defaultContentType);
+      setVideoSubView('upload');
+    },
+    []
+  );
 
   const publishOrSaveVideo = async (params: {
     file?: File | null;
@@ -476,7 +725,9 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     customCoverFile?: File | null;
     duration: number;
     status: 'draft' | 'published';
-    visibility: VisibilityType;
+    visibility?: VisibilityType;
+    contentType?: VideoContentType;
+    privacy?: VideoPrivacySettings;
     onProgress?: (pct: number) => void;
   }): Promise<MenderVideo> => {
     if (!firebaseUser || !profile) {
@@ -546,6 +797,23 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
     );
 
+    const contentType: VideoContentType =
+      params.contentType || (params.existingVideo && isReelVideo(params.existingVideo) ? 'reel' : 'video');
+    const privacy: VideoPrivacySettings = params.privacy
+      ? {
+          ...params.privacy,
+          watchAllowedUserIds: sanitizeAllowedUserIds(params.privacy.watchAllowedUserIds),
+          commentAllowedUserIds: sanitizeAllowedUserIds(params.privacy.commentAllowedUserIds),
+          commentMediaAllowedUserIds: sanitizeAllowedUserIds(params.privacy.commentMediaAllowedUserIds),
+        }
+      : params.existingVideo
+      ? extractVideoPrivacy(params.existingVideo)
+      : {
+          ...DEFAULT_VIDEO_PRIVACY,
+          watchAccess: params.visibility === 'private' ? 'only_me' : 'everyone',
+        };
+    const resolvedVisibility: VisibilityType = watchAccessToVisibility(privacy.watchAccess);
+
     const videoDoc: MenderVideo = {
       videoId,
       authorId: uid,
@@ -562,7 +830,17 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       sizeBytes,
       mimeType,
       status: params.status,
-      visibility: params.visibility,
+      visibility: resolvedVisibility,
+      contentType,
+      isReel: contentType === 'reel',
+      watchAccess: privacy.watchAccess,
+      watchAllowedUserIds: privacy.watchAllowedUserIds,
+      commentAccess: privacy.commentAccess,
+      commentAllowedUserIds: privacy.commentAllowedUserIds,
+      shareAccess: privacy.shareAccess,
+      downloadAccess: privacy.downloadAccess,
+      commentMediaAccess: privacy.commentMediaAccess,
+      commentMediaAllowedUserIds: privacy.commentMediaAllowedUserIds,
       viewsCount: params.existingVideo ? params.existingVideo.viewsCount : 0,
       likesCount: params.existingVideo ? params.existingVideo.likesCount : 0,
       commentsCount: params.existingVideo ? params.existingVideo.commentsCount : 0,
@@ -596,6 +874,16 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           mimeType: videoDoc.mimeType,
           status: videoDoc.status,
           visibility: videoDoc.visibility,
+          contentType: videoDoc.contentType,
+          isReel: videoDoc.isReel,
+          watchAccess: videoDoc.watchAccess,
+          watchAllowedUserIds: videoDoc.watchAllowedUserIds,
+          commentAccess: videoDoc.commentAccess,
+          commentAllowedUserIds: videoDoc.commentAllowedUserIds,
+          shareAccess: videoDoc.shareAccess,
+          downloadAccess: videoDoc.downloadAccess,
+          commentMediaAccess: videoDoc.commentMediaAccess,
+          commentMediaAllowedUserIds: videoDoc.commentMediaAllowedUserIds,
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -617,7 +905,9 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       hashtags: string[];
       thumbnailUrl: string;
       status: 'draft' | 'published';
-      visibility: VisibilityType;
+      visibility?: VisibilityType;
+      contentType?: VideoContentType;
+      privacy?: VideoPrivacySettings;
     }
   ) => {
     if (!firebaseUser) throw new Error('Необходима авторизация');
@@ -636,6 +926,21 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       )
     );
 
+    const contentType: VideoContentType =
+      updates.contentType || (isReelVideo(target) ? 'reel' : 'video');
+    const privacy: VideoPrivacySettings = updates.privacy
+      ? {
+          ...updates.privacy,
+          watchAllowedUserIds: sanitizeAllowedUserIds(updates.privacy.watchAllowedUserIds),
+          commentAllowedUserIds: sanitizeAllowedUserIds(updates.privacy.commentAllowedUserIds),
+          commentMediaAllowedUserIds: sanitizeAllowedUserIds(updates.privacy.commentMediaAllowedUserIds),
+        }
+      : {
+          ...extractVideoPrivacy(target),
+          watchAccess: updates.visibility === 'private' ? 'only_me' : extractVideoPrivacy(target).watchAccess,
+        };
+    const resolvedVisibility: VisibilityType = watchAccessToVisibility(privacy.watchAccess);
+
     if (!hasCloudAuth) {
       const applyUpdate = (list: MenderVideo[]) =>
         list.map(v =>
@@ -648,7 +953,17 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
                 hashtags: cleanTags,
                 thumbnailUrl: updates.thumbnailUrl.slice(0, 800000),
                 status: updates.status,
-                visibility: updates.visibility,
+                visibility: resolvedVisibility,
+                contentType,
+                isReel: contentType === 'reel',
+                watchAccess: privacy.watchAccess,
+                watchAllowedUserIds: privacy.watchAllowedUserIds,
+                commentAccess: privacy.commentAccess,
+                commentAllowedUserIds: privacy.commentAllowedUserIds,
+                shareAccess: privacy.shareAccess,
+                downloadAccess: privacy.downloadAccess,
+                commentMediaAccess: privacy.commentMediaAccess,
+                commentMediaAllowedUserIds: privacy.commentMediaAllowedUserIds,
               }
             : v
         );
@@ -665,13 +980,57 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         hashtags: cleanTags,
         thumbnailUrl: updates.thumbnailUrl.slice(0, 800000),
         status: updates.status,
-        visibility: updates.visibility,
+        visibility: resolvedVisibility,
+        contentType,
+        isReel: contentType === 'reel',
+        watchAccess: privacy.watchAccess,
+        watchAllowedUserIds: privacy.watchAllowedUserIds,
+        commentAccess: privacy.commentAccess,
+        commentAllowedUserIds: privacy.commentAllowedUserIds,
+        shareAccess: privacy.shareAccess,
+        downloadAccess: privacy.downloadAccess,
+        commentMediaAccess: privacy.commentMediaAccess,
+        commentMediaAllowedUserIds: privacy.commentMediaAllowedUserIds,
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `mender_videos/${videoId}`);
     }
   };
+
+  const downloadVideo = useCallback(
+    async (video: MenderVideo): Promise<{ ok: boolean; error?: string }> => {
+      const check = getDownloadAccessResult(video, firebaseUser?.uid || null, accessContext);
+      if (!check.allowed) {
+        return { ok: false, error: check.reason || 'Скачивание этого видео запрещено.' };
+      }
+      try {
+        const playableUrl = await resolvePlayableMediaUrl(video.videoUrl, video.videoId);
+        if (!playableUrl) {
+          return { ok: false, error: 'Не удалось подготовить файл для скачивания.' };
+        }
+        const ext = video.mimeType?.includes('webm')
+          ? 'webm'
+          : video.mimeType?.includes('quicktime')
+          ? 'mov'
+          : 'mp4';
+        const safeName = `${(video.title || 'mender_video')
+          .replace(/[^\p{L}\p{N}_\- ]+/gu, '')
+          .trim()
+          .slice(0, 48)
+          .replace(/\s+/g, '_') || 'mender_video'}.${ext}`;
+
+        const resp = await fetch(playableUrl);
+        if (!resp.ok) throw new Error('Не удалось получить видеофайл');
+        const blob = await resp.blob();
+        await saveBlobOnDesktopOrBrowser(blob, safeName);
+        return { ok: true };
+      } catch (err: any) {
+        return { ok: false, error: err?.message || 'Ошибка при скачивании видео.' };
+      }
+    },
+    [firebaseUser?.uid, accessContext]
+  );
 
   const deleteVideo = async (videoId: string) => {
     if (!firebaseUser) throw new Error('Необходима авторизация');
@@ -771,21 +1130,38 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const uid = firebaseUser.uid;
     const isLiked = Boolean(videoLikesByMe[video.videoId]);
     const likeRef = doc(db, 'mender_videos', video.videoId, 'likes', uid);
+    const userLikedRef = doc(db, 'users', uid, 'liked_videos', video.videoId);
     const videoRef = doc(db, 'mender_videos', video.videoId);
 
-    setVideoLikesByMe(prev => ({ ...prev, [video.videoId]: !isLiked }));
+    setVideoLikesByMe(prev => {
+      const next = { ...prev };
+      if (isLiked) delete next[video.videoId];
+      else next[video.videoId] = true;
+      return next;
+    });
+    if (!isLiked) {
+      setFetchedLikedExtraVideos(prev =>
+        prev.some(v => v.videoId === video.videoId) ? prev : [video, ...prev]
+      );
+    }
     if (!hasCloudAuth) return;
 
     try {
       const batch = writeBatch(db);
       if (isLiked) {
         batch.delete(likeRef);
+        batch.delete(userLikedRef);
         batch.update(videoRef, {
           likesCount: Math.max(0, (video.likesCount || 1) - 1),
           updatedAt: serverTimestamp(),
         });
       } else {
         batch.set(likeRef, {
+          videoId: video.videoId,
+          userId: uid,
+          createdAt: serverTimestamp(),
+        });
+        batch.set(userLikedRef, {
           videoId: video.videoId,
           userId: uid,
           createdAt: serverTimestamp(),
@@ -845,13 +1221,39 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const addVideoComment = async (
     video: MenderVideo,
     content: string,
-    parentComment: MenderVideoComment | null = null
+    parentComment: MenderVideoComment | null = null,
+    mediaOptions?: { mediaUrl?: string; mediaFile?: File | null; mediaType?: CommentMediaType }
   ) => {
     if (!firebaseUser || !profile) return;
-    const cleanText = content.trim().slice(0, 1500);
-    if (!cleanText) return;
-
     const uid = firebaseUser.uid;
+    const commentCheck = getCommentAccessResult(video, uid, accessContext);
+    if (!commentCheck.allowed) {
+      throw new Error(commentCheck.reason || 'Комментирование недоступно.');
+    }
+
+    const cleanText = content.trim().slice(0, 1500);
+    const hasMedia = Boolean(mediaOptions?.mediaUrl || mediaOptions?.mediaFile);
+    if (!cleanText && !hasMedia) return;
+
+    if (hasMedia) {
+      const mediaCheck = getCommentMediaAccessResult(video, uid, accessContext);
+      if (!mediaCheck.allowed) {
+        throw new Error(mediaCheck.reason || 'Отправка GIF и стикеров недоступна.');
+      }
+    }
+
+    let finalMediaUrl = (mediaOptions?.mediaUrl || '').slice(0, 800000);
+    let finalMediaType: CommentMediaType = hasMedia ? mediaOptions?.mediaType || 'image' : 'none';
+    if (mediaOptions?.mediaFile) {
+      finalMediaUrl = await uploadMediaFile(
+        mediaOptions.mediaFile,
+        uid,
+        'posts',
+        mediaOptions.mediaFile.name,
+        450000
+      );
+    }
+
     const commentId = sanitizeId(`vcom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
     const commentRef = doc(db, 'mender_videos', video.videoId, 'comments', commentId);
     const videoRef = doc(db, 'mender_videos', video.videoId);
@@ -864,6 +1266,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       authorUsername: profile.username.slice(0, 40),
       authorAvatar: profile.avatarUrl.slice(0, 2000),
       content: cleanText,
+      ...(finalMediaUrl ? { mediaUrl: finalMediaUrl, mediaType: finalMediaType } : {}),
       parentCommentId: parentComment ? parentComment.commentId : '',
       replyToAuthorName: parentComment ? parentComment.authorName.slice(0, 80) : '',
       likesCount: 0,
@@ -894,6 +1297,14 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       });
       await batch.commit();
 
+      const previewText =
+        cleanText ||
+        (finalMediaType === 'gif'
+          ? 'GIF'
+          : finalMediaType === 'sticker'
+          ? 'Стикер'
+          : 'Изображение');
+
       // Notify video author if someone else commented
       if (video.authorId !== uid) {
         const notifId = sanitizeId(`vnotif_com_${commentId}`);
@@ -907,7 +1318,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           type: 'new_comment',
           videoId: video.videoId,
           videoTitle: video.title.slice(0, 150),
-          commentText: cleanText.slice(0, 300),
+          commentText: previewText.slice(0, 300),
           isRead: false,
           createdAt: serverTimestamp(),
         }).catch(() => {});
@@ -926,7 +1337,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           type: 'comment_reply',
           videoId: video.videoId,
           videoTitle: video.title.slice(0, 150),
-          commentText: cleanText.slice(0, 300),
+          commentText: previewText.slice(0, 300),
           isRead: false,
           createdAt: serverTimestamp(),
         }).catch(() => {});
@@ -1230,6 +1641,9 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         publicVideos,
         myVideos,
         allAccessibleVideos,
+        regularVideos,
+        reels,
+        likedVideos,
         videoLikesByMe,
         videoCommentsMap,
         publicPlaylists,
@@ -1239,19 +1653,25 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         unreadNotificationsCount,
         offlineVideoIds,
         refreshOfflineVideoIds,
+        accessContext,
         videoSubView,
         setVideoSubView,
         activeVideoId,
+        activeReelId,
         activePlaylistId,
         selectedAuthorId,
         editingVideo,
+        uploadDefaultContentType,
         setEditingVideo,
         openVideoPlayer,
+        openReels,
         openAuthorProfile,
         openUploadStudio,
+        refreshVideosFeed,
         publishOrSaveVideo,
         updateVideoMetadata,
         deleteVideo,
+        downloadVideo,
         recordUniqueVideoView,
         toggleLikeVideo,
         subscribeToVideoComments,
