@@ -535,7 +535,8 @@ export type VideoCategory =
   | 'Наука'
   | 'Путешествия'
   | 'Творчество'
-  | 'Блоги';
+  | 'Блоги'
+  | 'Другое';
 
 export type VideoContentType = 'video' | 'reel';
 export type VideoWatchAccess = 'everyone' | 'subscribers' | 'selected' | 'friends' | 'only_me';
@@ -581,6 +582,63 @@ export interface MenderVideo {
   likesCount: number;
   commentsCount: number;
   createdAt?: any;
+  updatedAt?: any;
+}
+
+export type LiveStreamMode = 'webrtc' | 'hls' | 'external';
+export type LiveStreamStatus = 'live' | 'scheduled' | 'ended';
+
+export interface LiveStream {
+  streamId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar: string;
+  title: string;
+  description: string;
+  category: string;
+  thumbnailUrl?: string;
+  mode: LiveStreamMode;
+  status: LiveStreamStatus;
+  visibility: VisibilityType;
+  hlsUrl?: string;
+  externalUrl?: string;
+  externalPlatform?: string;
+  createdAt?: any;
+  updatedAt?: any;
+  startedAtMs?: number;
+  endedAtMs?: number;
+}
+
+export interface LiveStreamPrivate {
+  streamId: string;
+  ownerId: string;
+  ingestUrl: string;
+  streamKey: string;
+  updatedAt?: any;
+}
+
+export interface LiveStreamMessage {
+  messageId: string;
+  streamId: string;
+  authorId: string;
+  authorName: string;
+  authorUsername: string;
+  authorAvatar: string;
+  content: string;
+  createdAt?: any;
+}
+
+export interface LiveStreamViewer {
+  streamId: string;
+  viewerId: string;
+  displayName: string;
+  avatarUrl: string;
+  lastSeenMs: number;
+  offerSdp?: string;
+  offerCandidates?: string;
+  answerSdp?: string;
+  answerCandidates?: string;
   updatedAt?: any;
 }
 

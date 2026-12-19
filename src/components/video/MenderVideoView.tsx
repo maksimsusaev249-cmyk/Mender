@@ -9,12 +9,14 @@ import { VideoPlayerView } from './VideoPlayerView';
 import { AuthorChannelView } from './AuthorChannelView';
 import { VideoAnalyticsView } from './VideoAnalyticsView';
 import { ReelsView } from './ReelsView';
+import { LiveStreamsView } from './LiveStreamsView';
 import { isReelVideo } from '../../utils/videoPrivacy';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import {
   Film,
   Clapperboard,
+  Radio,
   Upload,
   ListVideo,
   BarChart3,
@@ -240,6 +242,22 @@ export const MenderVideoView: React.FC = () => {
               type="button"
               onClick={() => {
                 setOpenedPlaylist(null);
+                setVideoSubView('live');
+              }}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                videoSubView === 'live'
+                  ? 'bg-[#FFEAEA] text-[#E64646]'
+                  : 'text-[#818C99] hover:text-[#19191A] hover:bg-[#F0F2F5]'
+              }`}
+            >
+              <Radio className="w-3.5 h-3.5 shrink-0" />
+              <span>Эфиры</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOpenedPlaylist(null);
                 setVideoSubView('playlists');
               }}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
@@ -424,6 +442,8 @@ export const MenderVideoView: React.FC = () => {
         {videoSubView === 'reels' && (
           <ReelsView onOpenPlaylistModal={v => setPlaylistModalVideo(v)} />
         )}
+
+        {videoSubView === 'live' && <LiveStreamsView />}
 
         {videoSubView === 'watch' && (
           <VideoPlayerView onOpenPlaylistModal={v => setPlaylistModalVideo(v)} />

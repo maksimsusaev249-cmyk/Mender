@@ -1466,6 +1466,77 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["paymentId", "uid", "provider", "planDays", "amountMinor", "currency", "status", "kind", "createdAtMs", "createdAt", "updatedAt"]
+    },
+    "LiveStream": {
+      "title": "LiveStream",
+      "description": "Public or private live stream metadata for WebRTC OBS Virtual Camera, external HLS (.m3u8), or verified external platforms.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorUsername": { "type": "string", "maxLength": 40 },
+        "authorAvatar": { "type": "string", "maxLength": 2000 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "description": { "type": "string", "maxLength": 2000 },
+        "category": { "type": "string", "maxLength": 80 },
+        "mode": { "type": "string", "enum": ["webrtc", "hls", "external"] },
+        "status": { "type": "string", "enum": ["live", "scheduled", "ended"] },
+        "visibility": { "type": "string", "enum": ["public", "private"] },
+        "hlsUrl": { "type": "string", "maxLength": 2000 },
+        "externalUrl": { "type": "string", "maxLength": 2000 },
+        "externalPlatform": { "type": "string", "maxLength": 32 },
+        "startedAtMs": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "authorId", "title", "description", "mode", "status", "visibility", "createdAt", "updatedAt"]
+    },
+    "LiveStreamPrivate": {
+      "title": "LiveStreamPrivate",
+      "description": "Strictly owner-only OBS ingest URL and cryptographically random stream key.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ingestUrl": { "type": "string", "maxLength": 300 },
+        "streamKey": { "type": "string", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "ownerId", "ingestUrl", "streamKey"]
+    },
+    "LiveStreamMessage": {
+      "title": "LiveStreamMessage",
+      "description": "Real-time chat message in a live stream room.",
+      "type": "object",
+      "properties": {
+        "messageId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "streamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "authorName": { "type": "string", "maxLength": 80 },
+        "authorAvatar": { "type": "string", "maxLength": 2000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["messageId", "streamId", "authorId", "content", "createdAt"]
+    },
+    "LiveStreamViewer": {
+      "title": "LiveStreamViewer",
+      "description": "Real viewer presence heartbeat and WebRTC SDP/ICE signaling document.",
+      "type": "object",
+      "properties": {
+        "streamId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "viewerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "avatarUrl": { "type": "string", "maxLength": 500 },
+        "lastSeenMs": { "type": "integer" },
+        "offerSdp": { "type": "string", "maxLength": 16000 },
+        "answerSdp": { "type": "string", "maxLength": 16000 },
+        "offerCandidates": { "type": "string", "maxLength": 12000 },
+        "answerCandidates": { "type": "string", "maxLength": 12000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["streamId", "viewerId", "lastSeenMs"]
     }
   },
   "firestore": {
@@ -1692,6 +1763,22 @@
     "/mender_plus_payments/{paymentId}": {
       "schema": "MenderPlusPayment",
       "description": "Server-managed Mender+ payment transactions."
+    },
+    "/users/{userId}/private_live_keys/{streamId}": {
+      "schema": "LiveStreamPrivate",
+      "description": "Owner-only OBS RTMP ingest server URL and stream key."
+    },
+    "/live_streams/{streamId}": {
+      "schema": "LiveStream",
+      "description": "Live streams metadata for WebRTC, HLS, and external live embeds."
+    },
+    "/live_streams/{streamId}/messages/{messageId}": {
+      "schema": "LiveStreamMessage",
+      "description": "Real-time live chat messages for a stream."
+    },
+    "/live_streams/{streamId}/viewers/{viewerId}": {
+      "schema": "LiveStreamViewer",
+      "description": "Real viewer presence heartbeats and WebRTC SDP/ICE signaling."
     }
   }
 }

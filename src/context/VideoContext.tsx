@@ -82,6 +82,7 @@ function extractTsMs(ts: any, fallbackId?: string): number {
 export type VideoSubView =
   | 'home'
   | 'reels'
+  | 'live'
   | 'watch'
   | 'upload'
   | 'author'

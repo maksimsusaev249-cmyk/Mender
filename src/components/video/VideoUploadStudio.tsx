@@ -50,6 +50,7 @@ export const VIDEO_CATEGORIES: VideoCategory[] = [
   'Путешествия',
   'Творчество',
   'Блоги',
+  'Другое',
 ];
 
 interface UploadQueueItem {

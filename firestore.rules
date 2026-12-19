@@ -29,6 +29,22 @@ service cloud.firestore {
       return resource.data;
     }
 
+    function optStr(d, k, maxLen) {
+      return !(k in d) || (d[k] is string && d[k].size() <= maxLen);
+    }
+
+    function optInt(d, k) {
+      return !(k in d) || (d[k] is int && d[k] >= 0);
+    }
+
+    function optBool(d, k) {
+      return !(k in d) || d[k] is bool;
+    }
+
+    function isLiveAuthor(sid) {
+      return get(/databases/$(database)/documents/live_streams/$(sid)).data.authorId == request.auth.uid;
+    }
+
     function isSignedIn() {
       return request.auth != null && isValidId(request.auth.uid);
     }
@@ -205,23 +221,23 @@ service cloud.firestore {
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
       && data.username is string && data.username.size() >= 3 && data.username.size() <= 40 && data.username.matches('^[a-zA-Z0-9_]+$')
       && data.avatarUrl is string && data.avatarUrl.size() <= 2000
-      && (!('bannerUrl' in data) || (data.bannerUrl is string && data.bannerUrl.size() <= 800000))
+      && optStr(data, 'bannerUrl', 800000)
       && data.bio is string && data.bio.size() <= 500
-      && data.status is string && data.status.size() <= 20 && data.status in ['online', 'offline', 'busy']
-      && data.privacyLastSeen is string && data.privacyLastSeen.size() <= 20 && data.privacyLastSeen in ['everyone', 'contacts', 'nobody']
-      && data.privacyPhoto is string && data.privacyPhoto.size() <= 20 && data.privacyPhoto in ['everyone', 'contacts', 'nobody']
-      && data.privacyCalls is string && data.privacyCalls.size() <= 20 && data.privacyCalls in ['everyone', 'contacts', 'nobody']
-      && (!('isPrivateAccount' in data) || data.isPrivateAccount is bool)
-      && (!('relationshipMode' in data) || (data.relationshipMode is string && data.relationshipMode.size() <= 20 && data.relationshipMode in ['friends', 'subscribers']))
-      && (!('privacyFriends' in data) || (data.privacyFriends is string && data.privacyFriends.size() <= 30 && data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody']))
+      && data.status is string && data.status in ['online', 'offline', 'busy']
+      && data.privacyLastSeen is string && data.privacyLastSeen in ['everyone', 'contacts', 'nobody']
+      && data.privacyPhoto is string && data.privacyPhoto in ['everyone', 'contacts', 'nobody']
+      && data.privacyCalls is string && data.privacyCalls in ['everyone', 'contacts', 'nobody']
+      && optBool(data, 'isPrivateAccount')
+      && (!('relationshipMode' in data) || (data.relationshipMode is string && data.relationshipMode in ['friends', 'subscribers']))
+      && (!('privacyFriends' in data) || (data.privacyFriends is string && data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody']))
       && data.followersCount is int && data.followersCount >= 0
       && data.followingCount is int && data.followingCount >= 0
       && (!('menderPlusStatus' in data) || (data.menderPlusStatus is string && data.menderPlusStatus in ['free', 'trial', 'active', 'expired']))
-      && (!('menderPlusExpiresAtMs' in data) || (data.menderPlusExpiresAtMs is int && data.menderPlusExpiresAtMs >= 0))
-      && (!('menderPlusTrialUsed' in data) || data.menderPlusTrialUsed is bool)
+      && optInt(data, 'menderPlusExpiresAtMs')
+      && optBool(data, 'menderPlusTrialUsed')
       && (!('menderPlusSource' in data) || (data.menderPlusSource is string && data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none']))
       && (!('menderPlusBadgeStyle' in data) || (data.menderPlusBadgeStyle is string && data.menderPlusBadgeStyle in ['gold', 'blue', 'violet', 'emerald', 'ruby', 'cosmic']))
-      && (!('menderPlusShowBadge' in data) || data.menderPlusShowBadge is bool)
+      && optBool(data, 'menderPlusShowBadge')
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -345,35 +361,35 @@ service cloud.firestore {
       && data.phone is string && data.phone.size() <= 32
       && data.pinHash is string && data.pinHash.size() <= 128
       && data.pinSalt is string && data.pinSalt.size() <= 64
-      && (!('passwordHash' in data) || (data.passwordHash is string && data.passwordHash.size() <= 128))
-      && (!('passwordSalt' in data) || (data.passwordSalt is string && data.passwordSalt.size() <= 64))
+      && optStr(data, 'passwordHash', 128)
+      && optStr(data, 'passwordSalt', 64)
       && (!('recoveryCodes' in data) || (data.recoveryCodes is list && data.recoveryCodes.size() <= 10 && (data.recoveryCodes.size() == 0 || data.recoveryCodes[0] is map)))
-      && (!('recoveryCodesUpdatedAtMs' in data) || (data.recoveryCodesUpdatedAtMs is int && data.recoveryCodesUpdatedAtMs >= 0))
-      && (!('sessionsRevokedBeforeMs' in data) || (data.sessionsRevokedBeforeMs is int && data.sessionsRevokedBeforeMs >= 0))
-      && (!('latestRecoverySessionId' in data) || (data.latestRecoverySessionId is string && data.latestRecoverySessionId.size() <= 128))
+      && optInt(data, 'recoveryCodesUpdatedAtMs')
+      && optInt(data, 'sessionsRevokedBeforeMs')
+      && optStr(data, 'latestRecoverySessionId', 128)
       && data.darkMode is bool
       && data.notificationsEnabled is bool
       && data.soundEnabled is bool
       && (!('callRingtoneId' in data) || (data.callRingtoneId is string && data.callRingtoneId in ['classic', 'crystal', 'pulse', 'custom']))
       && (!('notificationToneId' in data) || (data.notificationToneId is string && data.notificationToneId in ['drop', 'chime', 'pop', 'custom']))
-      && (!('customCallRingtoneUrl' in data) || (data.customCallRingtoneUrl is string && data.customCallRingtoneUrl.size() <= 600000))
-      && (!('customCallRingtoneName' in data) || (data.customCallRingtoneName is string && data.customCallRingtoneName.size() <= 120))
-      && (!('customNotificationToneUrl' in data) || (data.customNotificationToneUrl is string && data.customNotificationToneUrl.size() <= 600000))
-      && (!('customNotificationToneName' in data) || (data.customNotificationToneName is string && data.customNotificationToneName.size() <= 120))
+      && optStr(data, 'customCallRingtoneUrl', 600000)
+      && optStr(data, 'customCallRingtoneName', 120)
+      && optStr(data, 'customNotificationToneUrl', 600000)
+      && optStr(data, 'customNotificationToneName', 120)
       && data.twoFactorEnabled is bool
       && (!('qr6CodeEnabled' in data) || data.qr6CodeEnabled is bool)
       && (!('pinFailedAttempts' in data) || (data.pinFailedAttempts is int && data.pinFailedAttempts >= 0 && data.pinFailedAttempts <= 1000))
-      && (!('pinLockoutUntilMs' in data) || (data.pinLockoutUntilMs is int && data.pinLockoutUntilMs >= 0))
+      && optInt(data, 'pinLockoutUntilMs')
       && (!('navOrder' in data) || (data.navOrder is list && data.navOrder.size() <= 10))
-      && (!('navButtonShape' in data) || (data.navButtonShape is string && data.navButtonShape.size() <= 32))
-      && (!('navPlusStyle' in data) || (data.navPlusStyle is string && data.navPlusStyle.size() <= 32))
+      && optStr(data, 'navButtonShape', 32)
+      && optStr(data, 'navPlusStyle', 32)
       && (!('quickReactions' in data) || (data.quickReactions is list && data.quickReactions.size() <= 16 && (data.quickReactions.size() == 0 || (data.quickReactions[0] is string && data.quickReactions[0].size() <= 16))))
       && (!('menderPlusTrialUsed' in data) || data.menderPlusTrialUsed is bool)
-      && (!('menderPlusTrialStartedAtMs' in data) || (data.menderPlusTrialStartedAtMs is int && data.menderPlusTrialStartedAtMs >= 0))
-      && (!('menderPlusExpiresAtMs' in data) || (data.menderPlusExpiresAtMs is int && data.menderPlusExpiresAtMs >= 0))
+      && optInt(data, 'menderPlusTrialStartedAtMs')
+      && optInt(data, 'menderPlusExpiresAtMs')
       && (!('menderPlusSource' in data) || (data.menderPlusSource is string && data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none']))
-      && (!('menderPlusCustomerId' in data) || (data.menderPlusCustomerId is string && data.menderPlusCustomerId.size() <= 128))
-      && (!('menderPlusLastPaymentId' in data) || (data.menderPlusLastPaymentId is string && data.menderPlusLastPaymentId.size() <= 128))
+      && optStr(data, 'menderPlusCustomerId', 128)
+      && optStr(data, 'menderPlusLastPaymentId', 128)
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
     }
@@ -526,8 +542,8 @@ service cloud.firestore {
         'createdAt', 'updatedAt'
       ])
       && isValidId(data.chatId)
-      && data.type is string && data.type.size() <= 20 && data.type in ['direct', 'group', 'channel']
-      && data.visibility is string && data.visibility.size() <= 20 && data.visibility in ['public', 'private']
+      && data.type is string && data.type in ['direct', 'group', 'channel']
+      && data.visibility is string && data.visibility in ['public', 'private']
       && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
       && data.description is string && data.description.size() <= 500
       && data.avatarUrl is string && data.avatarUrl.size() <= 2000
@@ -535,14 +551,14 @@ service cloud.firestore {
       && isValidId(data.peerUserId)
       && data.membersCount is int && data.membersCount >= 1
       && data.lastMessageText is string && data.lastMessageText.size() <= 500
-      && data.lastMessageType is string && data.lastMessageType.size() <= 20 && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
+      && data.lastMessageType is string && data.lastMessageType in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && isValidId(data.lastMessageSenderId)
-      && (!('pinnedMessageId' in data) || (data.pinnedMessageId is string && data.pinnedMessageId.size() <= 128))
-      && (!('activeTransferId' in data) || (data.activeTransferId is string && data.activeTransferId.size() <= 128))
-      && (!('inviteCode' in data) || (data.inviteCode is string && data.inviteCode.size() <= 64))
-      && (!('joinByRequest' in data) || data.joinByRequest is bool)
-      && (!('hideMembersList' in data) || data.hideMembersList is bool)
-      && (!('callChatEnabled' in data) || data.callChatEnabled is bool)
+      && optStr(data, 'pinnedMessageId', 128)
+      && optStr(data, 'activeTransferId', 128)
+      && optStr(data, 'inviteCode', 64)
+      && optBool(data, 'joinByRequest')
+      && optBool(data, 'hideMembersList')
+      && optBool(data, 'callChatEnabled')
       && (!('reactionsMode' in data) || (data.reactionsMode is string && data.reactionsMode in ['all', 'selected', 'off']))
       && (!('allowedReactions' in data) || (data.allowedReactions is list && data.allowedReactions.size() <= 16 && (data.allowedReactions.size() == 0 || (data.allowedReactions[0] is string && data.allowedReactions[0].size() <= 16))))
       && (!('maxReactionsPerMessage' in data) || (data.maxReactionsPerMessage is int && data.maxReactionsPerMessage >= 1 && data.maxReactionsPerMessage <= 10))
@@ -557,7 +573,7 @@ service cloud.firestore {
       && data.keys().hasOnly(['chatId', 'userId', 'role', 'displayName', 'avatarUrl', 'joinedAt'])
       && isValidId(data.chatId)
       && isValidId(data.userId)
-      && data.role is string && data.role.size() <= 20 && data.role in ['owner', 'admin', 'moderator', 'member']
+      && data.role is string && data.role in ['owner', 'admin', 'moderator', 'member']
       && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
       && data.avatarUrl is string && data.avatarUrl.size() <= 2000
       && data.joinedAt is timestamp;
@@ -650,27 +666,27 @@ service cloud.firestore {
       && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 80
       && data.senderAvatar is string && data.senderAvatar.size() <= 2000
       && isValidId(data.recipientId)
-      && data.chatVisibility is string && data.chatVisibility.size() <= 20 && data.chatVisibility in ['public', 'private']
-      && data.type is string && data.type.size() <= 20 && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
+      && data.chatVisibility is string && data.chatVisibility in ['public', 'private']
+      && data.type is string && data.type in ['text', 'image', 'video', 'voice', 'video_circle', 'file', 'sticker']
       && data.content is string && data.content.size() >= 1 && data.content.size() <= 4000
       && data.mediaUrl is string && data.mediaUrl.size() <= 800000
       && (!('mediaItems' in data) || (data.mediaItems is list && data.mediaItems.size() <= 10))
-      && (!('mediaName' in data) || (data.mediaName is string && data.mediaName.size() <= 255))
-      && (!('mediaSize' in data) || (data.mediaSize is int && data.mediaSize >= 0))
+      && optStr(data, 'mediaName', 255)
+      && optInt(data, 'mediaSize')
       && data.duration is int && data.duration >= 0 && data.duration <= 3600
-      && data.status is string && data.status.size() <= 20 && data.status in ['sent', 'delivered', 'read']
+      && data.status is string && data.status in ['sent', 'delivered', 'read']
       && data.likesCount is int && data.likesCount >= 0
-      && (!('reactionEmoji' in data) || (data.reactionEmoji is string && data.reactionEmoji.size() <= 16))
+      && optStr(data, 'reactionEmoji', 16)
       && (!('reactions' in data) || (data.reactions is map && data.reactions.size() <= 10))
-      && (!('replyToId' in data) || (data.replyToId is string && data.replyToId.size() <= 128))
-      && (!('replyToSender' in data) || (data.replyToSender is string && data.replyToSender.size() <= 80))
-      && (!('replyToText' in data) || (data.replyToText is string && data.replyToText.size() <= 500))
-      && (!('forwardedFromName' in data) || (data.forwardedFromName is string && data.forwardedFromName.size() <= 80))
+      && optStr(data, 'replyToId', 128)
+      && optStr(data, 'replyToSender', 80)
+      && optStr(data, 'replyToText', 500)
+      && optStr(data, 'forwardedFromName', 80)
       && (!('deletedForUserIds' in data) || (data.deletedForUserIds is list && data.deletedForUserIds.size() <= 100 && (data.deletedForUserIds.size() == 0 || data.deletedForUserIds[0] is string)))
       && (!('transferId' in data) || isValidId(data.transferId))
       && (!('transferChatId' in data) || isValidId(data.transferChatId))
       && (!('transferChatName' in data) || (data.transferChatName is string && data.transferChatName.size() >= 1 && data.transferChatName.size() <= 100))
-      && (!('transferChatType' in data) || (data.transferChatType is string && data.transferChatType.size() <= 20 && data.transferChatType in ['group', 'channel']))
+      && (!('transferChatType' in data) || (data.transferChatType is string && data.transferChatType in ['group', 'channel']))
       && (!('transferFromOwnerId' in data) || isValidId(data.transferFromOwnerId))
       && (!('transferTargetAdminUid' in data) || isValidId(data.transferTargetAdminUid))
       && (!('transferExpiresAtMs' in data) || (data.transferExpiresAtMs is int && data.transferExpiresAtMs > 0))
@@ -961,10 +977,10 @@ service cloud.firestore {
       && (data.duration is int || data.duration is float) && data.duration >= 0
       && data.sizeBytes is int && data.sizeBytes >= 0
       && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
-      && data.status is string && data.status.size() <= 20 && data.status in ['published', 'draft']
-      && data.visibility is string && data.visibility.size() <= 20 && data.visibility in ['public', 'private']
+      && data.status is string && data.status in ['published', 'draft']
+      && data.visibility is string && data.visibility in ['public', 'private']
       && (!('contentType' in data) || data.contentType in ['video', 'reel'])
-      && (!('isReel' in data) || data.isReel is bool)
+      && optBool(data, 'isReel')
       && (!('watchAccess' in data) || data.watchAccess in ['everyone', 'subscribers', 'selected', 'friends', 'only_me'])
       && (!('watchAllowedUserIds' in data) || isValidOptionalUidList(data.watchAllowedUserIds))
       && (!('commentAccess' in data) || data.commentAccess in ['everyone', 'subscribers', 'selected', 'friends', 'nobody'])
@@ -1275,9 +1291,9 @@ service cloud.firestore {
       && data.ownerUsername is string && data.ownerUsername.size() >= 1 && data.ownerUsername.size() <= 40
       && data.membersCount is int && data.membersCount >= 1
       && data.postsCount is int && data.postsCount >= 0
-      && (!('linkedChatId' in data) || (data.linkedChatId is string && data.linkedChatId.size() <= 128))
+      && optStr(data, 'linkedChatId', 128)
       && (!('linkedChatType' in data) || (data.linkedChatType is string && data.linkedChatType in ['group', 'channel']))
-      && (!('linkedChatTitle' in data) || (data.linkedChatTitle is string && data.linkedChatTitle.size() <= 100))
+      && optStr(data, 'linkedChatTitle', 100)
       && data.isVerified is bool
       && data.status is string && data.status in ['active', 'suspended']
       && data.createdAt is timestamp
@@ -3835,6 +3851,58 @@ service cloud.firestore {
       allow create: if false;
       allow update: if false;
       allow delete: if false;
+    }
+
+    match /users/{userId}/private_live_keys/{streamId} {
+      allow get, list: if isSignedIn() && isOwner(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isValidId(streamId)
+        && incoming().ownerId == userId && incoming().streamId == streamId
+        && incoming().streamKey is string && incoming().streamKey.size() <= 160
+        && incoming().ingestUrl is string && incoming().ingestUrl.size() <= 300;
+      allow delete: if isVerified() && isOwner(userId) && isValidId(streamId);
+    }
+
+    match /live_streams/{streamId} {
+      allow get, list: if isSignedIn() && (existing().visibility == 'public' || isOwner(existing().authorId));
+      allow create: if isVerified() && isValidId(streamId)
+        && incoming().streamId == streamId && isOwner(incoming().authorId)
+        && incoming().mode in ['webrtc', 'hls', 'external']
+        && incoming().status in ['live', 'scheduled', 'ended']
+        && incoming().visibility in ['public', 'private']
+        && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140
+        && incoming().description is string && incoming().description.size() <= 2000
+        && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(streamId) && isOwner(existing().authorId)
+        && incoming().streamId == existing().streamId && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().status in ['live', 'scheduled', 'ended']
+        && incoming().visibility in ['public', 'private'];
+      allow delete: if isVerified() && isValidId(streamId) && isOwner(existing().authorId);
+
+      match /messages/{messageId} {
+        allow get, list: if isSignedIn() && existing().streamId == streamId;
+        allow create: if isVerified() && isValidId(streamId) && isValidId(messageId)
+          && incoming().streamId == streamId && incoming().messageId == messageId
+          && isOwner(incoming().authorId)
+          && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 500
+          && incoming().createdAt == request.time;
+        allow update: if false;
+        allow delete: if isVerified() && (isOwner(existing().authorId) || isLiveAuthor(streamId));
+      }
+
+      match /viewers/{viewerId} {
+        allow get: if isSignedIn() && (isOwner(viewerId) || isLiveAuthor(streamId));
+        allow list: if isSignedIn() && existing().streamId == streamId;
+        allow create: if isVerified() && isValidId(streamId) && isOwner(viewerId)
+          && incoming().streamId == streamId && incoming().viewerId == viewerId
+          && incoming().lastSeenMs is int;
+        allow update: if isVerified() && isValidId(streamId) && (
+          (isOwner(viewerId) && incoming().viewerId == existing().viewerId && incoming().streamId == streamId)
+          || (isLiveAuthor(streamId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['answerSdp', 'answerCandidates', 'updatedAt']))
+        );
+        allow delete: if isVerified() && (isOwner(viewerId) || isLiveAuthor(streamId));
+      }
     }
   }
 }
