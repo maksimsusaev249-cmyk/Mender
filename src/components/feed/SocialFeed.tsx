@@ -345,7 +345,7 @@ export const SocialFeed: React.FC = () => {
       {...bindPullToRefresh}
       className="flex-1 bg-[#F7F9FC] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#18191C] transition-colors duration-300"
     >
-      <div className="max-w-[620px] mx-auto">
+      <div className="max-w-[680px] mx-auto">
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}
@@ -353,15 +353,16 @@ export const SocialFeed: React.FC = () => {
           label="Обновляем ленту…"
         />
       </div>
-      <div className="max-w-[620px] mx-auto">
+      <div className="max-w-[680px] mx-auto">
         {/* Top Header */}
         <div className="flex items-center justify-between mb-3">
-          <h1 className="text-lg font-bold text-[#18191C]">Новости</h1>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#18191C]">Новости</h1>
           <button
             type="button"
             onClick={() => setShowSearch(prev => !prev)}
-            className="p-2 rounded-xl text-[#717B8C] hover:text-[#18191C] hover:bg-[#EBEEF3] transition-colors cursor-pointer"
+            className="min-w-[40px] min-h-[40px] md:min-w-[36px] md:min-h-[36px] rounded-xl text-[#717B8C] hover:text-[#18191C] hover:bg-[#EBEEF3] transition-colors cursor-pointer flex items-center justify-center"
             title="Поиск по новостям"
+            aria-label="Поиск по новостям"
           >
             <Search className="w-4.5 h-4.5" />
           </button>
@@ -381,11 +382,11 @@ export const SocialFeed: React.FC = () => {
         )}
 
         {/* Tabs: Рекомендации | Подписки | Залайканные */}
-        <div className="flex items-center gap-4 sm:gap-6 border border-[#ECEFF4] mb-3.5 bg-white/95 px-4 pt-2.5 rounded-2xl overflow-x-auto no-scrollbar">
+        <div className="flex items-center gap-5 sm:gap-7 border border-[#ECEFF4] mb-3.5 bg-white/95 px-4 pt-2 rounded-2xl overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setFeedTab('recommended')}
-            className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
               feedTab === 'recommended' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
@@ -397,7 +398,7 @@ export const SocialFeed: React.FC = () => {
           <button
             type="button"
             onClick={() => setFeedTab('subscriptions')}
-            className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
+            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
               feedTab === 'subscriptions' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >
@@ -409,7 +410,7 @@ export const SocialFeed: React.FC = () => {
           <button
             type="button"
             onClick={() => setFeedTab('liked')}
-            className={`pb-2.5 text-xs font-semibold transition-colors relative cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               feedTab === 'liked' ? 'text-[#E64646]' : 'text-[#717B8C] hover:text-[#18191C]'
             }`}
           >

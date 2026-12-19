@@ -217,13 +217,13 @@ export const GlobalMusicPlayer: React.FC = () => {
           </div>
 
           {/* Мобильный однострочный мини-плеер (< sm) */}
-          <div className="sm:hidden px-3 py-1.5 flex items-center justify-between gap-2">
+          <div className="sm:hidden min-h-[56px] px-3 py-1.5 flex items-center justify-between gap-2.5">
             <div
               onClick={() => setIsFullScreenPlayerOpen(true)}
               className="flex items-center gap-2.5 min-w-0 flex-1 cursor-pointer"
               title="Открыть полноэкранный плеер"
             >
-              <div className="relative w-9 h-9 rounded-lg overflow-hidden shrink-0 border border-[#0077FF]/40 bg-[#1B2233]">
+              <div className="relative w-10 h-10 rounded-xl overflow-hidden shrink-0 border border-[#0077FF]/40 bg-[#1B2233]">
                 <img
                   src={currentTrack.coverUrl || BUILTIN_MUSIC_COVERS.aurora}
                   alt={currentTrack.title}
@@ -251,7 +251,7 @@ export const GlobalMusicPlayer: React.FC = () => {
               <button
                 type="button"
                 onClick={() => (isPlaying ? pauseMusic() : void resumeMusic())}
-                className="w-10 h-10 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white flex items-center justify-center active:scale-95 cursor-pointer transition-all"
+                className="w-11 h-11 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white flex items-center justify-center active:scale-95 cursor-pointer transition-all"
                 title={isPlaying ? 'Пауза' : 'Продолжить'}
                 aria-label={isPlaying ? 'Пауза' : 'Продолжить'}
               >
@@ -264,7 +264,7 @@ export const GlobalMusicPlayer: React.FC = () => {
               <button
                 type="button"
                 onClick={() => void nextTrack()}
-                className="w-10 h-10 rounded-xl bg-[#181D2B] hover:bg-[#232B3E] text-[#CBD5E1] hover:text-white flex items-center justify-center active:scale-95 cursor-pointer transition-all"
+                className="w-10 h-11 rounded-xl bg-[#181D2B] hover:bg-[#232B3E] text-[#CBD5E1] hover:text-white flex items-center justify-center active:scale-95 cursor-pointer transition-all"
                 title="Следующий трек"
                 aria-label="Следующий трек"
               >
@@ -273,7 +273,7 @@ export const GlobalMusicPlayer: React.FC = () => {
               <button
                 type="button"
                 onClick={closePlayer}
-                className="w-10 h-10 rounded-xl hover:bg-rose-500/20 text-[#8E9BAE] hover:text-rose-300 flex items-center justify-center active:scale-95 cursor-pointer transition-all"
+                className="w-10 h-11 rounded-xl hover:bg-rose-500/20 text-[#8E9BAE] hover:text-rose-300 flex items-center justify-center active:scale-95 cursor-pointer transition-all"
                 title="Закрыть плеер"
                 aria-label="Закрыть плеер"
               >
@@ -439,7 +439,7 @@ export const GlobalMusicPlayer: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setIsFullScreenPlayerOpen(true)}
-                className="w-9 h-9 rounded-xl bg-[#181D2B] hover:bg-[#232B3E] border border-[#252E42] text-[#93C5FD] hover:text-white flex items-center justify-center cursor-pointer transition-colors shrink-0"
+                className="w-10 h-9 rounded-xl bg-[#181D2B] hover:bg-[#232B3E] border border-[#252E42] text-[#93C5FD] hover:text-white flex items-center justify-center cursor-pointer transition-colors shrink-0"
                 title="Полноэкранный плеер"
                 aria-label="Полноэкранный плеер"
               >

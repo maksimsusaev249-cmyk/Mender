@@ -157,7 +157,7 @@ export const CreateActionSheet: React.FC<CreateActionSheetProps> = ({
     >
       <div
         onClick={e => e.stopPropagation()}
-        className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border overflow-hidden shadow-2xl transition-all duration-200 ${
+        className={`w-full sm:max-w-lg rounded-t-3xl sm:rounded-2xl border overflow-hidden shadow-2xl animate-sheetUp transition-colors duration-200 ${
           isDark
             ? 'bg-[#1F2023] border-[#323438] text-[#E1E3E6]'
             : 'bg-white border-[#E1E3E6] text-[#19191A]'
@@ -187,19 +187,20 @@ export const CreateActionSheet: React.FC<CreateActionSheetProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+            className={`w-10 h-10 sm:w-9 sm:h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
               isDark
                 ? 'bg-[#2C2D30] text-[#A0A4AB] hover:text-white'
                 : 'bg-[#F0F2F5] text-[#818C99] hover:text-[#19191A]'
             }`}
             title="Закрыть"
+            aria-label="Закрыть"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Actions Grid */}
-        <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[75vh] overflow-y-auto pb-6 sm:pb-5">
+        <div className="p-4 sm:p-5 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-[75vh] overflow-y-auto pb-[max(1.5rem,env(safe-area-inset-bottom,0px))] sm:pb-5">
           {creationActions.map(action => {
             const Icon = action.icon;
             return (

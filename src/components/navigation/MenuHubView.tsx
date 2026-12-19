@@ -956,7 +956,7 @@ export const MenuHubView: React.FC = () => {
         isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
       }`}
     >
-      <div className="max-w-4xl mx-auto space-y-5 pb-8">
+      <div className="max-w-5xl mx-auto space-y-5 pb-8">
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}

@@ -339,9 +339,9 @@ export const ChannelsView: React.FC = () => {
     return (
       <div
         {...bindPullToRefresh}
-        className="flex-1 bg-[#EDEEF0] p-3 pb-24 sm:p-6 sm:pb-8 overflow-y-auto select-none text-[#19191A] transition-colors duration-300"
+        className="flex-1 bg-[#EDEEF0] p-3 pb-10 sm:p-6 sm:pb-8 overflow-y-auto select-none text-[#19191A] transition-colors duration-300"
       >
-        <div className="max-w-[640px] mx-auto space-y-4">
+        <div className="max-w-[720px] mx-auto space-y-4">
           <PullToRefreshBanner
             pullDistance={pullDistance}
             isPullRefreshing={isPullRefreshing}
@@ -739,9 +739,9 @@ export const ChannelsView: React.FC = () => {
   return (
     <div
       {...bindPullToRefresh}
-      className="flex-1 min-w-0 min-h-0 h-full bg-[#F7F9FC] p-3 pb-24 sm:p-5 sm:pb-8 overflow-y-auto overflow-x-hidden select-none text-[#18191C] transition-colors duration-200"
+      className="flex-1 min-w-0 min-h-0 h-full bg-[#F7F9FC] p-3 pb-10 sm:p-5 sm:pb-8 overflow-y-auto overflow-x-hidden select-none text-[#18191C] transition-colors duration-200"
     >
-      <div className="max-w-[740px] w-full min-w-0 mx-auto space-y-3.5">
+      <div className="max-w-[820px] w-full min-w-0 mx-auto space-y-3.5">
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}

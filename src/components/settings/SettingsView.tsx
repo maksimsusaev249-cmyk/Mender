@@ -961,7 +961,7 @@ export const SettingsView: React.FC = () => {
       {...pullHandlers}
       className="flex-1 bg-[#EDEEF0] overflow-y-auto p-3 sm:p-6 text-[#19191A] select-none transition-colors duration-300"
     >
-      <div className={section === 'settings' ? 'max-w-4xl mx-auto' : 'max-w-[640px] mx-auto'}>
+      <div className={section === 'settings' ? 'max-w-5xl mx-auto' : 'max-w-[700px] mx-auto'}>
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}
@@ -1875,11 +1875,11 @@ export const SettingsView: React.FC = () => {
             </div>
 
             {/* Основная сетка настроек: слева меню категорий, справа выбранный раздел */}
-            <div className="grid grid-cols-1 md:grid-cols-[265px_1fr] gap-4 items-start">
+            <div className="grid grid-cols-1 md:grid-cols-[276px_1fr] gap-5 items-start">
               {/* Левая колонка / Мобильный хаб категорий */}
               <div
                 className={`${
-                  settingsSubTab === 'menu' ? 'block' : 'hidden md:block'
+                  settingsSubTab === 'menu' ? 'block' : 'hidden md:block md:sticky md:top-0'
                 } space-y-3`}
               >
                 {/* Краткая карточка аккаунта */}

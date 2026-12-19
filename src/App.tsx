@@ -519,7 +519,7 @@ const MainMessenger: React.FC = () => {
                 : isElectronApp()
                 ? 'flex md:hidden'
                 : 'flex'
-            } h-[48px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white/88 backdrop-blur-md border-[#ECEFF4] text-[#18191C] z-30 shrink-0 select-none`}
+            } h-[52px] w-full px-3 md:px-5 items-center justify-between gap-2 md:gap-4 border-b bg-white/90 backdrop-blur-md border-[#ECEFF4] text-[#18191C] z-30 shrink-0 select-none`}
           >
         {/* Zone 1: Brand Wordmark + Mobile Section Context */}
         <button
@@ -540,10 +540,10 @@ const MainMessenger: React.FC = () => {
         <button
           type="button"
           onClick={() => setShowSearchModal(true)}
-          className="hidden md:flex items-center justify-between gap-2.5 px-3.5 py-1.5 rounded-xl text-xs cursor-pointer transition-colors flex-1 min-w-0 max-w-md bg-[#F3F5F8] hover:bg-[#EBEEF3] text-[#717B8C]"
+          className="hidden md:flex items-center justify-between gap-2.5 px-3.5 h-9 rounded-xl text-[13px] cursor-pointer transition-colors flex-1 min-w-0 max-w-lg bg-[#F3F5F8] hover:bg-[#EBEEF3] text-[#717B8C]"
         >
           <span className="flex items-center gap-2 min-w-0">
-            <Search className="w-3.5 h-3.5 shrink-0" />
+            <Search className="w-4 h-4 shrink-0" />
             <span className="truncate">Поиск людей, чатов, видео и музыки…</span>
           </span>
           <span className="hidden lg:inline text-[10px] font-mono text-[#717B8C]/75 shrink-0">
@@ -566,7 +566,7 @@ const MainMessenger: React.FC = () => {
           <button
             type="button"
             onClick={() => setShowConnectorModal(true)}
-            className={`relative h-9 px-2 sm:px-2.5 rounded-xl flex items-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors ${
+            className={`relative min-h-[40px] min-w-[40px] md:min-h-[36px] md:min-w-[36px] px-2 sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors ${
               !isOnline
                 ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20'
                 : !isCloudSession
@@ -619,7 +619,7 @@ const MainMessenger: React.FC = () => {
                 themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'custom' : 'light';
               setThemeMode(nextMode);
             }}
-            className="w-9 h-9 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
+            className="w-10 h-10 md:w-9 md:h-9 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
             title={
               themeMode === 'light'
                 ? 'Светлая тема (нажмите для Тёмной)'
@@ -627,10 +627,11 @@ const MainMessenger: React.FC = () => {
                 ? 'Тёмная тема (нажмите для Своей)'
                 : 'Свой фон (нажмите для Светлой)'
             }
+            aria-label="Переключить тему"
           >
-            {themeMode === 'light' && <Sun className="w-[17px] h-[17px]" />}
-            {themeMode === 'dark' && <Moon className="w-[17px] h-[17px]" />}
-            {themeMode === 'custom' && <Palette className="w-[17px] h-[17px] text-[#0077FF]" />}
+            {themeMode === 'light' && <Sun className="w-[18px] h-[18px] md:w-[17px] md:h-[17px]" />}
+            {themeMode === 'dark' && <Moon className="w-[18px] h-[18px] md:w-[17px] md:h-[17px]" />}
+            {themeMode === 'custom' && <Palette className="w-[18px] h-[18px] md:w-[17px] md:h-[17px] text-[#0077FF]" />}
           </button>
 
           {themeMode === 'custom' && (
@@ -649,15 +650,16 @@ const MainMessenger: React.FC = () => {
               setActiveTab('settings');
               window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'profile' }));
             }}
-            className="flex items-center gap-2 p-1 md:pr-2.5 rounded-xl hover:bg-[#F3F5F8] cursor-pointer transition-colors"
+            className="min-h-[40px] min-w-[40px] md:min-h-[36px] flex items-center justify-center gap-2 p-1 md:pr-2.5 rounded-xl hover:bg-[#F3F5F8] cursor-pointer transition-colors"
             title="Мой профиль"
+            aria-label="Мой профиль"
           >
             <Avatar
               src={profile?.avatarUrl}
               name={profile?.displayName || 'Профиль'}
-              className="w-7.5 h-7.5 md:w-7 md:h-7 rounded-full"
+              className="w-8 h-8 md:w-7 md:h-7 rounded-full"
             />
-            <span className="text-xs font-semibold max-w-[100px] truncate hidden md:inline text-[#18191C]">
+            <span className="text-[13px] font-semibold max-w-[110px] truncate hidden md:inline text-[#18191C]">
               {profile?.displayName?.split(' ')[0] || 'Профиль'}
             </span>
           </button>
@@ -760,11 +762,13 @@ const MainMessenger: React.FC = () => {
       {!isElectronApp() &&
         browserNotifPermission === 'default' &&
         privateData?.notificationsEnabled !== false &&
-        !notifPromptDismissed && (
-          <div className="bg-[#EBF3FF] border-b border-[#ECEFF4] text-[#0B1E36] px-3 py-1.5 text-[11.5px] font-medium flex flex-wrap items-center justify-center gap-2 z-30 shrink-0">
+        !notifPromptDismissed &&
+        !isEmailVerificationPending &&
+        isOnline && (
+          <div className="bg-[#EBF3FF] border-b border-[#ECEFF4] text-[#0B1E36] px-3 py-1.5 text-[11.5px] font-medium flex items-center justify-center gap-2 z-30 shrink-0 min-w-0">
             <Bell className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
-            <span className="truncate">
-              Разрешите браузеру отправлять уведомления о сообщениях, звонках и передаче прав
+            <span className="truncate min-w-0">
+              Разрешить уведомления о сообщениях и звонках?
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
               <button
@@ -813,7 +817,7 @@ const MainMessenger: React.FC = () => {
       {/* Main Full-Height Workspace */}
       <div
         className={`relative z-10 flex-1 min-h-0 flex overflow-hidden h-full ${
-          isMobileChatOpen ? 'pb-0' : 'pb-[56px] md:pb-0'
+          isMobileChatOpen ? 'pb-0' : 'mobile-workspace-pb'
         }`}
       >
         <Sidebar />
@@ -825,7 +829,7 @@ const MainMessenger: React.FC = () => {
                 <div
                   className={`${
                     isMobileChatOpen ? 'hidden md:flex' : 'flex'
-                  } w-full md:w-[285px] lg:w-[330px] xl:w-[355px] min-w-0 h-full border-r border-[#ECEFF4] bg-white shrink-0 overflow-hidden`}
+                  } w-full md:w-[300px] lg:w-[344px] xl:w-[376px] min-w-0 h-full border-r border-[#ECEFF4] bg-white shrink-0 overflow-hidden`}
                 >
                   <ChatList />
                 </div>

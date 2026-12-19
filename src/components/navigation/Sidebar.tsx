@@ -183,7 +183,7 @@ export const Sidebar: React.FC = () => {
   return (
     <>
       <aside
-        className={`hidden md:flex w-[196px] lg:w-[214px] xl:w-[224px] flex-col justify-between py-3 px-2.5 shrink-0 select-none h-full border-r transition-colors ${
+        className={`hidden md:flex w-[208px] lg:w-[228px] xl:w-[240px] flex-col justify-between py-3.5 px-3 shrink-0 select-none h-full border-r transition-colors ${
           isDark
             ? 'bg-[#191B1F]/95 text-[#F2F4F8] border-[#262930]'
             : 'bg-white/95 text-[#18191C] border-[#ECEFF4]'
@@ -208,7 +208,7 @@ export const Sidebar: React.FC = () => {
                       key={item.id}
                       type="button"
                       onClick={() => handleNavClick(item.tab)}
-                      className={`w-full flex items-center justify-between px-3 py-2 ${shapeClass} text-[13px] transition-colors cursor-pointer text-left ${
+                      className={`w-full min-h-[40px] flex items-center justify-between px-3 py-2 ${shapeClass} text-[13.5px] transition-colors cursor-pointer text-left ${
                         isActive
                           ? `${isDark ? accentStyle.activeDark : accentStyle.activeLight} font-semibold`
                           : isDark
@@ -253,7 +253,7 @@ export const Sidebar: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setShowCreateSheet(true)}
-                className={`w-full flex items-center gap-2.5 px-3 py-2 ${shapeClass} text-[13px] font-semibold transition-colors cursor-pointer ${
+                className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 ${shapeClass} text-[13.5px] font-semibold transition-colors cursor-pointer ${
                   isDark ? accentStyle.createDark : accentStyle.createLight
                 }`}
               >
@@ -296,7 +296,7 @@ export const Sidebar: React.FC = () => {
           <button
             type="button"
             onClick={() => handleNavClick('settings', 'settings')}
-            className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13px] transition-colors cursor-pointer text-left ${
+            className={`w-full min-h-[40px] flex items-center gap-2.5 px-3 py-2 rounded-xl text-[13.5px] transition-colors cursor-pointer text-left ${
               activeTab === 'settings'
                 ? 'bg-[#EBF3FF] text-[#0077FF] font-semibold'
                 : isDark
@@ -327,21 +327,23 @@ export const Sidebar: React.FC = () => {
                 <button
                   type="button"
                   onClick={lockSessionWithPin}
-                  className={`p-1.5 rounded-lg text-[#717B8C] transition-colors cursor-pointer ${
+                  className={`w-8 h-8 rounded-lg flex items-center justify-center text-[#717B8C] transition-colors cursor-pointer ${
                     isDark ? 'hover:text-white hover:bg-[#24272E]' : 'hover:text-[#18191C] hover:bg-[#F3F5F8]'
                   }`}
                   title="Заблокировать PIN-кодом"
+                  aria-label="Заблокировать PIN-кодом"
                 >
-                  <Lock className="w-3.5 h-3.5" />
+                  <Lock className="w-4 h-4" />
                 </button>
               )}
               <button
                 type="button"
                 onClick={logout}
-                className="p-1.5 rounded-lg text-[#717B8C] hover:text-[#E64646] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-[#717B8C] hover:text-[#E64646] hover:bg-[#FEF2F2] transition-colors cursor-pointer"
                 title="Выйти из аккаунта"
+                aria-label="Выйти из аккаунта"
               >
-                <LogOut className="w-3.5 h-3.5" />
+                <LogOut className="w-4 h-4" />
               </button>
             </div>
           </div>

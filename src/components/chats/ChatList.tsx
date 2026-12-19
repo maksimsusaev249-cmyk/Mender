@@ -684,7 +684,7 @@ export const ChatList: React.FC = () => {
             const rect = e.currentTarget.getBoundingClientRect();
             openChatMenuAt(chat, rect.right, rect.bottom + 6);
           }}
-          className="w-8 h-8 rounded-xl bg-transparent hover:bg-[#EAEFF6] md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 opacity-75 flex items-center justify-center text-[#717B8C] hover:text-[#18191C] transition-all cursor-pointer shrink-0"
+          className="w-9 h-9 sm:w-8 sm:h-8 rounded-xl bg-transparent hover:bg-[#EAEFF6] md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 opacity-80 flex items-center justify-center text-[#717B8C] hover:text-[#18191C] transition-all cursor-pointer shrink-0"
           title="Действия с чатом"
           aria-label={`Действия для чата ${chat.name}`}
         >
@@ -820,7 +820,7 @@ export const ChatList: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
             {profile?.uid && (
               <button
                 type="button"
@@ -828,8 +828,9 @@ export const ChatList: React.FC = () => {
                   closeClientDialog();
                   setActiveChatId(`chat_system_security_${profile.uid}`);
                 }}
-                className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title="Mender Безопасность"
+                aria-label="Mender Безопасность"
               >
                 <ShieldCheck className="w-4 h-4" />
               </button>
@@ -837,23 +838,25 @@ export const ChatList: React.FC = () => {
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
-              className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
               title="Сканировать QR-код или вставить ссылку (личный чат, группа, канал)"
+              aria-label="Сканировать QR-код"
             >
               <QrCode className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => setShowWallpaperModal(true)}
-              className="min-h-[36px] min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] sm:min-h-[36px] sm:min-w-[36px] p-1.5 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
               title="Фоны чатов"
+              aria-label="Фоны чатов"
             >
               <Sparkles className="w-4 h-4" />
             </button>
             <button
               type="button"
               onClick={() => setCreateModalType('direct')}
-              className="min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
+              className="min-h-[40px] sm:min-h-[36px] px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0 active:scale-[0.98]"
               title="Создать чат, беседу или канал"
             >
               <MessageSquarePlus className="w-3.5 h-3.5 shrink-0" />
@@ -934,7 +937,7 @@ export const ChatList: React.FC = () => {
                       setActiveFolderId(null);
                       setFilter(tab.id);
                     }}
-                    className={`min-h-[34px] px-2.5 py-1.5 rounded-xl text-[12px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
+                    className={`min-h-[38px] sm:min-h-[34px] px-3 sm:px-2.5 py-1.5 rounded-xl text-[12.5px] sm:text-[12px] font-semibold whitespace-nowrap shrink-0 flex items-center gap-1.5 transition-all cursor-pointer ${
                       isActive
                         ? 'bg-[#EBF3FF] dark:bg-[#0077FF]/20 text-[#0077FF] dark:text-[#4DA3FF] shadow-[inset_0_0_0_1px_rgba(0,119,255,0.22)] dark:shadow-[inset_0_0_0_1px_rgba(77,163,255,0.28)]'
                         : 'text-[#626D7A] dark:text-[#949CA8] hover:text-[#18191C] dark:hover:text-[#F2F4F8] hover:bg-[#F3F5F8] dark:hover:bg-[#22252A]'
@@ -1038,7 +1041,7 @@ export const ChatList: React.FC = () => {
                   setInitialFolderChatId(null);
                   setFolderModalOpen(true);
                 }}
-                className="min-h-[34px] px-2.5 py-1.5 rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#343B48] hover:border-[#0077FF] dark:hover:border-[#4DA3FF] text-[#0077FF] dark:text-[#4DA3FF] bg-[#F7F8FA] dark:bg-[#22252A] hover:bg-[#EBF3FF]/70 dark:hover:bg-[#0077FF]/16 text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                className="min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 rounded-xl border border-dashed border-[#CBD5E1] dark:border-[#343B48] hover:border-[#0077FF] dark:hover:border-[#4DA3FF] text-[#0077FF] dark:text-[#4DA3FF] bg-[#F7F8FA] dark:bg-[#22252A] hover:bg-[#EBF3FF]/70 dark:hover:bg-[#0077FF]/16 text-[12px] font-semibold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                 title="Создать новую папку с чатами"
               >
                 <FolderPlus className="w-3.5 h-3.5 shrink-0" />

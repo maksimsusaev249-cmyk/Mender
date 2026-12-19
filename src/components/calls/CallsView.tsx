@@ -74,7 +74,7 @@ export const CallsView: React.FC = () => {
       {...pullHandlers}
       className="flex-1 bg-[#EDEEF0] p-4 md:p-6 overflow-y-auto select-none text-[#19191A] transition-colors duration-300"
     >
-      <div className="max-w-[620px] mx-auto space-y-4">
+      <div className="max-w-[720px] mx-auto space-y-4">
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}
@@ -82,7 +82,7 @@ export const CallsView: React.FC = () => {
         />
         {/* Header */}
         <div>
-          <h1 className="text-lg font-bold text-[#19191A] mb-1">Звонки</h1>
+          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#19191A] mb-1">Звонки</h1>
           <p className="text-xs text-[#818C99]">
             Аудио- и видеозвонки в реальном времени с демонстрацией экрана
           </p>

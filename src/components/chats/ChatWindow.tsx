@@ -1800,15 +1800,16 @@ export const ChatWindow: React.FC = () => {
       )}
 
       {/* Top Chat Header */}
-      <div className="relative z-30 h-14 bg-white/88 backdrop-blur-md border-b border-[#ECEFF4] px-2.5 md:px-5 flex items-center justify-between gap-2 shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="relative z-30 h-14 bg-white/90 backdrop-blur-md border-b border-[#ECEFF4] px-2 md:px-5 flex items-center justify-between gap-2 shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
           <button
             type="button"
             onClick={() => setActiveChatId(null)}
-            className="min-h-[40px] min-w-[40px] p-1.5 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#2C3138] cursor-pointer shrink-0 flex items-center justify-center md:hidden transition-colors"
+            className="min-h-[44px] min-w-[44px] p-1.5 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#2C3138] cursor-pointer shrink-0 flex items-center justify-center md:hidden transition-colors"
             title="Назад к списку чатов"
+            aria-label="Назад к списку чатов"
           >
-            <ArrowLeft className="w-4.5 h-4.5 text-[#0077FF]" />
+            <ArrowLeft className="w-5 h-5 text-[#0077FF]" />
           </button>
 
           {isSystemChannelsChat ? (
@@ -1913,12 +1914,13 @@ export const ChatWindow: React.FC = () => {
                 setChatSearchIndex(0);
               }
             }}
-            className={`min-h-[38px] min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
+            className={`min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
               isSearchingChat
                 ? 'bg-[#EBF3FF] text-[#0077FF]'
                 : 'bg-transparent hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
             }`}
             title="Поиск по сообщениям в чате"
+            aria-label="Поиск по сообщениям в чате"
           >
             <Search className="w-4 h-4" />
           </button>
@@ -1935,7 +1937,7 @@ export const ChatWindow: React.FC = () => {
                     setRecordingError(err?.message || 'Не удалось начать аудиозвонок.');
                   }
                 }}
-                className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={
                   activeChat.type === 'channel'
                     ? 'Аудиозвонок / трансляция в канале'
@@ -1956,7 +1958,7 @@ export const ChatWindow: React.FC = () => {
                     setRecordingError(err?.message || 'Не удалось начать видеозвонок.');
                   }
                 }}
-                className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+                className="min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
                 title={
                   activeChat.type === 'channel'
                     ? 'Видеозвонок / видеоэфир в канале'
@@ -2001,7 +2003,7 @@ export const ChatWindow: React.FC = () => {
                 setDrawerInitialModal(activeChat.type === 'direct' ? 'qr' : null);
                 setShowInfoDrawer(true);
               }}
-              className="min-h-[38px] min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
+              className="min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] p-2 rounded-xl bg-transparent hover:bg-[#F3F5F8] text-[#0077FF] transition-colors cursor-pointer flex items-center justify-center"
               title={
                 activeChat.type === 'direct'
                   ? 'QR-код и ссылка для личного чата'
@@ -2032,7 +2034,7 @@ export const ChatWindow: React.FC = () => {
                   setShowHeaderMenu(true);
                 }
               }}
-              className={`min-h-[38px] min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
+              className={`min-h-[40px] min-w-[40px] md:min-h-[38px] md:min-w-[38px] p-2 rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
                 showHeaderMenu
                   ? 'bg-[#EBF3FF] text-[#0077FF]'
                   : 'bg-transparent hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
@@ -3442,11 +3444,11 @@ export const ChatWindow: React.FC = () => {
                         const rect = e.currentTarget.getBoundingClientRect();
                         openMessageContextMenu(rect.left, rect.bottom + 4, msg);
                       }}
-                      className="md:hidden p-1.5 rounded-lg bg-white/80 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-[#19191A] cursor-pointer shrink-0 mb-1"
+                      className="md:hidden w-8 h-8 rounded-xl bg-white/85 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-[#19191A] cursor-pointer shrink-0 mb-1 flex items-center justify-center"
                       title="Действия с сообщением"
                       aria-label="Действия с сообщением"
                     >
-                      <MoreHorizontal className="w-3.5 h-3.5" />
+                      <MoreHorizontal className="w-4 h-4" />
                     </button>
 
                     {/* Desktop Quick Hover Actions */}
@@ -3562,8 +3564,9 @@ export const ChatWindow: React.FC = () => {
         <button
           type="button"
           onClick={() => scrollMessagesToBottom('smooth')}
-          className="absolute bottom-20 right-5 z-20 w-10 h-10 rounded-full bg-white border border-[#E1E3E6] text-[#0077FF] shadow-md hover:bg-[#F7F8FA] flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+          className="absolute bottom-[78px] right-4 md:bottom-20 md:right-6 z-20 w-11 h-11 md:w-10 md:h-10 rounded-full bg-white/95 backdrop-blur-md border border-[#E1E3E6] text-[#0077FF] shadow-md hover:bg-[#F7F8FA] flex items-center justify-center cursor-pointer transition-transform active:scale-95"
           title="Вниз к последним сообщениям"
+          aria-label="Вниз к последним сообщениям"
         >
           <ChevronDown className="w-5 h-5" />
         </button>
@@ -3987,7 +3990,7 @@ export const ChatWindow: React.FC = () => {
               className="hidden"
             />
 
-            <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1 sm:gap-1.5">
+            <form onSubmit={handleSendText} className="w-full min-w-0 flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={e => {
@@ -3996,13 +3999,14 @@ export const ChatWindow: React.FC = () => {
                   setShowAttachmentsMenu(prev => !prev);
                 }}
                 disabled={uploadingMedia}
-                className="w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 flex items-center justify-center"
+                className="w-10 h-10 md:w-9.5 md:h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 flex items-center justify-center"
                 title="Прикрепить фото, видео, голосовое или кружочек"
+                aria-label="Прикрепить вложение"
               >
                 {uploadingMedia ? (
                   <Loader2 className="w-5 h-5 animate-spin text-[#0077FF]" />
                 ) : (
-                  <Paperclip className="w-4.5 h-4.5" />
+                  <Paperclip className="w-5 h-5 md:w-4.5 md:h-4.5" />
                 )}
               </button>
 
@@ -4028,7 +4032,7 @@ export const ChatWindow: React.FC = () => {
                       ? `Ответить ${replyingToMessage.senderName}…`
                       : 'Написать сообщение…'
                   }
-                  className="w-full min-w-0 h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 pl-4 pr-10 text-[#18191C] placeholder-[#828C9D] text-[16px] md:text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
+                  className="w-full min-w-0 h-11 md:h-10 bg-[#F3F5F8] focus:bg-white border border-transparent focus:border-[#0077FF]/45 rounded-2xl py-2 pl-4 pr-11 text-[#18191C] placeholder-[#828C9D] text-[16px] md:text-sm focus:outline-none focus:ring-2 focus:ring-[#0077FF]/10 transition-all"
                 />
                 <button
                   type="button"
@@ -4037,14 +4041,15 @@ export const ChatWindow: React.FC = () => {
                     setShowAttachmentsMenu(false);
                     setShowEmojiPicker(prev => !prev);
                   }}
-                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-7 h-7 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 md:w-7 md:h-7 rounded-xl flex items-center justify-center transition-colors cursor-pointer ${
                     showEmojiPicker
                       ? 'text-[#0077FF] bg-[#EBF3FF]'
                       : 'text-[#717B8C] hover:text-[#0077FF]'
                   }`}
                   title="Эмодзи и стикеры"
+                  aria-label="Эмодзи и стикеры"
                 >
-                  <Smile className="w-4 h-4" />
+                  <Smile className="w-4.5 h-4.5 md:w-4 md:h-4" />
                 </button>
               </div>
 
@@ -4053,6 +4058,7 @@ export const ChatWindow: React.FC = () => {
                 onClick={startVoiceRecording}
                 className="hidden sm:flex w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 items-center justify-center"
                 title="Записать голосовое сообщение"
+                aria-label="Записать голосовое сообщение"
               >
                 <Mic className="w-4.5 h-4.5" />
               </button>
@@ -4062,6 +4068,7 @@ export const ChatWindow: React.FC = () => {
                 onClick={startVideoCircleRecording}
                 className="hidden sm:flex w-9.5 h-9.5 rounded-xl text-[#717B8C] hover:text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer shrink-0 items-center justify-center"
                 title="Записать видеокружочек"
+                aria-label="Записать видеокружочек"
               >
                 <Camera className="w-4.5 h-4.5" />
               </button>
@@ -4069,10 +4076,11 @@ export const ChatWindow: React.FC = () => {
               <button
                 type="submit"
                 disabled={(!inputText.trim() && pendingMediaFiles.length === 0) || uploadingMedia}
-                className="w-9.5 h-9.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-35 text-white transition-all active:scale-95 cursor-pointer shrink-0 flex items-center justify-center"
+                className="w-11 h-11 md:w-9.5 md:h-9.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-35 text-white transition-all active:scale-95 cursor-pointer shrink-0 flex items-center justify-center"
                 title={editingMessage ? 'Сохранить' : 'Отправить'}
+                aria-label={editingMessage ? 'Сохранить' : 'Отправить'}
               >
-                {editingMessage ? <Check className="w-4.5 h-4.5" /> : <Send className="w-4.5 h-4.5" />}
+                {editingMessage ? <Check className="w-5 h-5 md:w-4.5 md:h-4.5" /> : <Send className="w-5 h-5 md:w-4.5 md:h-4.5" />}
               </button>
             </form>
           </>

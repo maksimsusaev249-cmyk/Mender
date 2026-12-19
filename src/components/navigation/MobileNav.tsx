@@ -495,17 +495,10 @@ export const MobileNav: React.FC = () => {
           )}`}
         >
           <div className="relative flex items-center justify-center">
-            <Icon className={`${appearance.showLabels ? 'w-5 h-5 mb-0.5' : 'w-5.5 h-5.5'} shrink-0`} />
-            {key === 'menu' && appearance.showLabels && (
-              <span
-                className={`absolute -top-1 -right-3 px-1 rounded-full ${acc.badgeBg} text-white text-[8px] font-bold leading-[12px]`}
-              >
-                8.0
-              </span>
-            )}
+            <Icon className={`${appearance.showLabels ? 'w-5 h-5 mb-0.5' : 'w-5.5 h-5.5'} shrink-0 transition-transform ${isActive ? 'scale-[1.06]' : ''}`} />
             {key === 'chats' && combinedUnreadChatsCount > 0 && (!appearance.showLabels || isDense) && (
               <span
-                className={`absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full ${acc.badgeBg} text-white text-[9px] font-bold leading-[15px] text-center tabular-nums`}
+                className={`absolute -top-1.5 -right-2.5 min-w-[16px] h-[16px] px-1 rounded-full ${acc.badgeBg} text-white text-[9px] font-bold leading-[16px] text-center tabular-nums`}
               >
                 {combinedUnreadChatsCount > 99 ? '99+' : combinedUnreadChatsCount}
               </span>
@@ -531,34 +524,34 @@ export const MobileNav: React.FC = () => {
 
   const navPositionAndSkinClass =
     appearance.barStyle === 'liquid'
-      ? `bottom-2.5 left-2.5 right-2.5 rounded-[26px] border backdrop-blur-2xl backdrop-saturate-150 ${
+      ? `bottom-[max(0.5rem,env(safe-area-inset-bottom,0px))] left-2.5 right-2.5 rounded-[26px] border backdrop-blur-2xl backdrop-saturate-150 ${
           isDarkMode
-            ? 'bg-[#191D26]/65 border-white/15 text-[#F2F4F8] shadow-[0_12px_34px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.16)]'
-            : 'bg-white/62 border-white/80 text-[#18191C] shadow-[0_10px_32px_rgba(15,23,42,0.12),inset_0_1px_1px_rgba(255,255,255,0.95)]'
+            ? 'bg-[#191D26]/72 border-white/15 text-[#F2F4F8] shadow-[0_12px_34px_rgba(0,0,0,0.45),inset_0_1px_0_rgba(255,255,255,0.16)]'
+            : 'bg-white/70 border-white/80 text-[#18191C] shadow-[0_10px_32px_rgba(15,23,42,0.12),inset_0_1px_1px_rgba(255,255,255,0.95)]'
         }`
       : appearance.barStyle === 'float'
-      ? `bottom-2 left-2.5 right-2.5 rounded-2xl border shadow-lg backdrop-blur-lg ${
+      ? `bottom-[max(0.5rem,env(safe-area-inset-bottom,0px))] left-2.5 right-2.5 rounded-2xl border shadow-lg backdrop-blur-lg ${
           isDarkMode
             ? 'bg-[#191B1F]/95 border-[#323640] text-[#F2F4F8]'
             : 'bg-white/95 border-[#DCE2EC] text-[#18191C]'
         }`
       : appearance.barStyle === 'solid'
-      ? `bottom-0 left-0 right-0 pb-safe border-t ${
+      ? `bottom-0 left-0 right-0 pb-[max(0.25rem,env(safe-area-inset-bottom,0px))] border-t ${
           isDarkMode
             ? 'bg-[#191B1F] border-[#262930] text-[#F2F4F8]'
             : 'bg-white border-[#E1E3E6] text-[#18191C]'
         }`
-      : `bottom-0 left-0 right-0 pb-safe border-t backdrop-blur-lg ${
+      : `bottom-0 left-0 right-0 pb-[max(0.25rem,env(safe-area-inset-bottom,0px))] border-t backdrop-blur-lg ${
           isDarkMode
-            ? 'bg-[#191B1F]/90 border-[#262930] text-[#F2F4F8]'
-            : 'bg-white/90 border-[#ECEFF4] text-[#18191C]'
+            ? 'bg-[#191B1F]/92 border-[#262930] text-[#F2F4F8]'
+            : 'bg-white/92 border-[#ECEFF4] text-[#18191C]'
         }`;
 
   return (
     <>
       <nav
         aria-label="Основная нижняя панель навигации"
-        className={`md:hidden fixed min-h-[56px] grid ${gridColsClass} items-center px-1 z-40 select-none transition-colors ${navPositionAndSkinClass}`}
+        className={`md:hidden fixed min-h-[60px] grid ${gridColsClass} items-center px-1.5 pt-1 z-40 select-none transition-colors ${navPositionAndSkinClass}`}
       >
         {sanitizedOrder.map(key => renderNavItem(key))}
       </nav>
