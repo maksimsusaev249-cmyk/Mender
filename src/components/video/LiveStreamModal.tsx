@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import {
   doc,
   getDoc,
@@ -22,12 +23,19 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Shield,
+  Star,
+  MessageSquare,
+  ExternalLink,
+  ChevronRight,
 } from 'lucide-react';
 import { auth, db, formatFirestoreErrorForUser } from '../../firebase';
-import { LiveStream, LiveStreamMode, VisibilityType } from '../../types';
+import { LiveChatMode, LiveStream, LiveStreamMode, VisibilityType } from '../../types';
 import { useAuth } from '../../context/AuthContext';
+import { useChat } from '../../context/ChatContext';
 import { sanitizeId } from '../../utils/crypto';
 import {
+  buildLiveChatOverlayUrl,
   generateStreamKey,
   isValidHlsUrl,
   isValidIngestUrl,
@@ -35,6 +43,7 @@ import {
   probeHlsStream,
 } from '../../utils/liveStream';
 import { VIDEO_CATEGORIES } from './VideoUploadStudio';
+import { LiveRolesModal, LiveRoleTab } from './LiveRolesModal';
 
 interface LiveStreamModalProps {
   existingStream?: LiveStream | null;
@@ -48,8 +57,15 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   onSaved,
 }) => {
   const { firebaseUser, profile, isCloudSession } = useAuth();
+  const { usersDirectory } = useChat();
   const hasCloudAuth = Boolean(
     isCloudSession && firebaseUser && auth.currentUser && auth.currentUser.uid === firebaseUser.uid
+  );
+
+  const [draftStreamId] = useState(
+    () =>
+      existingStream?.streamId ||
+      sanitizeId(`live_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`)
   );
 
   const [mode, setMode] = useState<LiveStreamMode>(existingStream?.mode || 'webrtc');
@@ -60,6 +76,24 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
     existingStream?.visibility || 'public'
   );
   const [showAdvanced, setShowAdvanced] = useState(Boolean(existingStream));
+  const [showChatSettings, setShowChatSettings] = useState(Boolean(existingStream));
+
+  // Chat, output & roles settings
+  const initialChatMode: LiveChatMode =
+    existingStream?.chatMode || (existingStream?.chatEnabled === false ? 'off' : 'all');
+  const [chatMode, setChatMode] = useState<LiveChatMode>(initialChatMode);
+  const [chatSlowModeSec, setChatSlowModeSec] = useState<number>(
+    existingStream?.chatSlowModeSec || 0
+  );
+  const [chatVisible, setChatVisible] = useState<boolean>(existingStream?.chatVisible !== false);
+  const [chatOverlayOnVideo, setChatOverlayOnVideo] = useState<boolean>(
+    Boolean(existingStream?.chatOverlayOnVideo)
+  );
+  const [moderatorIds, setModeratorIds] = useState<string[]>(
+    existingStream?.moderatorIds || []
+  );
+  const [vipUserIds, setVipUserIds] = useState<string[]>(existingStream?.vipUserIds || []);
+  const [rolesModalTab, setRolesModalTab] = useState<LiveRoleTab | null>(null);
 
   // HLS / OBS RTMP real fields (no fake server URLs)
   const [ingestUrl, setIngestUrl] = useState('');
@@ -75,6 +109,25 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const obsChatUrl = useMemo(
+    () => buildLiveChatOverlayUrl(draftStreamId, { bg: 'transparent' }),
+    [draftStreamId]
+  );
+
+  const userByUid = useMemo(() => {
+    const map = new Map<string, { displayName: string; username: string }>();
+    usersDirectory.forEach(u => map.set(u.uid, { displayName: u.displayName, username: u.username }));
+    return map;
+  }, [usersDirectory]);
+
+  useEffect(() => {
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'Escape' && !rolesModalTab) onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose, rolesModalTab]);
 
   useEffect(() => {
     if (!existingStream || !firebaseUser?.uid) return;
@@ -117,6 +170,14 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
     setProbing(false);
   };
 
+  const toggleModerator = (uid: string) => {
+    setModeratorIds(prev => (prev.includes(uid) ? prev.filter(id => id !== uid) : [...prev, uid].slice(0, 50)));
+  };
+
+  const toggleVip = (uid: string) => {
+    setVipUserIds(prev => (prev.includes(uid) ? prev.filter(id => id !== uid) : [...prev, uid].slice(0, 100)));
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!firebaseUser || !profile) {
@@ -153,11 +214,11 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
     setSaving(true);
     setErrorMsg(null);
-    const streamId =
-      existingStream?.streamId ||
-      sanitizeId(`live_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
+    const streamId = draftStreamId;
+    const chatEnabled = chatMode !== 'off';
 
     const streamDoc: LiveStream = {
+      ...(existingStream || {}),
       streamId,
       authorId: firebaseUser.uid,
       authorName: profile.displayName.slice(0, 80),
@@ -169,6 +230,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       mode,
       status: existingStream?.status || (mode === 'webrtc' ? 'scheduled' : 'live'),
       visibility,
+      chatEnabled,
+      chatMode,
+      chatSlowModeSec,
+      chatVisible,
+      chatOverlayOnVideo,
+      moderatorIds,
+      vipUserIds,
       ...(mode === 'hls' ? { hlsUrl: hlsUrl.trim() } : {}),
       ...(mode === 'external' && parsedExternal
         ? { externalUrl: parsedExternal.originalUrl, externalPlatform: parsedExternal.platform }
@@ -207,6 +275,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
           category: streamDoc.category,
           visibility: streamDoc.visibility,
           mode: streamDoc.mode,
+          chatEnabled,
+          chatMode,
+          chatSlowModeSec,
+          chatVisible,
+          chatOverlayOnVideo,
+          moderatorIds,
+          vipUserIds,
           ...(mode === 'hls' ? { hlsUrl: hlsUrl.trim() } : {}),
           ...(mode === 'external' && parsedExternal
             ? { externalUrl: parsedExternal.originalUrl, externalPlatform: parsedExternal.platform }
@@ -230,47 +305,55 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
       onSaved(streamDoc);
     } catch (err: any) {
       setErrorMsg(
-        formatFirestoreErrorForUser(err, 'Не удалось сохранить настройки эфира. Попробуйте ещё раз.')
+        formatFirestoreErrorForUser(
+          err,
+          'Не удалось сохранить настройки эфира. Убедитесь, что у вас есть права владельца на создание эфиров.'
+        )
       );
     } finally {
       setSaving(false);
     }
   };
 
-  return (
+  const modalContent = (
     <div
-      className="fixed inset-0 z-[130] bg-black/60 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+      className="fixed inset-0 z-[220] bg-black/65 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
       onClick={onClose}
     >
-      <div
-        className="w-full max-w-lg bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[90vh] flex flex-col animate-sheetUp"
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-lg bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl max-h-[92dvh] flex flex-col animate-sheetUp overflow-hidden"
         onClick={e => e.stopPropagation()}
       >
-        <div className="px-5 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between">
-          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
-            <Radio className="w-4 h-4 text-[#E64646]" />
-            <span>{existingStream ? 'Настройки эфира и OBS' : 'Новый эфир'}</span>
-          </h2>
+        {/* Header */}
+        <div className="shrink-0 px-4 sm:px-5 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Radio className="w-4 h-4 text-[#E64646] shrink-0" />
+            <h2 className="text-base font-bold text-[#19191A] truncate">
+              {existingStream ? 'Настройки эфира' : 'Новый эфир'}
+            </h2>
+            {!hasCloudAuth && (
+              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-600 dark:text-amber-300 text-[10px] font-semibold shrink-0">
+                Локально
+              </span>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClose}
-            className="p-1.5 rounded-lg hover:bg-[#F0F2F5] text-[#818C99] cursor-pointer"
+            className="p-2 -mr-1 rounded-lg hover:bg-[#F0F2F5] text-[#818C99] cursor-pointer shrink-0"
+            aria-label="Закрыть"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3.5">
+        {/* Scrollable body */}
+        <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5 space-y-3.5">
           {errorMsg && (
             <div className="p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 flex items-start gap-2">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
               <span>{errorMsg}</span>
-            </div>
-          )}
-
-          {!hasCloudAuth && (
-            <div className="px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-600 dark:text-amber-300">
-              Локальный режим: эфир откроется для проверки на этом устройстве. Для показа другим зрителям подключите облачный аккаунт.
             </div>
           )}
 
@@ -286,8 +369,8 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               }`}
             >
               <Camera className="w-4 h-4" />
-              <div className="text-xs font-bold leading-tight">Камера / OBS</div>
-              <div className="text-[10px] opacity-75">Сразу без сервера</div>
+              <div className="text-[11px] sm:text-xs font-bold leading-tight">Камера / OBS</div>
+              <div className="text-[10px] opacity-75 leading-tight">Без сервера</div>
             </button>
 
             <button
@@ -300,8 +383,8 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               }`}
             >
               <Server className="w-4 h-4" />
-              <div className="text-xs font-bold leading-tight">OBS (.m3u8)</div>
-              <div className="text-[10px] opacity-75">Свой RTMP/HLS</div>
+              <div className="text-[11px] sm:text-xs font-bold leading-tight">Поток .m3u8</div>
+              <div className="text-[10px] opacity-75 leading-tight">Свой OBS</div>
             </button>
 
             <button
@@ -314,14 +397,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               }`}
             >
               <Globe className="w-4 h-4" />
-              <div className="text-xs font-bold leading-tight">Ссылка</div>
-              <div className="text-[10px] opacity-75">YouTube / VK / Twitch</div>
+              <div className="text-[11px] sm:text-xs font-bold leading-tight">Ссылка</div>
+              <div className="text-[10px] opacity-75 leading-tight">YT / VK / Twitch</div>
             </button>
           </div>
 
           <input
             type="text"
-            autoFocus
             value={title}
             onChange={e => setTitle(e.target.value)}
             maxLength={140}
@@ -330,8 +412,8 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
           />
 
           {mode === 'webrtc' && (
-            <div className="px-3 py-2.5 rounded-xl bg-[#0077FF]/10 border border-[#0077FF]/25 text-[11px] leading-relaxed text-[#19191A]">
-              В <strong>OBS Studio</strong> нажмите <strong>«Запустить виртуальную камеру»</strong>, затем откройте эфир, выберите её (или обычную камеру / экран) и нажмите <strong>«Начать эфир»</strong>.
+            <div className="px-3 py-2 rounded-xl bg-[#0077FF]/10 border border-[#0077FF]/25 text-[11px] leading-relaxed text-[#19191A]">
+              Подойдёт камера телефона, веб-камера или <strong>OBS Virtual Camera</strong>. Выбрать камеру можно сразу на следующем экране.
             </div>
           )}
 
@@ -350,7 +432,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                       setProbeResult(null);
                     }}
                     placeholder="https://your-server.com/live/stream.m3u8"
-                    className="v7-input text-xs font-mono flex-1"
+                    className="v7-input text-xs font-mono flex-1 min-w-0"
                   />
                   <button
                     type="button"
@@ -382,7 +464,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
 
               <div className="space-y-1">
                 <label className="text-[11px] font-bold text-[#19191A]">
-                  Ingest-сервер OBS (необязательно, rtmp:// / srt://)
+                  Ingest-сервер OBS (необязательно)
                 </label>
                 <div className="flex gap-1.5">
                   <input
@@ -390,13 +472,13 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                     value={ingestUrl}
                     onChange={e => setIngestUrl(e.target.value)}
                     placeholder="rtmp://stream.your-domain.com/live"
-                    className="v7-input text-xs font-mono flex-1"
+                    className="v7-input text-xs font-mono flex-1 min-w-0"
                   />
                   {ingestUrl && (
                     <button
                       type="button"
                       onClick={() => copyText(ingestUrl, 'ingest')}
-                      className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#19191A] cursor-pointer"
+                      className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#19191A] cursor-pointer shrink-0"
                       title="Скопировать"
                     >
                       {copiedField === 'ingest' ? <Check className="w-4 h-4 text-[#16A34A]" /> : <Copy className="w-4 h-4" />}
@@ -414,12 +496,12 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                     type={showKey ? 'text' : 'password'}
                     value={streamKey}
                     onChange={e => setStreamKey(e.target.value)}
-                    className="v7-input text-xs font-mono flex-1"
+                    className="v7-input text-xs font-mono flex-1 min-w-0"
                   />
                   <button
                     type="button"
                     onClick={() => setShowKey(v => !v)}
-                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#656565] cursor-pointer"
+                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#656565] cursor-pointer shrink-0"
                     title={showKey ? 'Скрыть' : 'Показать'}
                   >
                     {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -427,7 +509,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setStreamKey(generateStreamKey())}
-                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#656565] cursor-pointer"
+                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#656565] cursor-pointer shrink-0"
                     title="Сгенерировать новый ключ"
                   >
                     <RefreshCw className="w-4 h-4" />
@@ -435,7 +517,7 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
                   <button
                     type="button"
                     onClick={() => copyText(streamKey, 'key')}
-                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#19191A] cursor-pointer"
+                    className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#19191A] cursor-pointer shrink-0"
                     title="Скопировать ключ"
                   >
                     {copiedField === 'key' ? <Check className="w-4 h-4 text-[#16A34A]" /> : <Copy className="w-4 h-4" />}
@@ -460,19 +542,222 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
             </div>
           )}
 
-          {/* Collapsible extra settings to keep creating simple */}
+          {/* Collapsible Chat, Output & Roles (Модераторы + VIP) Settings */}
+          <div className="border border-[#E1E3E6] rounded-xl overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowChatSettings(v => !v)}
+              className="w-full px-3 py-2.5 bg-[#F7F8FA] text-xs font-semibold text-[#19191A] flex items-center justify-between gap-2 cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 truncate">
+                <MessageSquare className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                <span className="truncate">
+                  Чат, вывод (OBS), Модераторы ({moderatorIds.length}) и VIP ({vipUserIds.length})
+                </span>
+              </span>
+              {showChatSettings ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
+            </button>
+
+            {showChatSettings && (
+              <div className="p-3 space-y-3 border-t border-[#E1E3E6] text-xs">
+                {/* Chat Mode */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-[#818C99]">Кто может писать в чат</div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {(
+                      [
+                        ['all', 'Все'],
+                        ['vip_only', 'VIP и Мод'],
+                        ['off', 'Отключён'],
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setChatMode(val)}
+                        className={`py-1.5 px-2 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          chatMode === val
+                            ? 'bg-[#0077FF] text-white'
+                            : 'bg-[#F7F8FA] border border-[#E1E3E6] text-[#19191A]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Slow mode */}
+                <div className="space-y-1">
+                  <div className="text-[11px] font-semibold text-[#818C99]">Медленный режим (VIP не ограничивает)</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[0, 5, 15, 30].map(sec => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setChatSlowModeSec(sec)}
+                        className={`py-1 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          chatSlowModeSec === sec
+                            ? 'bg-[#0077FF] text-white'
+                            : 'bg-[#F7F8FA] border border-[#E1E3E6] text-[#19191A]'
+                        }`}
+                      >
+                        {sec === 0 ? 'Выкл' : `${sec} с`}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Output toggles & OBS link */}
+                <div className="space-y-2 pt-2 border-t border-[#E1E3E6]">
+                  <div className="text-[11px] font-semibold text-[#818C99]">Вывод чата</div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setChatVisible(v => !v)}
+                      className={`px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer flex items-center justify-between ${
+                        chatVisible
+                          ? 'bg-[#0077FF]/10 border-[#0077FF]/35 text-[#0077FF]'
+                          : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#818C99]'
+                      }`}
+                    >
+                      <span>Панель чата</span>
+                      <span>{chatVisible ? 'Показана' : 'Скрыта'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setChatOverlayOnVideo(v => !v)}
+                      className={`px-2.5 py-2 rounded-lg border text-left text-[11px] font-semibold cursor-pointer flex items-center justify-between ${
+                        chatOverlayOnVideo
+                          ? 'bg-[#0077FF]/10 border-[#0077FF]/35 text-[#0077FF]'
+                          : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#818C99]'
+                      }`}
+                    >
+                      <span>Чат поверх видео</span>
+                      <span>{chatOverlayOnVideo ? 'Вкл' : 'Выкл'}</span>
+                    </button>
+                  </div>
+
+                  <div className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1.5">
+                    <div className="text-[11px] font-bold text-[#19191A]">
+                      Ссылка вывода чата для OBS (Источник «Браузер»)
+                    </div>
+                    <div className="flex gap-1.5">
+                      <input
+                        type="text"
+                        readOnly
+                        value={obsChatUrl}
+                        className="v7-input text-[11px] font-mono flex-1 min-w-0"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyText(obsChatUrl, 'obsChat')}
+                        className="px-2.5 rounded-xl bg-white border border-[#E1E3E6] text-[#19191A] cursor-pointer shrink-0"
+                        title="Скопировать ссылку"
+                      >
+                        {copiedField === 'obsChat' ? <Check className="w-4 h-4 text-[#16A34A]" /> : <Copy className="w-4 h-4" />}
+                      </button>
+                      <a
+                        href={obsChatUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 rounded-xl bg-[#0077FF] text-white inline-flex items-center justify-center shrink-0"
+                        title="Открыть виджет чата в новой вкладке"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                      </a>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Moderators & VIP Buttons (opens new window with subscribers list) */}
+                <div className="space-y-2 pt-2 border-t border-[#E1E3E6]">
+                  <div className="text-[11px] font-semibold text-[#818C99]">
+                    Модераторы и VIP (подписчики)
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setRolesModalTab('mods')}
+                      className="px-3 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-[#F0F2F5] border border-[#E1E3E6] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Shield className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <span className="text-xs font-bold text-[#19191A] truncate">
+                          Модеры ({moderatorIds.length})
+                        </span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setRolesModalTab('vip')}
+                      className="px-3 py-2.5 rounded-xl bg-[#F7F8FA] hover:bg-[#F0F2F5] border border-[#E1E3E6] flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                    >
+                      <span className="flex items-center gap-1.5 min-w-0">
+                        <Star className="w-4 h-4 text-amber-500 fill-current shrink-0" />
+                        <span className="text-xs font-bold text-[#19191A] truncate">
+                          VIP ({vipUserIds.length})
+                        </span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+                    </button>
+                  </div>
+
+                  <p className="text-[11px] text-[#818C99]">
+                    Нажмите «Модеры» или «VIP», чтобы открыть окно со списком ваших подписчиков.
+                  </p>
+
+                  {(moderatorIds.length > 0 || vipUserIds.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {moderatorIds.map(uid => (
+                        <button
+                          key={`mod_${uid}`}
+                          type="button"
+                          onClick={() => toggleModerator(uid)}
+                          className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Shield className="w-2.5 h-2.5" />
+                          <span>{userByUid.get(uid)?.displayName || uid.slice(0, 8)}</span>
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      ))}
+                      {vipUserIds.map(uid => (
+                        <button
+                          key={`vip_${uid}`}
+                          type="button"
+                          onClick={() => toggleVip(uid)}
+                          className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Star className="w-2.5 h-2.5 fill-current" />
+                          <span>{userByUid.get(uid)?.displayName || uid.slice(0, 8)}</span>
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Collapsible extra settings */}
           <div className="border border-[#E1E3E6] rounded-xl overflow-hidden">
             <button
               type="button"
               onClick={() => setShowAdvanced(v => !v)}
-              className="w-full px-3 py-2 bg-[#F7F8FA] text-xs font-semibold text-[#818C99] hover:text-[#19191A] flex items-center justify-between cursor-pointer"
+              className="w-full px-3 py-2.5 bg-[#F7F8FA] text-xs font-semibold text-[#818C99] hover:text-[#19191A] flex items-center justify-between gap-2 cursor-pointer"
             >
-              <span>Дополнительно: {category} · {visibility === 'public' ? 'Открытый' : 'Приватный'}</span>
-              {showAdvanced ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+              <span className="truncate">
+                Дополнительно: {category} · {visibility === 'public' ? 'Открытый' : 'Приватный'}
+              </span>
+              {showAdvanced ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
             </button>
             {showAdvanced && (
               <div className="p-3 space-y-2.5 border-t border-[#E1E3E6]">
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <select
                     value={category}
                     onChange={e => setCategory(e.target.value)}
@@ -504,26 +789,50 @@ export const LiveStreamModal: React.FC<LiveStreamModalProps> = ({
               </div>
             )}
           </div>
+        </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#E1E3E6]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#19191A] cursor-pointer"
-            >
-              Отмена
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-4 py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{existingStream ? 'Сохранить' : 'Создать эфир'}</span>
-            </button>
-          </div>
-        </form>
-      </div>
+        {/* Sticky Footer — always visible above mobile bottom nav */}
+        <div className="shrink-0 px-4 sm:px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))] border-t border-[#E1E3E6] bg-white flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onClose}
+            className="flex-1 sm:flex-initial px-4 py-2.5 sm:py-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#19191A] cursor-pointer text-center"
+          >
+            Отмена
+          </button>
+          <button
+            type="submit"
+            disabled={saving}
+            className="flex-[2] sm:flex-initial sm:ml-auto px-5 py-2.5 sm:py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+          >
+            {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            <span>{existingStream ? 'Сохранить' : 'Создать эфир'}</span>
+          </button>
+        </div>
+      </form>
     </div>
+  );
+
+  const rolesModal = rolesModalTab ? (
+    <LiveRolesModal
+      initialTab={rolesModalTab}
+      moderatorIds={moderatorIds}
+      vipUserIds={vipUserIds}
+      onToggleModerator={toggleModerator}
+      onToggleVip={toggleVip}
+      onClose={() => setRolesModalTab(null)}
+    />
+  ) : null;
+
+  return typeof document !== 'undefined' ? (
+    <>
+      {createPortal(modalContent, document.body)}
+      {rolesModal}
+    </>
+  ) : (
+    <>
+      {modalContent}
+      {rolesModal}
+    </>
   );
 };

@@ -587,6 +587,15 @@ export interface MenderVideo {
 
 export type LiveStreamMode = 'webrtc' | 'hls' | 'external';
 export type LiveStreamStatus = 'live' | 'scheduled' | 'ended';
+export type LiveChatMode = 'all' | 'vip_only' | 'off';
+
+export interface LivePlatformSettings {
+  ownerId: string;
+  ownerEmail?: string;
+  ownerOnlyCreate: boolean;
+  allowedCreatorIds?: string[];
+  updatedAt?: any;
+}
 
 export interface LiveStream {
   streamId: string;
@@ -608,6 +617,17 @@ export interface LiveStream {
   updatedAt?: any;
   startedAtMs?: number;
   endedAtMs?: number;
+  chatEnabled?: boolean;
+  chatMode?: LiveChatMode;
+  chatSlowModeSec?: number;
+  chatVisible?: boolean;
+  chatOverlayOnVideo?: boolean;
+  pinnedMessageId?: string;
+  pinnedMessageText?: string;
+  pinnedMessageAuthor?: string;
+  bannedChatUserIds?: string[];
+  moderatorIds?: string[];
+  vipUserIds?: string[];
 }
 
 export interface LiveStreamPrivate {
@@ -626,6 +646,7 @@ export interface LiveStreamMessage {
   authorUsername: string;
   authorAvatar: string;
   content: string;
+  editedAtMs?: number;
   createdAt?: any;
 }
 

@@ -45,6 +45,33 @@ service cloud.firestore {
       return get(/databases/$(database)/documents/live_streams/$(sid)).data.authorId == request.auth.uid;
     }
 
+    function isLiveMod(sid) {
+      return request.auth.uid in get(/databases/$(database)/documents/live_streams/$(sid)).data.get('moderatorIds', []);
+    }
+
+    function canChatInLive(sid) {
+      let s = get(/databases/$(database)/documents/live_streams/$(sid)).data;
+      let cm = s.get('chatMode', s.get('chatEnabled', true) ? 'all' : 'off');
+      return s.authorId == request.auth.uid
+        || (
+          !(request.auth.uid in s.get('bannedChatUserIds', []))
+          && (
+            request.auth.uid in s.get('moderatorIds', [])
+            || cm == 'all'
+            || (cm == 'vip_only' && request.auth.uid in s.get('vipUserIds', []))
+          )
+        );
+    }
+
+    function canCreateLiveStream() {
+      let p = /databases/$(database)/documents/app_config/live_settings;
+      return !exists(p)
+        || get(p).data.get('ownerOnlyCreate', true) != true
+        || get(p).data.ownerId == request.auth.uid
+        || request.auth.uid in get(p).data.get('allowedCreatorIds', [])
+        || request.auth.token.email == 'maksimsusaev249@gmail.com';
+    }
+
     function isSignedIn() {
       return request.auth != null && isValidId(request.auth.uid);
     }
@@ -761,13 +788,13 @@ service cloud.firestore {
       && (!('mediaLayout' in data) || (data.mediaLayout is string && data.mediaLayout in ['carousel', 'grid']))
       && data.likesCount is int && data.likesCount >= 0
       && data.commentsCount is int && data.commentsCount >= 0
-      && (!('repostsCount' in data) || (data.repostsCount is int && data.repostsCount >= 0))
+      && optInt(data, 'repostsCount')
       && (!('repostOfPostId' in data) || isValidId(data.repostOfPostId))
-      && (!('repostAuthorName' in data) || (data.repostAuthorName is string && data.repostAuthorName.size() <= 80))
-      && (!('repostAuthorUsername' in data) || (data.repostAuthorUsername is string && data.repostAuthorUsername.size() <= 40))
-      && (!('repostAuthorAvatar' in data) || (data.repostAuthorAvatar is string && data.repostAuthorAvatar.size() <= 2000))
-      && (!('repostContent' in data) || (data.repostContent is string && data.repostContent.size() <= 3000))
-      && (!('repostMediaUrl' in data) || (data.repostMediaUrl is string && data.repostMediaUrl.size() <= 900000))
+      && optStr(data, 'repostAuthorName', 80)
+      && optStr(data, 'repostAuthorUsername', 40)
+      && optStr(data, 'repostAuthorAvatar', 2000)
+      && optStr(data, 'repostContent', 3000)
+      && optStr(data, 'repostMediaUrl', 900000)
       && (!('repostMediaType' in data) || (data.repostMediaType is string && data.repostMediaType in ['none', 'image', 'video']))
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -804,10 +831,10 @@ service cloud.firestore {
         data.content.size() >= 1
         || ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() > 0)
       )
-      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
-      && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['none', 'image', 'gif', 'sticker']))
-      && (!('parentCommentId' in data) || (data.parentCommentId is string && data.parentCommentId.size() <= 128))
-      && (!('replyToAuthorName' in data) || (data.replyToAuthorName is string && data.replyToAuthorName.size() <= 80))
+      && optStr(data, 'mediaUrl', 800000)
+      && (!('mediaType' in data) || data.mediaType in ['none', 'image', 'gif', 'sticker'])
+      && optStr(data, 'parentCommentId', 128)
+      && optStr(data, 'replyToAuthorName', 80)
       && data.createdAt is timestamp;
     }
 
@@ -837,14 +864,14 @@ service cloud.firestore {
       && data.type is string && data.type.size() <= 20 && data.type in ['audio', 'video']
       && data.status is string && data.status.size() <= 20 && data.status in ['ringing', 'connected', 'ended']
       && data.isScreenSharing is bool
-      && (!('callerVideoEnabled' in data) || data.callerVideoEnabled is bool)
-      && (!('calleeVideoEnabled' in data) || data.calleeVideoEnabled is bool)
-      && (!('callerAudioMuted' in data) || data.callerAudioMuted is bool)
-      && (!('calleeAudioMuted' in data) || data.calleeAudioMuted is bool)
-      && (!('callerScreenSharing' in data) || data.callerScreenSharing is bool)
-      && (!('calleeScreenSharing' in data) || data.calleeScreenSharing is bool)
+      && optBool(data, 'callerVideoEnabled')
+      && optBool(data, 'calleeVideoEnabled')
+      && optBool(data, 'callerAudioMuted')
+      && optBool(data, 'calleeAudioMuted')
+      && optBool(data, 'callerScreenSharing')
+      && optBool(data, 'calleeScreenSharing')
       && (!('offerSenderId' in data) || isValidId(data.offerSenderId))
-      && (!('screenShareSurface' in data) || (data.screenShareSurface is string && data.screenShareSurface.size() <= 20 && data.screenShareSurface in ['monitor', 'window', 'browser']))
+      && (!('screenShareSurface' in data) || data.screenShareSurface in ['monitor', 'window', 'browser'])
       && data.offerSdp is string && data.offerSdp.size() <= 30000
       && data.offerType is string && data.offerType.size() <= 20
       && data.answerSdp is string && data.answerSdp.size() <= 30000
@@ -886,9 +913,9 @@ service cloud.firestore {
       && isValidId(data.reporterId)
       && isOwner(data.reporterId)
       && isValidId(data.targetId)
-      && data.targetType is string && data.targetType.size() <= 32 && data.targetType in ['user', 'chat', 'post', 'message', 'video', 'video_comment', 'community', 'community_post']
+      && data.targetType in ['user', 'chat', 'post', 'message', 'video', 'video_comment', 'community', 'community_post']
       && data.reason is string && data.reason.size() >= 3 && data.reason.size() <= 1000
-      && data.status is string && data.status.size() <= 20 && data.status in ['open', 'resolved']
+      && data.status in ['open', 'resolved']
       && data.createdAt is timestamp;
     }
 
@@ -905,8 +932,8 @@ service cloud.firestore {
       && isOwner(data.userId)
       && data.device is string && data.device.size() >= 1 && data.device.size() <= 200
       && data.ip is string && data.ip.size() >= 1 && data.ip.size() <= 64
-      && data.status is string && data.status.size() <= 20 && data.status in ['active', 'terminated']
-      && (!('isCurrent' in data) || data.isCurrent is bool)
+      && data.status in ['active', 'terminated']
+      && optBool(data, 'isCurrent')
       && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp)
       && (!('createdAt' in data) || data.createdAt is timestamp)
       && (!('updatedAt' in data) || data.updatedAt is timestamp);
@@ -925,19 +952,19 @@ service cloud.firestore {
       && isValidId(data.userId)
       && isOwner(data.userId)
       && (!('uid' in data) || isOwner(data.uid))
-      && data.status is string && data.status.size() <= 20 && data.status in ['pending', 'approved', 'rejected', 'consumed', 'expired', 'locked']
+      && data.status in ['pending', 'approved', 'rejected', 'consumed', 'expired', 'locked']
       && data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 160
-      && (!('requesterDevice' in data) || (data.requesterDevice is string && data.requesterDevice.size() <= 160))
+      && optStr(data, 'requesterDevice', 160)
       && data.username is string && data.username.size() >= 1 && data.username.size() <= 40
       && (!('eligibleSessionIds' in data) || (data.eligibleSessionIds is list && data.eligibleSessionIds.size() <= 100))
       && data.expiresAtMs is int && data.expiresAtMs > 0
       && data.createdAtMs is int && data.createdAtMs > 0
-      && (!('updatedAtMs' in data) || data.updatedAtMs is int)
-      && (!('respondedAtMs' in data) || data.respondedAtMs is int)
-      && (!('approvedSessionId' in data) || (data.approvedSessionId is string && data.approvedSessionId.size() <= 128))
-      && (!('approvedDevice' in data) || (data.approvedDevice is string && data.approvedDevice.size() <= 160))
-      && (!('approvedAtMs' in data) || data.approvedAtMs is int)
-      && (!('rejectedAtMs' in data) || data.rejectedAtMs is int)
+      && optInt(data, 'updatedAtMs')
+      && optInt(data, 'respondedAtMs')
+      && optStr(data, 'approvedSessionId', 128)
+      && optStr(data, 'approvedDevice', 160)
+      && optInt(data, 'approvedAtMs')
+      && optInt(data, 'rejectedAtMs')
       && (!('createdAt' in data) || data.createdAt is timestamp)
       && (!('updatedAt' in data) || data.updatedAt is timestamp);
     }
@@ -977,8 +1004,8 @@ service cloud.firestore {
       && (data.duration is int || data.duration is float) && data.duration >= 0
       && data.sizeBytes is int && data.sizeBytes >= 0
       && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 64
-      && data.status is string && data.status in ['published', 'draft']
-      && data.visibility is string && data.visibility in ['public', 'private']
+      && data.status in ['published', 'draft']
+      && data.visibility in ['public', 'private']
       && (!('contentType' in data) || data.contentType in ['video', 'reel'])
       && optBool(data, 'isReel')
       && (!('watchAccess' in data) || data.watchAccess in ['everyone', 'subscribers', 'selected', 'friends', 'only_me'])
@@ -1078,8 +1105,8 @@ service cloud.firestore {
         data.content.size() >= 1
         || ('mediaUrl' in data && data.mediaUrl is string && data.mediaUrl.size() > 0)
       )
-      && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 800000))
-      && (!('mediaType' in data) || (data.mediaType is string && data.mediaType in ['none', 'image', 'gif', 'sticker']))
+      && optStr(data, 'mediaUrl', 800000)
+      && (!('mediaType' in data) || data.mediaType in ['none', 'image', 'gif', 'sticker'])
       && data.likesCount is int && data.likesCount >= 0
       && data.likedByUserIds is list && data.likedByUserIds.size() <= 2000
       && data.createdAt is timestamp
@@ -1104,7 +1131,7 @@ service cloud.firestore {
       && data.ownerAvatar is string && data.ownerAvatar.size() <= 2000
       && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
       && data.description is string && data.description.size() <= 1000
-      && data.visibility is string && data.visibility.size() <= 20 && data.visibility in ['public', 'private']
+      && data.visibility in ['public', 'private']
       && data.videoIds is list && data.videoIds.size() <= 500
       && data.coverUrl is string && data.coverUrl.size() <= 1000000
       && data.createdAt is timestamp
@@ -1126,7 +1153,7 @@ service cloud.firestore {
       && data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80
       && data.actorUsername is string && data.actorUsername.size() >= 1 && data.actorUsername.size() <= 40
       && data.actorAvatar is string && data.actorAvatar.size() <= 2000
-      && data.type is string && data.type.size() <= 32 && data.type in [
+      && data.type in [
         'new_subscriber', 'video_like', 'new_comment', 'comment_reply', 'comment_like'
       ]
       && data.videoId is string && data.videoId.size() <= 128
@@ -3862,9 +3889,21 @@ service cloud.firestore {
       allow delete: if isVerified() && isOwner(userId) && isValidId(streamId);
     }
 
+    match /app_config/{configId} {
+      allow get: if isSignedIn() && configId == 'live_settings';
+      allow create: if isVerified() && configId == 'live_settings'
+        && incoming().ownerId == request.auth.uid
+        && optBool(incoming(), 'ownerOnlyCreate');
+      allow update: if isVerified() && configId == 'live_settings'
+        && (isOwner(existing().ownerId) || request.auth.token.email == 'maksimsusaev249@gmail.com')
+        && optBool(incoming(), 'ownerOnlyCreate');
+      allow list, delete: if false;
+    }
+
     match /live_streams/{streamId} {
       allow get, list: if isSignedIn() && (existing().visibility == 'public' || isOwner(existing().authorId));
       allow create: if isVerified() && isValidId(streamId)
+        && canCreateLiveStream()
         && incoming().streamId == streamId && isOwner(incoming().authorId)
         && incoming().mode in ['webrtc', 'hls', 'external']
         && incoming().status in ['live', 'scheduled', 'ended']
@@ -3872,11 +3911,20 @@ service cloud.firestore {
         && incoming().title is string && incoming().title.size() >= 1 && incoming().title.size() <= 140
         && incoming().description is string && incoming().description.size() <= 2000
         && incoming().createdAt == request.time && incoming().updatedAt == request.time;
-      allow update: if isVerified() && isValidId(streamId) && isOwner(existing().authorId)
-        && incoming().streamId == existing().streamId && incoming().authorId == existing().authorId
-        && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
-        && incoming().status in ['live', 'scheduled', 'ended']
-        && incoming().visibility in ['public', 'private'];
+      allow update: if isVerified() && isValidId(streamId) && (
+        (isOwner(existing().authorId)
+          && incoming().streamId == existing().streamId && incoming().authorId == existing().authorId
+          && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+          && incoming().status in ['live', 'scheduled', 'ended']
+          && incoming().visibility in ['public', 'private'])
+        || (request.auth.uid in existing().get('moderatorIds', [])
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'chatEnabled', 'chatMode', 'chatSlowModeSec', 'chatVisible', 'chatOverlayOnVideo',
+            'pinnedMessageId', 'pinnedMessageText', 'pinnedMessageAuthor',
+            'bannedChatUserIds', 'vipUserIds', 'updatedAt'
+          ]))
+      );
       allow delete: if isVerified() && isValidId(streamId) && isOwner(existing().authorId);
 
       match /messages/{messageId} {
@@ -3884,10 +3932,17 @@ service cloud.firestore {
         allow create: if isVerified() && isValidId(streamId) && isValidId(messageId)
           && incoming().streamId == streamId && incoming().messageId == messageId
           && isOwner(incoming().authorId)
+          && canChatInLive(streamId)
           && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 500
           && incoming().createdAt == request.time;
-        allow update: if false;
-        allow delete: if isVerified() && (isOwner(existing().authorId) || isLiveAuthor(streamId));
+        allow update: if isVerified() && isOwner(existing().authorId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'editedAtMs'])
+          && incoming().content is string && incoming().content.size() >= 1 && incoming().content.size() <= 500;
+        allow delete: if isVerified() && (
+          isOwner(existing().authorId)
+          || isLiveAuthor(streamId)
+          || (isLiveMod(streamId) && existing().authorId != get(/databases/$(database)/documents/live_streams/$(streamId)).data.authorId)
+        );
       }
 
       match /viewers/{viewerId} {

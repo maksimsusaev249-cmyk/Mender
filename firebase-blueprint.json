@@ -1487,10 +1487,34 @@
         "externalUrl": { "type": "string", "maxLength": 2000 },
         "externalPlatform": { "type": "string", "maxLength": 32 },
         "startedAtMs": { "type": "integer" },
+        "chatEnabled": { "type": "boolean" },
+        "chatMode": { "type": "string", "enum": ["all", "vip_only", "off"] },
+        "chatSlowModeSec": { "type": "integer" },
+        "chatVisible": { "type": "boolean" },
+        "chatOverlayOnVideo": { "type": "boolean" },
+        "pinnedMessageId": { "type": "string", "maxLength": 128 },
+        "pinnedMessageText": { "type": "string", "maxLength": 500 },
+        "pinnedMessageAuthor": { "type": "string", "maxLength": 80 },
+        "bannedChatUserIds": { "type": "array", "items": { "type": "string" } },
+        "moderatorIds": { "type": "array", "items": { "type": "string" } },
+        "vipUserIds": { "type": "array", "items": { "type": "string" } },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["streamId", "authorId", "title", "description", "mode", "status", "visibility", "createdAt", "updatedAt"]
+    },
+    "LivePlatformSettings": {
+      "title": "LivePlatformSettings",
+      "description": "Platform owner policy controlling who can create live streams.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerEmail": { "type": "string", "maxLength": 254 },
+        "ownerOnlyCreate": { "type": "boolean" },
+        "allowedCreatorIds": { "type": "array", "items": { "type": "string" } },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerOnlyCreate"]
     },
     "LiveStreamPrivate": {
       "title": "LiveStreamPrivate",
@@ -1516,6 +1540,7 @@
         "authorName": { "type": "string", "maxLength": 80 },
         "authorAvatar": { "type": "string", "maxLength": 2000 },
         "content": { "type": "string", "minLength": 1, "maxLength": 500 },
+        "editedAtMs": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["messageId", "streamId", "authorId", "content", "createdAt"]
@@ -1779,6 +1804,10 @@
     "/live_streams/{streamId}/viewers/{viewerId}": {
       "schema": "LiveStreamViewer",
       "description": "Real viewer presence heartbeats and WebRTC SDP/ICE signaling."
+    },
+    "/app_config/{configId}": {
+      "schema": "LivePlatformSettings",
+      "description": "Platform configuration document (live_settings) for owner-only live creation."
     }
   }
 }

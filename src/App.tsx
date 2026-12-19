@@ -16,6 +16,7 @@ import { ChatList } from './components/chats/ChatList';
 import { ChatWindow } from './components/chats/ChatWindow';
 import { SocialFeed } from './components/feed/SocialFeed';
 import { MenderVideoView } from './components/video/MenderVideoView';
+import { LiveChatOverlayView } from './components/video/LiveChatOverlayView';
 import { MenderMusicView } from './components/music/MenderMusicView';
 import { GlobalMusicPlayer } from './components/music/GlobalMusicPlayer';
 import { CallsView } from './components/calls/CallsView';
@@ -1483,6 +1484,15 @@ const MainMessenger: React.FC = () => {
 };
 
 export default function App() {
+  const liveChatStreamId =
+    typeof window !== 'undefined'
+      ? new URLSearchParams(window.location.search).get('liveChat')?.trim() || ''
+      : '';
+
+  if (liveChatStreamId) {
+    return <LiveChatOverlayView streamId={liveChatStreamId} />;
+  }
+
   return (
     <AuthProvider>
       <ChatProvider>

@@ -195,3 +195,49 @@ export function isViewerActive(lastSeenMs?: number): boolean {
   if (!lastSeenMs || !Number.isFinite(lastSeenMs)) return false;
   return Date.now() - lastSeenMs < 65_000;
 }
+
+export const LIVE_PLATFORM_OWNER_EMAIL = 'maksimsusaev249@gmail.com';
+export const LOCAL_LIVE_PLATFORM_SETTINGS_KEY = 'mender_local_live_platform_settings_v1';
+
+export function buildLiveChatOverlayUrl(
+  streamId: string,
+  options?: { bg?: 'transparent' | 'dark' | 'light'; font?: number }
+): string {
+  if (typeof window === 'undefined') return '';
+  const url = new URL(window.location.origin + window.location.pathname);
+  url.searchParams.set('liveChat', streamId);
+  url.searchParams.set('bg', options?.bg || 'transparent');
+  if (options?.font) url.searchParams.set('font', String(options.font));
+  return url.toString();
+}
+
+export function getLiveChatChannelName(streamId: string): string {
+  return `mender_live_chat_overlay_${streamId}`;
+}
+
+export function publishLiveChatOverlaySync(
+  streamId: string,
+  payload: { stream?: unknown; messages?: unknown[] }
+): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (payload.stream) {
+      localStorage.setItem(`mender_live_stream_snapshot_${streamId}`, JSON.stringify(payload.stream));
+    }
+    if (payload.messages) {
+      localStorage.setItem(`mender_local_live_chat_v1_${streamId}`, JSON.stringify(payload.messages));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel(getLiveChatChannelName(streamId));
+      ch.postMessage(payload);
+      ch.close();
+    }
+  } catch {
+    // ignore BroadcastChannel errors
+  }
+}
+

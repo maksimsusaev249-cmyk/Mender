@@ -20,6 +20,7 @@ import {
   RefreshCw,
   AlertCircle,
   Users,
+  SwitchCamera,
 } from 'lucide-react';
 import { auth, db } from '../../firebase';
 import { LiveStreamViewer } from '../../types';
@@ -49,12 +50,16 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
   const [selectedVideoId, setSelectedVideoId] = useState('');
   const [selectedAudioId, setSelectedAudioId] = useState('');
   const [sourceMode, setSourceMode] = useState<'camera' | 'screen'>('camera');
+  const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [videoMuted, setVideoMuted] = useState(false);
   const [audioMuted, setAudioMuted] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [connectedPeersCount, setConnectedPeersCount] = useState(0);
   const [busy, setBusy] = useState(false);
+  const canShareScreen =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.mediaDevices?.getDisplayMedia === 'function';
 
   const loadDevices = useCallback(async () => {
     try {
@@ -97,7 +102,12 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
   }, []);
 
   const startCapture = useCallback(
-    async (mode: 'camera' | 'screen', vidId?: string, audId?: string) => {
+    async (
+      mode: 'camera' | 'screen',
+      vidId?: string,
+      audId?: string,
+      preferredFacing: 'user' | 'environment' = facingMode
+    ) => {
       setCaptureError(null);
       stopLocalMedia();
       try {
@@ -109,7 +119,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
           });
         } else {
           stream = await navigator.mediaDevices.getUserMedia({
-            video: vidId ? { deviceId: { exact: vidId } } : true,
+            video: vidId ? { deviceId: { exact: vidId } } : { facingMode: preferredFacing },
             audio: audId ? { deviceId: { exact: audId } } : true,
           });
         }
@@ -143,7 +153,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
         );
       }
     },
-    [stopLocalMedia, loadDevices]
+    [stopLocalMedia, loadDevices, facingMode]
   );
 
   useEffect(() => {
@@ -317,12 +327,11 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
           className={`w-full h-full object-contain ${!isCapturing ? 'opacity-0' : 'opacity-100'}`}
         />
         {!isCapturing && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center space-y-2 text-white/75">
-            <Camera className="w-10 h-10 text-[#3B9BFF]" />
-            <div className="text-sm font-bold text-white">Предпросмотр OBS / Камеры</div>
-            <p className="text-xs max-w-md leading-relaxed">
-              В OBS Studio нажмите <strong>«Запустить виртуальную камеру»</strong>, затем выберите{' '}
-              <em>OBS Virtual Camera</em> ниже и нажмите «Включить предпросмотр».
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-4 sm:p-6 text-center space-y-1.5 text-white/75">
+            <Camera className="w-9 h-9 sm:w-10 sm:h-10 text-[#3B9BFF]" />
+            <div className="text-xs sm:text-sm font-bold text-white">Камера / OBS не включена</div>
+            <p className="text-[11px] sm:text-xs max-w-md leading-relaxed">
+              Нажмите <strong>«Начать эфир»</strong> — камера включится автоматически (или выберите OBS Virtual Camera в списке ниже).
             </p>
           </div>
         )}
@@ -348,7 +357,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
       </div>
 
       {captureError && (
-        <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
+        <div className="p-2.5 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-500 flex items-center gap-2">
           <AlertCircle className="w-4 h-4 shrink-0" />
           <span>{captureError}</span>
         </div>
@@ -417,20 +426,46 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
             className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold text-[#19191A] inline-flex items-center gap-1.5 cursor-pointer"
           >
             <Camera className="w-3.5 h-3.5 text-[#0077FF]" />
-            <span>{isCapturing && sourceMode === 'camera' ? 'Перезапустить камеру' : 'Включить камеру / OBS'}</span>
+            <span>{isCapturing && sourceMode === 'camera' ? 'Перезапустить' : 'Включить камеру'}</span>
           </button>
 
           <button
             type="button"
             onClick={() => {
-              setSourceMode('screen');
-              void startCapture('screen');
+              const nextFacing = facingMode === 'user' ? 'environment' : 'user';
+              setFacingMode(nextFacing);
+              setSourceMode('camera');
+              if (videoDevices.length >= 2) {
+                const curIdx = videoDevices.findIndex(d => d.deviceId === selectedVideoId);
+                const nextCam = videoDevices[(curIdx + 1) % videoDevices.length];
+                if (nextCam) {
+                  setSelectedVideoId(nextCam.deviceId);
+                  void startCapture('camera', nextCam.deviceId, selectedAudioId, nextFacing);
+                  return;
+                }
+              }
+              void startCapture('camera', '', selectedAudioId, nextFacing);
             }}
             className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold text-[#19191A] inline-flex items-center gap-1.5 cursor-pointer"
+            title="Переключить камеру"
           >
-            <Monitor className="w-3.5 h-3.5 text-[#0077FF]" />
-            <span>Захват экрана</span>
+            <SwitchCamera className="w-3.5 h-3.5 text-[#0077FF]" />
+            <span className="sm:hidden">Камера</span>
           </button>
+
+          {canShareScreen && (
+            <button
+              type="button"
+              onClick={() => {
+                setSourceMode('screen');
+                void startCapture('screen');
+              }}
+              className="hidden sm:inline-flex px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold text-[#19191A] items-center gap-1.5 cursor-pointer"
+            >
+              <Monitor className="w-3.5 h-3.5 text-[#0077FF]" />
+              <span>Захват экрана</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -466,13 +501,13 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
             </>
           )}
 
-          <div className="ml-auto">
+          <div className="w-full sm:w-auto sm:ml-auto pt-1 sm:pt-0">
             {isLive ? (
               <button
                 type="button"
                 disabled={busy}
                 onClick={() => void handleStopLive()}
-                className="px-4 py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Square className="w-3.5 h-3.5 fill-current" />
                 <span>Завершить эфир</span>
@@ -482,7 +517,7 @@ export const LiveWebRtcBroadcaster: React.FC<LiveWebRtcBroadcasterProps> = ({
                 type="button"
                 disabled={busy}
                 onClick={() => void handleGoLive()}
-                className="px-4 py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                className="w-full sm:w-auto px-4 py-2.5 sm:py-2 rounded-xl bg-[#E64646] hover:bg-[#D33636] disabled:opacity-60 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Radio className="w-3.5 h-3.5" />
                 <span>Начать эфир</span>
