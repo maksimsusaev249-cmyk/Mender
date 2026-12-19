@@ -3080,6 +3080,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         code === 'auth/popup-blocked' ||
         code === 'auth/operation-not-supported-in-this-environment'
       ) {
+        let isInIframe = false;
+        try {
+          isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+        } catch {
+          isInIframe = true;
+        }
+        if (isInIframe) {
+          const msg =
+            'Браузер или встроенное окно заблокировали всплывающее окно Google. Разрешите всплывающие окна для этого сайта или откройте приложение в отдельной вкладке.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
         try {
           try {
             sessionStorage.setItem('mender_google_redirect_pending', '1');

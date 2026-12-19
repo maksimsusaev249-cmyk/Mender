@@ -241,7 +241,7 @@ export const SettingsView: React.FC = () => {
     toggleLikeComment,
     refreshPageDataNow,
   } = useChat();
-  const { likedVideos, openVideoPlayer, openReels } = useVideo();
+  const { likedVideos, openVideoPlayer, openReels, refreshVideosFeed } = useVideo();
 
   const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
     refreshPageDataNow({ force: true })
@@ -275,6 +275,8 @@ export const SettingsView: React.FC = () => {
   );
   const [serverOriginBusy, setServerOriginBusy] = useState(false);
   const [serverOriginNotice, setServerOriginNotice] = useState<string | null>(null);
+  const [googleConnecting, setGoogleConnecting] = useState(false);
+  const [googleConnectError, setGoogleConnectError] = useState<string | null>(null);
   const [browserNotifPerm, setBrowserNotifPerm] =
     useState<BrowserNotificationPermissionState>(() => getBrowserNotificationPermission());
   const [browserNotifNotice, setBrowserNotifNotice] = useState<string | null>(null);
@@ -2287,24 +2289,84 @@ export const SettingsView: React.FC = () => {
                           <div className="flex flex-wrap items-center gap-2 shrink-0">
                             <button
                               type="button"
-                              onClick={() => loginWithGoogle().catch(() => {})}
-                              className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                              disabled={googleConnecting}
+                              onClick={() => {
+                                setGoogleConnectError(null);
+                                setServerOriginNotice(null);
+                                setGoogleConnecting(true);
+                                loginWithGoogle()
+                                  .catch((err: any) => {
+                                    const msg =
+                                      err?.message ||
+                                      'Не удалось открыть окно входа Google. Разрешите всплывающие окна или откройте сайт в отдельной вкладке.';
+                                    setGoogleConnectError(msg);
+                                  })
+                                  .finally(() => {
+                                    setGoogleConnecting(false);
+                                  });
+                              }}
+                              className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
                             >
-                              <Shield className="w-3.5 h-3.5 shrink-0" />
-                              <span>Подключить Google</span>
+                              {googleConnecting ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <Shield className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>
+                                {googleConnecting ? 'Открываем Google...' : 'Подключить Google'}
+                              </span>
                             </button>
                             <button
                               type="button"
-                              onClick={() => setSettingsSubTab('sessions')}
-                              className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer"
+                              disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
+                              onClick={async () => {
+                                setGoogleConnectError(null);
+                                setServerOriginBusy(true);
+                                setServerOriginNotice(null);
+                                try {
+                                  const [online, health] = await Promise.all([
+                                    checkNetworkNow(),
+                                    refreshBackendHealth(),
+                                  ]);
+                                  await Promise.all([
+                                    syncOfflineOutboxNow(),
+                                    refreshPageDataNow({ force: true }),
+                                    refreshVideosFeed(),
+                                  ]);
+                                  setServerOriginNotice(
+                                    online
+                                      ? `Сервер подключён (${health.origin || remoteOrigin || 'API'}). Данные синхронизированы в ${new Date().toLocaleTimeString('ru-RU')}.`
+                                      : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
+                                  );
+                                  setSettingsSubTab('sessions');
+                                } catch (err: any) {
+                                  setServerOriginNotice(
+                                    err?.message ||
+                                      'Не удалось выполнить синхронизацию с сервером. Проверьте подключение.'
+                                  );
+                                } finally {
+                                  setServerOriginBusy(false);
+                                }
+                              }}
+                              className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] disabled:opacity-60 border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
                             >
-                              Сервер и синхронизация
+                              {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                              ) : (
+                                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                              )}
+                              <span>Сервер и синхронизация</span>
                             </button>
                           </div>
                         </div>
-                        {authError && (
+                        {(googleConnectError || authError) && (
                           <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
-                            {authError}
+                            {googleConnectError || authError}
+                          </div>
+                        )}
+                        {serverOriginNotice && (
+                          <div className="px-3 py-2 rounded-lg bg-white border border-[#0077FF]/25 text-[11px] text-[#19191A] font-medium">
+                            {serverOriginNotice}
                           </div>
                         )}
                       </div>
@@ -4300,8 +4362,11 @@ export const SettingsView: React.FC = () => {
                                   checkNetworkNow(),
                                   refreshBackendHealth(),
                                 ]);
-                                await syncOfflineOutboxNow();
-                                await refreshPageDataNow({ force: true });
+                                await Promise.all([
+                                  syncOfflineOutboxNow(),
+                                  refreshPageDataNow({ force: true }),
+                                  refreshVideosFeed(),
+                                ]);
                                 setServerOriginNotice(
                                   online
                                     ? `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}). Чаты, папки, лента, видео и музыка обновлены.`

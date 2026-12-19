@@ -2852,8 +2852,16 @@ service cloud.firestore {
       }
 
       match /likes/{likeUserId} {
-        allow get: if isSignedIn() && isValidId(videoId) && isValidId(likeUserId) && isOwner(likeUserId);
-        allow list: if isSignedIn() && existing().videoId == videoId && isOwner(existing().userId);
+        allow get: if isSignedIn()
+          && isValidId(videoId)
+          && isValidId(likeUserId)
+          && (
+            isOwner(likeUserId)
+            || canViewMenderVideoDoc(get(/databases/$(database)/documents/mender_videos/$(videoId)).data)
+          );
+        allow list: if isSignedIn()
+          && existing().videoId == videoId
+          && canViewMenderVideoDoc(get(/databases/$(database)/documents/mender_videos/$(videoId)).data);
 
         allow create: if isVerified()
           && isValidId(videoId)

@@ -12,6 +12,7 @@ import {
   onSnapshot,
   writeBatch,
   serverTimestamp,
+  increment,
 } from 'firebase/firestore';
 import {
   auth,
@@ -96,6 +97,7 @@ interface VideoContextType {
   reels: MenderVideo[];
   likedVideos: MenderVideo[];
   videoLikesByMe: Record<string, boolean>;
+  videoLikesListMap: Record<string, VideoLikeEntry[]>;
   videoCommentsMap: Record<string, MenderVideoComment[]>;
   publicPlaylists: VideoPlaylist[];
   myPlaylists: VideoPlaylist[];
@@ -155,6 +157,7 @@ interface VideoContextType {
   downloadVideo: (video: MenderVideo) => Promise<{ ok: boolean; error?: string }>;
   recordUniqueVideoView: (video: MenderVideo) => Promise<void>;
   toggleLikeVideo: (video: MenderVideo) => Promise<void>;
+  subscribeToVideoLikes: (videoId: string) => () => void;
   subscribeToVideoComments: (videoId: string) => () => void;
   addVideoComment: (
     video: MenderVideo,
@@ -188,6 +191,12 @@ interface VideoContextType {
   markAllNotificationsRead: () => Promise<void>;
 }
 
+export interface VideoLikeEntry {
+  videoId: string;
+  userId: string;
+  createdAt?: any;
+}
+
 const VideoContext = createContext<VideoContextType | undefined>(undefined);
 
 export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
@@ -201,6 +210,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [selectedAccessVideos, setSelectedAccessVideos] = useState<MenderVideo[]>([]);
   const [fetchedLikedExtraVideos, setFetchedLikedExtraVideos] = useState<MenderVideo[]>([]);
   const [videoLikesByMe, setVideoLikesByMe] = useState<Record<string, boolean>>({});
+  const [videoLikesListMap, setVideoLikesListMap] = useState<Record<string, VideoLikeEntry[]>>({});
   const [videoCommentsMap, setVideoCommentsMap] = useState<Record<string, MenderVideoComment[]>>({});
   const [publicPlaylists, setPublicPlaylists] = useState<VideoPlaylist[]>([]);
   const [myPlaylists, setMyPlaylists] = useState<VideoPlaylist[]>([]);
@@ -274,6 +284,46 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       handleFirestoreError(err, OperationType.LIST, 'mender_videos (refresh)');
     }
   }, [hasCloudAuth, firebaseUser?.uid]);
+
+  const patchVideoCounts = useCallback(
+    (
+      videoId: string,
+      patch: {
+        likesDelta?: number;
+        commentsDelta?: number;
+        setLikesCount?: number;
+        setCommentsCount?: number;
+      }
+    ) => {
+      const apply = (list: MenderVideo[]) => {
+        let changed = false;
+        const next = list.map(v => {
+          if (v.videoId !== videoId) return v;
+          const nextLikes =
+            typeof patch.setLikesCount === 'number'
+              ? Math.max(0, patch.setLikesCount)
+              : typeof patch.likesDelta === 'number'
+              ? Math.max(0, (v.likesCount || 0) + patch.likesDelta)
+              : v.likesCount;
+          const nextComments =
+            typeof patch.setCommentsCount === 'number'
+              ? Math.max(0, patch.setCommentsCount)
+              : typeof patch.commentsDelta === 'number'
+              ? Math.max(0, (v.commentsCount || 0) + patch.commentsDelta)
+              : v.commentsCount;
+          if (nextLikes === v.likesCount && nextComments === v.commentsCount) return v;
+          changed = true;
+          return { ...v, likesCount: nextLikes, commentsCount: nextComments };
+        });
+        return changed ? next : list;
+      };
+      setPublicVideos(apply);
+      setMyVideos(apply);
+      setSelectedAccessVideos(apply);
+      setFetchedLikedExtraVideos(apply);
+    },
+    []
+  );
 
   useEffect(() => {
     if (!isAuthReady || !firebaseUser || !profile) {
@@ -1139,6 +1189,21 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       else next[video.videoId] = true;
       return next;
     });
+    setVideoLikesListMap(prev => {
+      const current = prev[video.videoId] || [];
+      if (isLiked) {
+        return { ...prev, [video.videoId]: current.filter(l => l.userId !== uid) };
+      }
+      if (current.some(l => l.userId === uid)) return prev;
+      return {
+        ...prev,
+        [video.videoId]: [
+          { videoId: video.videoId, userId: uid, createdAt: { seconds: Math.floor(Date.now() / 1000) } },
+          ...current,
+        ],
+      };
+    });
+    patchVideoCounts(video.videoId, { likesDelta: isLiked ? -1 : 1 });
     if (!isLiked) {
       setFetchedLikedExtraVideos(prev =>
         prev.some(v => v.videoId === video.videoId) ? prev : [video, ...prev]
@@ -1149,10 +1214,12 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     try {
       const batch = writeBatch(db);
       if (isLiked) {
+        const videoSnap = await getDoc(videoRef);
+        const liveLikes = Number(videoSnap.data()?.likesCount ?? video.likesCount ?? 1);
         batch.delete(likeRef);
         batch.delete(userLikedRef);
         batch.update(videoRef, {
-          likesCount: Math.max(0, (video.likesCount || 1) - 1),
+          likesCount: Math.max(0, liveLikes - 1),
           updatedAt: serverTimestamp(),
         });
       } else {
@@ -1167,7 +1234,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           createdAt: serverTimestamp(),
         });
         batch.update(videoRef, {
-          likesCount: (video.likesCount || 0) + 1,
+          likesCount: increment(1),
           updatedAt: serverTimestamp(),
         });
       }
@@ -1192,9 +1259,42 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     } catch (err) {
       setVideoLikesByMe(prev => ({ ...prev, [video.videoId]: isLiked }));
+      patchVideoCounts(video.videoId, { likesDelta: isLiked ? 1 : -1 });
       handleFirestoreError(err, OperationType.WRITE, `mender_videos/${video.videoId}/likes/${uid}`);
     }
   };
+
+  const subscribeToVideoLikes = useCallback(
+    (videoId: string) => {
+      if (!videoId || !hasCloudAuth) return () => {};
+      const likesQuery = query(
+        collection(db, 'mender_videos', videoId, 'likes'),
+        where('videoId', '==', videoId)
+      );
+      const unsub = onSnapshot(
+        likesQuery,
+        snap => {
+          const list = snap.docs
+            .map(d => d.data() as VideoLikeEntry)
+            .sort((a, b) => extractTsMs(b.createdAt, b.userId) - extractTsMs(a.createdAt, a.userId));
+          setVideoLikesListMap(prev => ({ ...prev, [videoId]: list }));
+          patchVideoCounts(videoId, { setLikesCount: list.length });
+          if (firebaseUser?.uid) {
+            const likedByMe = list.some(l => l.userId === firebaseUser.uid);
+            setVideoLikesByMe(prev =>
+              prev[videoId] === likedByMe ? prev : { ...prev, [videoId]: likedByMe }
+            );
+          }
+        },
+        err => {
+          if (isRecoverableFirestoreWatchError(err)) return;
+          handleFirestoreError(err, OperationType.LIST, `mender_videos/${videoId}/likes`);
+        }
+      );
+      return unsub;
+    },
+    [hasCloudAuth, firebaseUser?.uid, patchVideoCounts]
+  );
 
   const subscribeToVideoComments = useCallback((videoId: string) => {
     if (!videoId || !hasCloudAuth) return () => {};
@@ -1209,6 +1309,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           .map(d => d.data() as MenderVideoComment)
           .sort((a, b) => extractTsMs(a.createdAt, a.commentId) - extractTsMs(b.createdAt, b.commentId));
         setVideoCommentsMap(prev => ({ ...prev, [videoId]: list }));
+        patchVideoCounts(videoId, { setCommentsCount: list.length });
       },
       err => {
         if (isRecoverableFirestoreWatchError(err)) return;
@@ -1216,7 +1317,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       }
     );
     return unsub;
-  }, [hasCloudAuth]);
+  }, [hasCloudAuth, patchVideoCounts]);
 
   const addVideoComment = async (
     video: MenderVideo,
@@ -1285,14 +1386,16 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         [video.videoId]: [...(prev[video.videoId] || []), localCom],
       }));
+      patchVideoCounts(video.videoId, { commentsDelta: 1 });
       return;
     }
 
+    patchVideoCounts(video.videoId, { commentsDelta: 1 });
     try {
       const batch = writeBatch(db);
       batch.set(commentRef, newComment);
       batch.update(videoRef, {
-        commentsCount: (video.commentsCount || 0) + 1,
+        commentsCount: increment(1),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -1343,6 +1446,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         }).catch(() => {});
       }
     } catch (err) {
+      patchVideoCounts(video.videoId, { commentsDelta: -1 });
       handleFirestoreError(
         err,
         OperationType.CREATE,
@@ -1418,14 +1522,19 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         ...prev,
         [video.videoId]: (prev[video.videoId] || []).filter(c => c.commentId !== comment.commentId),
       }));
+      patchVideoCounts(video.videoId, { commentsDelta: -1 });
       return;
     }
 
+    patchVideoCounts(video.videoId, { commentsDelta: -1 });
     try {
+      const videoRef = doc(db, 'mender_videos', video.videoId);
+      const videoSnap = await getDoc(videoRef);
+      const liveComments = Number(videoSnap.data()?.commentsCount ?? video.commentsCount ?? 1);
       const batch = writeBatch(db);
       batch.delete(doc(db, 'mender_videos', video.videoId, 'comments', comment.commentId));
-      batch.update(doc(db, 'mender_videos', video.videoId), {
-        commentsCount: Math.max(0, (video.commentsCount || 1) - 1),
+      batch.update(videoRef, {
+        commentsCount: Math.max(0, liveComments - 1),
         updatedAt: serverTimestamp(),
       });
       await batch.commit();
@@ -1645,6 +1754,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         reels,
         likedVideos,
         videoLikesByMe,
+        videoLikesListMap,
         videoCommentsMap,
         publicPlaylists,
         myPlaylists,
@@ -1674,6 +1784,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         downloadVideo,
         recordUniqueVideoView,
         toggleLikeVideo,
+        subscribeToVideoLikes,
         subscribeToVideoComments,
         addVideoComment,
         toggleLikeVideoComment,

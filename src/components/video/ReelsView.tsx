@@ -41,13 +41,17 @@ import {
 import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
 import { StickerStudioModal } from '../chats/StickerStudioModal';
 import { ShareVideoModal } from './ShareVideoModal';
+import { VideoLikesList } from './VideoLikesList';
 import { formatVideoDate } from './VideoCard';
 
 interface ReelSlideProps {
   reel: MenderVideo;
   isActive: boolean;
   isMuted: boolean;
+  liveLikesCount: number;
+  liveCommentsCount: number;
   onOpenComments: (reel: MenderVideo) => void;
+  onOpenLikes: (reel: MenderVideo) => void;
   onOpenShare: (reel: MenderVideo) => void;
   onOpenPlaylistModal: (reel: MenderVideo) => void;
   onToast: (msg: string) => void;
@@ -57,7 +61,10 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   reel,
   isActive,
   isMuted,
+  liveLikesCount,
+  liveCommentsCount,
   onOpenComments,
+  onOpenLikes,
   onOpenShare,
   onOpenPlaylistModal,
   onToast,
@@ -209,24 +216,31 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
         className="absolute right-3 sm:right-4 bottom-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.5rem))] z-30 flex flex-col items-center gap-4 text-white"
         onClick={e => e.stopPropagation()}
       >
-        {/* Like */}
-        <button
-          type="button"
-          onClick={() => toggleLikeVideo(reel)}
-          className="flex flex-col items-center gap-1 cursor-pointer group"
-          title={isLiked ? 'Убрать лайк' : 'Нравится'}
-        >
-          <span
-            className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xs transition-transform active:scale-90 ${
-              isLiked ? 'bg-[#E64646] text-white' : 'bg-black/45 text-white hover:bg-black/65'
-            }`}
+        {/* Like + who liked */}
+        <div className="flex flex-col items-center gap-1">
+          <button
+            type="button"
+            onClick={() => toggleLikeVideo(reel)}
+            className="cursor-pointer group"
+            title={isLiked ? 'Убрать лайк' : 'Нравится'}
           >
-            <Heart className={`w-5 h-5 ${isLiked ? 'fill-current' : ''}`} />
-          </span>
-          <span className="text-[11px] font-bold tabular-nums drop-shadow">
-            {reel.likesCount || 0}
-          </span>
-        </button>
+            <span
+              className={`w-11 h-11 rounded-full flex items-center justify-center backdrop-blur-xs transition-transform active:scale-90 ${
+                isLiked ? 'bg-[#E64646] text-white' : 'bg-black/45 text-white hover:bg-black/65'
+              }`}
+            >
+              <Heart className={`w-5 h-5 ${isLiked ? 'fill-current' : ''}`} />
+            </span>
+          </button>
+          <button
+            type="button"
+            onClick={() => onOpenLikes(reel)}
+            className="text-[11px] font-bold tabular-nums drop-shadow px-1.5 py-0.5 rounded-full hover:bg-white/15 cursor-pointer transition-colors"
+            title="Посмотреть, кто лайкнул"
+          >
+            {liveLikesCount}
+          </button>
+        </div>
 
         {/* Comments */}
         <button
@@ -243,7 +257,7 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
             )}
           </span>
           <span className="text-[11px] font-bold tabular-nums drop-shadow">
-            {reel.commentsCount || 0}
+            {liveCommentsCount}
           </span>
         </button>
 
@@ -392,11 +406,14 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
     setVideoSubView,
     openUploadStudio,
     refreshVideosFeed,
+    subscribeToVideoLikes,
     subscribeToVideoComments,
+    videoLikesListMap,
     videoCommentsMap,
     addVideoComment,
     toggleLikeVideoComment,
     deleteVideoComment,
+    openAuthorProfile,
     accessContext,
   } = useVideo();
   const { firebaseUser, profile } = useAuth();
@@ -405,6 +422,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
   const [activeIndex, setActiveIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
   const [commentsReel, setCommentsReel] = useState<MenderVideo | null>(null);
+  const [activityTab, setActivityTab] = useState<'comments' | 'likes'>('comments');
   const [shareReel, setShareReel] = useState<MenderVideo | null>(null);
   const [commentText, setCommentText] = useState('');
   const [replyTarget, setReplyTarget] = useState<MenderVideoComment | null>(null);
@@ -481,11 +499,27 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
     }
   }, [activeReelId, reels.length, scrollContainerRef]);
 
+  const currentActiveReelId = reels[activeIndex]?.videoId || null;
+
   useEffect(() => {
-    if (!commentsReel) return;
-    const unsub = subscribeToVideoComments(commentsReel.videoId);
-    return () => unsub();
-  }, [commentsReel, subscribeToVideoComments]);
+    if (!currentActiveReelId) return;
+    const unsubComments = subscribeToVideoComments(currentActiveReelId);
+    const unsubLikes = subscribeToVideoLikes(currentActiveReelId);
+    return () => {
+      unsubComments();
+      unsubLikes();
+    };
+  }, [currentActiveReelId, subscribeToVideoComments, subscribeToVideoLikes]);
+
+  useEffect(() => {
+    if (!commentsReel || commentsReel.videoId === currentActiveReelId) return;
+    const unsubComments = subscribeToVideoComments(commentsReel.videoId);
+    const unsubLikes = subscribeToVideoLikes(commentsReel.videoId);
+    return () => {
+      unsubComments();
+      unsubLikes();
+    };
+  }, [commentsReel, currentActiveReelId, subscribeToVideoComments, subscribeToVideoLikes]);
 
   const scrollToIndex = useCallback(
     (nextIdx: number) => {
@@ -557,6 +591,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
   }, [commentsReel, reels]);
 
   const activeComments = liveCommentsReel ? videoCommentsMap[liveCommentsReel.videoId] || [] : [];
+  const activeLikes = liveCommentsReel ? videoLikesListMap[liveCommentsReel.videoId] || [] : [];
   const rootComments = activeComments.filter(c => !c.parentCommentId);
   const repliesByParent = useMemo(() => {
     const map: Record<string, MenderVideoComment[]> = {};
@@ -756,7 +791,25 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                   reel={reel}
                   isActive={idx === activeIndex}
                   isMuted={isMuted}
+                  liveLikesCount={
+                    videoLikesListMap[reel.videoId]
+                      ? videoLikesListMap[reel.videoId].length
+                      : reel.likesCount || 0
+                  }
+                  liveCommentsCount={
+                    videoCommentsMap[reel.videoId]
+                      ? videoCommentsMap[reel.videoId].length
+                      : reel.commentsCount || 0
+                  }
                   onOpenComments={r => {
+                    setActivityTab('comments');
+                    setCommentsReel(r);
+                    setReplyTarget(null);
+                    setCommentError(null);
+                    setShowPicker(false);
+                  }}
+                  onOpenLikes={r => {
+                    setActivityTab('likes');
                     setCommentsReel(r);
                     setReplyTarget(null);
                     setCommentError(null);
@@ -813,22 +866,53 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
             className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[82vh] animate-sheetUp"
             onClick={e => e.stopPropagation()}
           >
-            <div className="px-4 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between">
-              <h3 className="text-sm font-bold text-[#19191A] tabular-nums">
-                Комментарии ({activeComments.length})
-              </h3>
+            <div className="px-3 py-2.5 border-b border-[#E1E3E6] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1 bg-[#F0F2F5] p-1 rounded-xl flex-1">
+                <button
+                  type="button"
+                  onClick={() => setActivityTab('comments')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold tabular-nums cursor-pointer transition-colors flex items-center justify-center gap-1.5 ${
+                    activityTab === 'comments'
+                      ? 'bg-white text-[#19191A] shadow-xs'
+                      : 'text-[#656565] hover:text-[#19191A]'
+                  }`}
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" />
+                  <span>Комментарии ({activeComments.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActivityTab('likes')}
+                  className={`flex-1 py-1.5 px-2.5 rounded-lg text-xs font-bold tabular-nums cursor-pointer transition-colors flex items-center justify-center gap-1.5 ${
+                    activityTab === 'likes'
+                      ? 'bg-white text-[#19191A] shadow-xs'
+                      : 'text-[#656565] hover:text-[#19191A]'
+                  }`}
+                >
+                  <Heart className="w-3.5 h-3.5 text-[#E64646] fill-current" />
+                  <span>Лайки ({activeLikes.length})</span>
+                </button>
+              </div>
               <button
                 type="button"
                 onClick={() => setCommentsReel(null)}
-                className="p-1.5 rounded-lg hover:bg-[#F0F2F5] text-[#818C99] cursor-pointer"
-                aria-label="Закрыть комментарии"
+                className="p-1.5 rounded-lg hover:bg-[#F0F2F5] text-[#818C99] cursor-pointer shrink-0"
+                aria-label="Закрыть"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
             <div className="flex-1 overflow-y-auto p-4 space-y-3.5">
-              {rootComments.length === 0 ? (
+              {activityTab === 'likes' ? (
+                <VideoLikesList
+                  likes={activeLikes}
+                  onSelectUser={uid => {
+                    setCommentsReel(null);
+                    openAuthorProfile(uid);
+                  }}
+                />
+              ) : rootComments.length === 0 ? (
                 <div className="py-8 text-center text-xs text-[#818C99]">
                   {commentAccess.allowed
                     ? 'Комментариев пока нет. Напишите первый!'
@@ -955,6 +1039,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
             </div>
 
             {/* Composer */}
+            {activityTab === 'comments' && (
             <div className="p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-[#E1E3E6] bg-[#FAFBFC] rounded-b-2xl space-y-2 relative">
               {commentError && (
                 <div className="text-[11px] text-[#E64646] font-medium px-2">{commentError}</div>
@@ -1057,6 +1142,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                 </form>
               )}
             </div>
+            )}
           </div>
         </div>
       )}

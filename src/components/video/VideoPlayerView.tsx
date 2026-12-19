@@ -7,6 +7,7 @@ import { resolvePlayableMediaUrl } from '../../utils/media';
 import { formatVideoDate, formatVideoDuration, VideoCard } from './VideoCard';
 import { UniversalVideoPlayer } from './UniversalVideoPlayer';
 import { ShareVideoModal } from './ShareVideoModal';
+import { VideoLikesList } from './VideoLikesList';
 import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
 import { StickerStudioModal } from '../chats/StickerStudioModal';
 import {
@@ -58,9 +59,11 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     allAccessibleVideos,
     allAccessiblePlaylists,
     videoLikesByMe,
+    videoLikesListMap,
     videoCommentsMap,
     recordUniqueVideoView,
     toggleLikeVideo,
+    subscribeToVideoLikes,
     subscribeToVideoComments,
     addVideoComment,
     toggleLikeVideoComment,
@@ -97,6 +100,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const [showStickerStudio, setShowStickerStudio] = useState(false);
   const [commentError, setCommentError] = useState<string | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showLikesModal, setShowLikesModal] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
 
@@ -133,11 +137,13 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     // Record deduplicated unique view (never duplicates on page reload)
     recordUniqueVideoView(video);
 
-    // Subscribe to real-time comments for this video
-    const unsub = subscribeToVideoComments(video.videoId);
+    // Subscribe to real-time comments and likes for this video
+    const unsubComments = subscribeToVideoComments(video.videoId);
+    const unsubLikes = subscribeToVideoLikes(video.videoId);
     return () => {
       active = false;
-      unsub();
+      unsubComments();
+      unsubLikes();
     };
   }, [video?.videoId]);
 
@@ -168,6 +174,10 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const downloadAccess = getDownloadAccessResult(video, firebaseUser?.uid || null, accessContext);
 
   const allComments = videoCommentsMap[video.videoId] || [];
+  const allLikes = videoLikesListMap[video.videoId] || [];
+  const displayedLikesCount = videoLikesListMap[video.videoId]
+    ? allLikes.length
+    : video.likesCount || 0;
   const rootComments = allComments.filter(c => !c.parentCommentId);
   const getReplies = (parentId: string) =>
     allComments.filter(c => c.parentCommentId === parentId);
@@ -359,7 +369,16 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                     }`}
                   >
                     <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
-                    <span>Нравится · {video.likesCount}</span>
+                    <span>Нравится · {displayedLikesCount}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowLikesModal(true)}
+                    className="px-3 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                    title="Посмотреть, кто лайкнул"
+                  >
+                    <span>Кто лайкнул</span>
                   </button>
 
                   <button
@@ -1099,6 +1118,42 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
       )}
       {showShareModal && (
         <ShareVideoModal video={video} onClose={() => setShowShareModal(false)} />
+      )}
+
+      {showLikesModal && (
+        <div
+          className="fixed inset-0 z-[120] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4 animate-fadeIn"
+          onClick={() => setShowLikesModal(false)}
+        >
+          <div
+            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-2xl sm:rounded-2xl shadow-2xl flex flex-col max-h-[75vh] animate-sheetUp"
+            onClick={e => e.stopPropagation()}
+          >
+            <div className="px-4 py-3.5 border-b border-[#E1E3E6] flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[#19191A] tabular-nums flex items-center gap-1.5">
+                <Heart className="w-4 h-4 text-[#E64646] fill-current" />
+                <span>Понравилось ({displayedLikesCount})</span>
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowLikesModal(false)}
+                className="p-1.5 rounded-lg hover:bg-[#F0F2F5] text-[#818C99] cursor-pointer"
+                aria-label="Закрыть"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3">
+              <VideoLikesList
+                likes={allLikes}
+                onSelectUser={uid => {
+                  setShowLikesModal(false);
+                  openAuthorProfile(uid);
+                }}
+              />
+            </div>
+          </div>
+        </div>
       )}
 
       {showStickerStudio && (
