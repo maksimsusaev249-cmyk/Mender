@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Minus,
   Square,
@@ -13,8 +13,12 @@ import {
   Sun,
   Moon,
   Palette,
+  LayoutGrid,
+  MessageSquare,
+  Radio,
+  Settings as SettingsIcon,
 } from 'lucide-react';
-import { getMenderDesktop, isElectronApp } from '../../utils/electron';
+import { getMenderDesktop, isElectronApp, isTauriApp } from '../../utils/electron';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { APP_VERSION_FULL } from '../../version';
@@ -22,6 +26,8 @@ import { MenderLogo } from '../common/MenderLogo';
 
 export const DesktopTitleBar: React.FC = () => {
   const [isMaximized, setIsMaximized] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const {
     firebaseUser,
     isCloudSession,
@@ -50,6 +56,7 @@ export const DesktopTitleBar: React.FC = () => {
   } = useChat();
   const hasOngoingCall = Boolean(activeCall && activeCall.status !== 'ended');
   const inElectron = isElectronApp();
+  const inTauri = isTauriApp();
   const isSignedIn = Boolean(firebaseUser && !needsOnboarding && isPinVerified);
   const remoteHost = (() => {
     try {
@@ -71,6 +78,24 @@ export const DesktopTitleBar: React.FC = () => {
     };
   }, [inElectron]);
 
+  useEffect(() => {
+    if (!menuOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    window.addEventListener('mousedown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('mousedown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [menuOpen]);
+
   if (!inElectron) return null;
 
   const bridge = getMenderDesktop();
@@ -83,8 +108,9 @@ export const DesktopTitleBar: React.FC = () => {
 
   return (
     <div
+      data-tauri-drag-region
       onDoubleClick={handleBarDoubleClick}
-      className="desktop-drag-region h-9.5 w-full bg-white/95 backdrop-blur-md border-b border-[#ECEFF4] text-[#18191C] flex items-center justify-between gap-2 pl-3 pr-0 select-none shrink-0 z-50"
+      className="desktop-drag-region h-9.5 w-full bg-white/95 dark:bg-[#1E1E20]/95 backdrop-blur-md border-b border-[#ECEFF4] dark:border-[#2C2C2E] text-[#18191C] dark:text-[#F5F5F7] flex items-center justify-between gap-2 pl-3 pr-0 select-none shrink-0 z-50"
     >
       {/* Left: Mender Desktop App Identity + Live Connection Status */}
       <div className="flex items-center gap-2 min-w-0">
@@ -92,6 +118,11 @@ export const DesktopTitleBar: React.FC = () => {
         <span className="text-[12px] font-bold tracking-tight truncate">
           Mender
         </span>
+        {inTauri && (
+          <span className="text-[9.5px] font-bold px-1.5 py-0.5 rounded bg-[#0077FF]/10 text-[#0077FF] shrink-0">
+            Rust
+          </span>
+        )}
         <span className="text-[10px] font-semibold text-[#717B8C] hidden sm:inline shrink-0 tabular-nums">
           {APP_VERSION_FULL}
         </span>
@@ -195,6 +226,90 @@ export const DesktopTitleBar: React.FC = () => {
 
       {/* Right: Desktop Quick Tools + Native Windows Caption Controls */}
       <div className="desktop-no-drag flex items-center h-full shrink-0">
+        {isSignedIn && (
+          <div ref={menuRef} className="relative h-full">
+            <button
+              type="button"
+              onClick={() => setMenuOpen(v => !v)}
+              className={`h-full px-2.5 flex items-center gap-1 text-[11px] font-semibold transition-colors cursor-pointer ${
+                menuOpen
+                  ? 'bg-[#0077FF]/10 text-[#0077FF]'
+                  : 'text-[#717B8C] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] hover:text-[#18191C] dark:hover:text-white'
+              }`}
+              title="Быстрые действия"
+              aria-expanded={menuOpen}
+            >
+              <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden lg:inline">Быстро</span>
+            </button>
+
+            {menuOpen && (
+              <div className="absolute right-0 top-full mt-1 w-56 rounded-xl bg-white dark:bg-[#1E1E20] border border-[#E1E3E6] dark:border-[#343438] shadow-xl p-1.5 z-50 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('chats');
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[#18191C] dark:text-[#F5F5F7] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5 text-[#0077FF]" />
+                  <span>Чаты</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('video');
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[#18191C] dark:text-[#F5F5F7] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] cursor-pointer"
+                >
+                  <Radio className="w-3.5 h-3.5 text-[#E64646]" />
+                  <span>Видео и эфиры</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveTab('settings');
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[#18191C] dark:text-[#F5F5F7] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] cursor-pointer"
+                >
+                  <SettingsIcon className="w-3.5 h-3.5 text-[#717B8C]" />
+                  <span>Настройки</span>
+                </button>
+
+                <div className="my-1 border-t border-[#ECEFF4] dark:border-[#2C2C2E]" />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    void checkNetworkNow();
+                    void syncOfflineOutboxNow();
+                    void refreshPageDataNow({ force: true });
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[#18191C] dark:text-[#F5F5F7] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>Проверить сеть и синхронизировать</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void bridge?.minimizeToTray?.();
+                    setMenuOpen(false);
+                  }}
+                  className="w-full flex items-center gap-2.5 px-2.5 py-2 rounded-lg text-left text-[#18191C] dark:text-[#F5F5F7] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] cursor-pointer"
+                >
+                  <ArrowDownToLine className="w-3.5 h-3.5 text-[#717B8C]" />
+                  <span>Скрыть в системный трей</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         {isSignedIn && firebaseUser?.uid && (
           <button
             type="button"
@@ -202,7 +317,7 @@ export const DesktopTitleBar: React.FC = () => {
               setActiveTab('chats');
               setActiveChatId(`chat_system_security_${firebaseUser.uid}`);
             }}
-            className="hidden sm:flex h-full px-2 items-center gap-1 text-[11px] font-semibold text-[#0077FF] hover:bg-[#F3F5F8] transition-colors cursor-pointer"
+            className="hidden sm:flex h-full px-2 items-center gap-1 text-[11px] font-semibold text-[#0077FF] hover:bg-[#F3F5F8] dark:hover:bg-[#2C2C2E] transition-colors cursor-pointer"
             title="Открыть Mender Безопасность"
           >
             <ShieldCheck className="w-3.5 h-3.5 shrink-0" />

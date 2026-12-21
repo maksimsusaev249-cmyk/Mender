@@ -1,3 +1,5 @@
+import { getTauriDesktopBridge, hydrateTauriStorageBackup, isTauriRuntime } from './tauri';
+
 export const REMOTE_MENDER_ORIGIN = 'https://mender-sigma.vercel.app';
 
 export interface DesktopNetworkCheckResult {
@@ -97,17 +99,22 @@ declare global {
   }
 }
 
+export function isTauriApp(): boolean {
+  return isTauriRuntime();
+}
+
 export function getMenderDesktop(): MenderDesktopBridge | null {
   if (typeof window === 'undefined') return null;
   if (window.menderDesktop?.isElectron) {
     return window.menderDesktop;
   }
-  return null;
+  return getTauriDesktopBridge();
 }
 
 export function isElectronApp(): boolean {
   if (typeof window === 'undefined') return false;
   if (window.menderDesktop?.isElectron) return true;
+  if (isTauriRuntime()) return true;
   if (typeof navigator !== 'undefined' && /Electron\//i.test(navigator.userAgent || '')) {
     return true;
   }
@@ -119,11 +126,14 @@ let desktopStorageInitialized = false;
 export function initDesktopStoragePersistence(): void {
   if (desktopStorageInitialized || typeof window === 'undefined') return;
   const bridge = getMenderDesktop();
-  if (!bridge?.readStorageBackupSync || !bridge?.writeStorageBackup) return;
+  if (!bridge?.writeStorageBackup) return;
+  if (!bridge.readStorageBackupSync && isTauriRuntime()) {
+    void hydrateTauriStorageBackup();
+  }
   desktopStorageInitialized = true;
 
   try {
-    const saved = bridge.readStorageBackupSync();
+    const saved = bridge.readStorageBackupSync?.();
     if (saved && typeof saved === 'object') {
       for (const [key, val] of Object.entries(saved)) {
         if (

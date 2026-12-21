@@ -90,6 +90,7 @@ import {
   GITHUB_ACTIONS_URL,
   GITHUB_RELEASES_URL,
   isElectronApp,
+  isTauriApp,
   startImmediateWindowsInstall,
   WINDOWS_EXE_DOWNLOAD_NAME,
   WindowsInstallProgress,
@@ -4395,7 +4396,11 @@ export const SettingsView: React.FC = () => {
                             Текущая среда и авторизация
                           </div>
                           <div className="font-bold text-[#19191A]">
-                            {isElectronApp() ? 'Windows Desktop (Electron)' : 'Web-версия / PWA'} ·{' '}
+                            {isTauriApp()
+                              ? 'Windows Desktop (Tauri / Rust)'
+                              : isElectronApp()
+                              ? 'Windows Desktop (Electron)'
+                              : 'Web-версия / PWA'} ·{' '}
                             {isCloudSession ? (
                               <span className="text-[#2E7D32]">Облачная сессия активна</span>
                             ) : isRelayLocalSession ? (
