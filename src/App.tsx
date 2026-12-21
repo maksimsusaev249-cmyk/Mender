@@ -23,6 +23,7 @@ import { CallsView } from './components/calls/CallsView';
 import { ChannelsView } from './components/channels/ChannelsView';
 import { SettingsView } from './components/settings/SettingsView';
 import { CallModal } from './components/calls/CallModal';
+import { RecordingsFolderModal } from './components/calls/RecordingsFolderModal';
 import { CreateGroupModal } from './components/chats/CreateGroupModal';
 import { WallpaperStudioModal } from './components/wallpapers/WallpaperStudioModal';
 import { SearchModal } from './components/search/SearchModal';
@@ -152,6 +153,9 @@ const MainMessenger: React.FC = () => {
   const [showVersionModal, setShowVersionModal] = useState(false);
   const [showConnectorModal, setShowConnectorModal] = useState(false);
   const [showQuickQrScanner, setShowQuickQrScanner] = useState(false);
+  const [showRecordingsFolderModal, setShowRecordingsFolderModal] = useState(false);
+  const [recordingsInitialTab, setRecordingsInitialTab] = useState<'list' | 'security'>('list');
+  const [recordingsInitialQuery, setRecordingsInitialQuery] = useState('');
   const [connectorSyncBusy, setConnectorSyncBusy] = useState(false);
   const [connectorNotice, setConnectorNotice] = useState<string | null>(null);
   const [inviteParam, setInviteParam] = useState<string | null>(null);
@@ -259,6 +263,14 @@ const MainMessenger: React.FC = () => {
     const handleOpenWallpapers = () => setShowWallpaperModal(true);
     const handleOpenVersions = () => setShowVersionModal(true);
     const handleOpenSearch = () => setShowSearchModal(true);
+    const handleOpenRecordingsFolder = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ initialTab?: 'list' | 'security'; initialQuery?: string }>
+      ).detail;
+      setRecordingsInitialTab(detail?.initialTab === 'security' ? 'security' : 'list');
+      setRecordingsInitialQuery(detail?.initialQuery || '');
+      setShowRecordingsFolderModal(true);
+    };
     const handleOpenConnector = () => setShowConnectorModal(true);
     const handleOpenQrScanner = () => setShowQuickQrScanner(true);
     const handleOpenCommunityTab = () => setActiveTab('channels');
@@ -311,6 +323,7 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-wallpapers', handleOpenWallpapers);
     window.addEventListener('mender:open-versions', handleOpenVersions);
     window.addEventListener('mender:open-search', handleOpenSearch);
+    window.addEventListener('mender:open-recordings-folder', handleOpenRecordingsFolder);
     window.addEventListener('mender:open-connector', handleOpenConnector);
     window.addEventListener('mender:open-qr-scanner', handleOpenQrScanner);
     window.addEventListener('mender:open-community', handleOpenCommunityTab);
@@ -326,6 +339,7 @@ const MainMessenger: React.FC = () => {
       window.removeEventListener('mender:open-wallpapers', handleOpenWallpapers);
       window.removeEventListener('mender:open-versions', handleOpenVersions);
       window.removeEventListener('mender:open-search', handleOpenSearch);
+      window.removeEventListener('mender:open-recordings-folder', handleOpenRecordingsFolder);
       window.removeEventListener('mender:open-connector', handleOpenConnector);
       window.removeEventListener('mender:open-qr-scanner', handleOpenQrScanner);
       window.removeEventListener('mender:open-community', handleOpenCommunityTab);
@@ -872,6 +886,25 @@ const MainMessenger: React.FC = () => {
         <WallpaperStudioModal onClose={() => setShowWallpaperModal(false)} />
       )}
       {showSearchModal && <SearchModal onClose={() => setShowSearchModal(false)} />}
+      <RecordingsFolderModal
+        open={showRecordingsFolderModal}
+        onClose={() => setShowRecordingsFolderModal(false)}
+        initialTab={recordingsInitialTab}
+        initialSearchQuery={recordingsInitialQuery}
+        onOpenAccountPasswordSettings={() => {
+          try {
+            sessionStorage.setItem('mender_pending_settings_section', 'password_2fa');
+          } catch {
+            // ignore
+          }
+          setActiveTab('settings');
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('mender:profile-section', { detail: 'password_2fa' })
+            );
+          }, 30);
+        }}
+      />
       {showQuickQrScanner && (
         <QrLinkScannerModal
           onClose={() => setShowQuickQrScanner(false)}

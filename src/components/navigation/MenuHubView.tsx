@@ -48,10 +48,14 @@ import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { RecordingsFolderModal } from '../calls/RecordingsFolderModal';
 import {
+  formatRecordingBytes,
+  formatRecordingDuration,
   getRecordingsCount,
   getRecordingsLockConfig,
   getRecordingsLockLabel,
+  listRecordings,
   RecordingsLockMode,
+  SavedRecording,
 } from '../../utils/recordingsVault';
 
 type MenuSubSection = 'hub' | 'contacts' | 'favorites';
@@ -62,7 +66,8 @@ type SearchCategory =
   | 'communities'
   | 'channels'
   | 'posts'
-  | 'videos';
+  | 'videos'
+  | 'recordings';
 
 interface HubCardItem {
   id: string;
@@ -135,10 +140,12 @@ export const MenuHubView: React.FC = () => {
   >(null);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
   const [showRecordingsModal, setShowRecordingsModal] = useState(false);
+  const [recordingsInitialSearch, setRecordingsInitialSearch] = useState('');
   const [recordingsCount, setRecordingsCount] = useState(0);
   const [recordingsLockMode, setRecordingsLockMode] = useState<RecordingsLockMode>(() =>
     getRecordingsLockConfig(profile?.uid || '').mode
   );
+  const [unlockedRecordings, setUnlockedRecordings] = useState<SavedRecording[]>([]);
   const [upcomingNotice, setUpcomingNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -154,8 +161,18 @@ export const MenuHubView: React.FC = () => {
   useEffect(() => {
     const syncRecs = async () => {
       const uid = profile?.uid || '';
-      setRecordingsLockMode(getRecordingsLockConfig(uid).mode);
+      const cfg = getRecordingsLockConfig(uid);
+      setRecordingsLockMode(cfg.mode);
       setRecordingsCount(await getRecordingsCount(uid));
+      if (uid && cfg.mode === 'none') {
+        try {
+          setUnlockedRecordings(await listRecordings(uid));
+        } catch {
+          setUnlockedRecordings([]);
+        }
+      } else {
+        setUnlockedRecordings([]);
+      }
     };
     void syncRecs();
     const onChanged = () => void syncRecs();
@@ -244,6 +261,31 @@ export const MenuHubView: React.FC = () => {
             v.hashtags?.some(tag => tag.toLowerCase().includes(q)))
       )
     : [];
+
+  const matchedRecordingsFolder =
+    q !== '' &&
+    [
+      'запис',
+      'папка записей',
+      'диктофон',
+      'звонк',
+      'звонок',
+      'аудиозап',
+      'видеозап',
+      'экран',
+      'record',
+    ].some(kw => kw.includes(q) || q.includes(kw));
+
+  const matchedSavedRecordings =
+    q !== '' && recordingsLockMode === 'none'
+      ? unlockedRecordings.filter(
+          r =>
+            r.title.toLowerCase().includes(q) ||
+            (r.peerName && r.peerName.toLowerCase().includes(q)) ||
+            (r.source === 'call' && 'звонок'.includes(q)) ||
+            (r.source === 'manual' && 'диктофон'.includes(q))
+        )
+      : [];
 
   const likedPostsList = posts.filter(p => Boolean(postLikesByMe[p.postId]));
 
@@ -755,7 +797,10 @@ export const MenuHubView: React.FC = () => {
           icon: FolderLock,
           color: 'bg-[#8B5CF6]/15 text-[#8B5CF6]',
           meta: `${recordingsCount} зап. · ${getRecordingsLockLabel(recordingsLockMode)}`,
-          onClick: () => setShowRecordingsModal(true),
+          onClick: () => {
+            setRecordingsInitialSearch('');
+            setShowRecordingsModal(true);
+          },
         },
       ],
     },
@@ -998,6 +1043,7 @@ export const MenuHubView: React.FC = () => {
     { id: 'channels', label: 'Каналы' },
     { id: 'posts', label: 'Публикации' },
     { id: 'videos', label: 'Видео' },
+    { id: 'recordings', label: 'Записи' },
   ];
 
   return (
@@ -1105,7 +1151,7 @@ export const MenuHubView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Поиск людей, чатов, сообществ и видео..."
+              placeholder="Поиск людей, чатов, сообществ, видео и записей..."
               className="v7-input pl-10 pr-9 text-xs sm:text-sm py-2.5"
             />
             {searchQuery && (
@@ -1385,6 +1431,88 @@ export const MenuHubView: React.FC = () => {
                   </div>
                 )}
 
+              {/* Recordings */}
+              {(searchCategory === 'all' || searchCategory === 'recordings') &&
+                (matchedRecordingsFolder || matchedSavedRecordings.length > 0) && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-xs font-bold text-[#818C99]">
+                        Папка записей ({recordingsCount})
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setRecordingsInitialSearch(
+                            matchedSavedRecordings.length > 0 ? searchQuery : ''
+                          );
+                          setShowRecordingsModal(true);
+                        }}
+                        className="text-xs font-semibold text-[#0077FF] hover:underline cursor-pointer"
+                      >
+                        Открыть папку
+                      </button>
+                    </div>
+                    {recordingsLockMode !== 'none' ? (
+                      <div
+                        onClick={() => {
+                          setRecordingsInitialSearch('');
+                          setShowRecordingsModal(true);
+                        }}
+                        className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FolderLock className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">
+                              Папка записей ({getRecordingsLockLabel(recordingsLockMode)})
+                            </div>
+                            <div className="text-[11px] text-[#818C99]">
+                              Нажмите, чтобы ввести пароль и открыть {recordingsCount} зап.
+                            </div>
+                          </div>
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+                      </div>
+                    ) : matchedSavedRecordings.length > 0 ? (
+                      <div className="space-y-1.5">
+                        {matchedSavedRecordings.map(rec => (
+                          <div
+                            key={rec.id}
+                            onClick={() => {
+                              setRecordingsInitialSearch(rec.title);
+                              setShowRecordingsModal(true);
+                            }}
+                            className="p-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40"
+                          >
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold truncate">{rec.title}</div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                {rec.source === 'call' ? 'Звонок' : 'Диктофон'} ·{' '}
+                                {formatRecordingDuration(rec.durationSeconds)} ·{' '}
+                                {formatRecordingBytes(rec.sizeBytes)}
+                              </div>
+                            </div>
+                            <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+                          </div>
+                        ))}
+                      </div>
+                    ) : (
+                      <div
+                        onClick={() => {
+                          setRecordingsInitialSearch('');
+                          setShowRecordingsModal(true);
+                        }}
+                        className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40"
+                      >
+                        <div className="text-xs font-bold">
+                          Открыть «Папку записей» ({recordingsCount})
+                        </div>
+                        <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0" />
+                      </div>
+                    )}
+                  </div>
+                )}
+
               {!matchedOfficialCommunity &&
                 matchedUsers.length === 0 &&
                 matchedDirectAndMessages.length === 0 &&
@@ -1392,7 +1520,9 @@ export const MenuHubView: React.FC = () => {
                 matchedCommunities.length === 0 &&
                 matchedChannels.length === 0 &&
                 matchedPosts.length === 0 &&
-                matchedVideos.length === 0 && (
+                matchedVideos.length === 0 &&
+                !matchedRecordingsFolder &&
+                matchedSavedRecordings.length === 0 && (
                   <div className="py-6 text-center text-xs text-[#818C99]">
                     По запросу «{searchQuery}» ничего не найдено
                   </div>
@@ -1473,6 +1603,7 @@ export const MenuHubView: React.FC = () => {
       <RecordingsFolderModal
         open={showRecordingsModal}
         onClose={() => setShowRecordingsModal(false)}
+        initialSearchQuery={recordingsInitialSearch}
         onOpenAccountPasswordSettings={() => {
           try {
             sessionStorage.setItem('mender_pending_settings_section', 'password_2fa');

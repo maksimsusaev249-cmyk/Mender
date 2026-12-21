@@ -47,6 +47,7 @@ interface RecordingsFolderModalProps {
   open: boolean;
   onClose: () => void;
   initialTab?: 'list' | 'security';
+  initialSearchQuery?: string;
   onOpenAccountPasswordSettings?: () => void;
 }
 
@@ -54,6 +55,7 @@ export const RecordingsFolderModal: React.FC<RecordingsFolderModalProps> = ({
   open,
   onClose,
   initialTab = 'list',
+  initialSearchQuery = '',
   onOpenAccountPasswordSettings,
 }) => {
   const { profile, privateData } = useAuth();
@@ -203,6 +205,7 @@ export const RecordingsFolderModal: React.FC<RecordingsFolderModalProps> = ({
     const cfg = refreshLockState();
     setUnlocked(cfg.mode === 'none');
     setActiveTab(initialTab);
+    setSearchQuery(initialSearchQuery || '');
     setSelectedLockMode(cfg.mode);
     setUnlockInput('');
     setUnlockError(null);
@@ -213,7 +216,7 @@ export const RecordingsFolderModal: React.FC<RecordingsFolderModalProps> = ({
     setSecuritySuccess(null);
     setListNotice(null);
     setRecorderError(null);
-  }, [open, initialTab, refreshLockState, stopManualRecording, revokeAllObjectUrls]);
+  }, [open, initialTab, initialSearchQuery, refreshLockState, stopManualRecording, revokeAllObjectUrls]);
 
   // Load recordings once unlocked
   useEffect(() => {

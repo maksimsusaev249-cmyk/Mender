@@ -46,6 +46,8 @@ import {
   MessageSquareOff,
   Send,
   Lock,
+  FolderLock,
+  GripVertical,
 } from 'lucide-react';
 
 export const CallModal: React.FC = () => {
@@ -137,6 +139,16 @@ export const CallModal: React.FC = () => {
   const gridLocalVideoRef = useRef<HTMLVideoElement | null>(null);
   const miniCamPreviewRef = useRef<HTMLVideoElement | null>(null);
   const remoteAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const miniCallCardRef = useRef<HTMLDivElement | null>(null);
+  const [miniCallPos, setMiniCallPos] = useState<{ left: number; top: number } | null>(null);
+  const [isDraggingMiniCall, setIsDraggingMiniCall] = useState(false);
+  const miniDragMovedRef = useRef(false);
+
+  const pipCardRef = useRef<HTMLDivElement | null>(null);
+  const [pipOffset, setPipOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isDraggingPip, setIsDraggingPip] = useState(false);
+  const pipDragMovedRef = useRef(false);
 
   const isCaller = Boolean(activeCall && profile && activeCall.callerId === profile.uid);
   const isDirectChat = activeCallChat?.type === 'direct';
@@ -236,7 +248,130 @@ export const CallModal: React.FC = () => {
     setShowCallMenu(false);
     setShowScreenShareModal(false);
     setIsSwappedStage(false);
+    setMiniCallPos(null);
+    setPipOffset({ x: 0, y: 0 });
   }, [activeCall?.callId]);
+
+  useEffect(() => {
+    if (!miniCallPos) return;
+    const clampOnResize = () => {
+      const cardEl = miniCallCardRef.current;
+      const w = cardEl?.offsetWidth || 340;
+      const h = cardEl?.offsetHeight || 72;
+      setMiniCallPos((prev) => {
+        if (!prev) return prev;
+        const maxLeft = Math.max(8, window.innerWidth - w - 8);
+        const maxTop = Math.max(8, window.innerHeight - h - 8);
+        const nextLeft = Math.min(maxLeft, Math.max(8, prev.left));
+        const nextTop = Math.min(maxTop, Math.max(8, prev.top));
+        if (nextLeft === prev.left && nextTop === prev.top) return prev;
+        return { left: nextLeft, top: nextTop };
+      });
+    };
+    window.addEventListener('resize', clampOnResize);
+    return () => window.removeEventListener('resize', clampOnResize);
+  }, [miniCallPos]);
+
+  const handleMiniCallPointerDown = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const targetEl = e.target as HTMLElement | null;
+    if (targetEl?.closest('[data-no-drag="true"]')) return;
+    const cardEl = miniCallCardRef.current;
+    if (!cardEl) return;
+
+    const rect = cardEl.getBoundingClientRect();
+    const startPointerX = e.clientX;
+    const startPointerY = e.clientY;
+    const startLeft = rect.left;
+    const startTop = rect.top;
+    miniDragMovedRef.current = false;
+
+    const onPointerMove = (moveEv: PointerEvent) => {
+      const dx = moveEv.clientX - startPointerX;
+      const dy = moveEv.clientY - startPointerY;
+      if (!miniDragMovedRef.current && Math.hypot(dx, dy) >= 5) {
+        miniDragMovedRef.current = true;
+        setIsDraggingMiniCall(true);
+      }
+      if (miniDragMovedRef.current) {
+        const maxLeft = Math.max(8, window.innerWidth - rect.width - 8);
+        const maxTop = Math.max(8, window.innerHeight - rect.height - 8);
+        setMiniCallPos({
+          left: Math.min(maxLeft, Math.max(8, startLeft + dx)),
+          top: Math.min(maxTop, Math.max(8, startTop + dy)),
+        });
+      }
+    };
+
+    const stopDrag = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', stopDrag);
+      window.removeEventListener('pointercancel', stopDrag);
+      setIsDraggingMiniCall(false);
+      if (miniDragMovedRef.current) {
+        window.setTimeout(() => {
+          miniDragMovedRef.current = false;
+        }, 80);
+      }
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', stopDrag);
+    window.addEventListener('pointercancel', stopDrag);
+  }, []);
+
+  const handlePipPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const cardEl = pipCardRef.current;
+      if (!cardEl) return;
+
+      const rect = cardEl.getBoundingClientRect();
+      const baseLeft = rect.left - pipOffset.x;
+      const baseTop = rect.top - pipOffset.y;
+      const startPointerX = e.clientX;
+      const startPointerY = e.clientY;
+      const startX = pipOffset.x;
+      const startY = pipOffset.y;
+      pipDragMovedRef.current = false;
+
+      const onPointerMove = (moveEv: PointerEvent) => {
+        const dx = moveEv.clientX - startPointerX;
+        const dy = moveEv.clientY - startPointerY;
+        if (!pipDragMovedRef.current && Math.hypot(dx, dy) >= 5) {
+          pipDragMovedRef.current = true;
+          setIsDraggingPip(true);
+        }
+        if (pipDragMovedRef.current) {
+          const minX = 8 - baseLeft;
+          const maxX = Math.max(minX, window.innerWidth - rect.width - 8 - baseLeft);
+          const minY = 8 - baseTop;
+          const maxY = Math.max(minY, window.innerHeight - rect.height - 8 - baseTop);
+          setPipOffset({
+            x: Math.min(maxX, Math.max(minX, startX + dx)),
+            y: Math.min(maxY, Math.max(minY, startY + dy)),
+          });
+        }
+      };
+
+      const stopDrag = () => {
+        window.removeEventListener('pointermove', onPointerMove);
+        window.removeEventListener('pointerup', stopDrag);
+        window.removeEventListener('pointercancel', stopDrag);
+        setIsDraggingPip(false);
+        if (pipDragMovedRef.current) {
+          window.setTimeout(() => {
+            pipDragMovedRef.current = false;
+          }, 80);
+        }
+      };
+
+      window.addEventListener('pointermove', onPointerMove);
+      window.addEventListener('pointerup', stopDrag);
+      window.addEventListener('pointercancel', stopDrag);
+    },
+    [pipOffset.x, pipOffset.y]
+  );
 
   useEffect(() => {
     const curLen = activeCallChatMessages?.length || 0;
@@ -840,20 +975,41 @@ export const CallModal: React.FC = () => {
 
       {isCallMinimized ? (
         <div
-          className="fixed bottom-16 md:bottom-5 right-3 sm:right-5 z-50 w-[min(340px,calc(100vw-24px))] rounded-2xl bg-[#10132C]/95 backdrop-blur-xl border border-[#6351FF]/45 shadow-2xl shadow-black/60 text-white p-3 select-none"
+          ref={miniCallCardRef}
+          onPointerDown={handleMiniCallPointerDown}
+          style={
+            miniCallPos
+              ? { left: `${miniCallPos.left}px`, top: `${miniCallPos.top}px` }
+              : undefined
+          }
+          className={`fixed z-50 w-[min(340px,calc(100vw-24px))] rounded-2xl bg-[#10132C]/95 backdrop-blur-xl border border-[#6351FF]/45 shadow-2xl shadow-black/60 text-white p-3 select-none touch-none ${
+            miniCallPos ? '' : 'bottom-16 md:bottom-5 right-3 sm:right-5'
+          } ${isDraggingMiniCall ? 'cursor-grabbing ring-2 ring-[#8B5CF6]/70' : 'cursor-grab'}`}
           role="region"
-          aria-label="Активный звонок"
+          aria-label="Активный звонок (можно перетаскивать)"
+          title="Перетащите окно в удобное место"
         >
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className="text-white/40 hover:text-white/80 shrink-0 -ml-1 flex items-center"
+              title="Потяните, чтобы переместить"
+            >
+              <GripVertical className="w-4 h-4" />
+            </div>
+
             <button
               type="button"
-              onClick={() => setIsCallMinimized(false)}
+              onClick={() => {
+                if (miniDragMovedRef.current) return;
+                setIsCallMinimized(false);
+              }}
               className="relative shrink-0 cursor-pointer group"
               title="Развернуть окно звонка"
             >
               <img
                 src={displayPeerAvatar || '/icon.svg'}
                 alt={displayPeerName}
+                draggable={false}
                 className="w-11 h-11 rounded-full object-cover ring-2 ring-[#7C3AED] group-hover:ring-white transition-all"
               />
               <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 ring-2 ring-[#10132C] animate-pulse" />
@@ -861,9 +1017,12 @@ export const CallModal: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setIsCallMinimized(false)}
-              className="flex-1 min-w-0 text-left cursor-pointer"
-              title="Вернуться к звонку"
+              onClick={() => {
+                if (miniDragMovedRef.current) return;
+                setIsCallMinimized(false);
+              }}
+              className="flex-1 min-w-0 text-left cursor-grab active:cursor-grabbing"
+              title="Потяните, чтобы переместить · Нажмите, чтобы развернуть"
             >
               <div className="text-xs font-bold truncate">{displayPeerName}</div>
               <div className="text-[11px] text-[#B4BCE6] flex items-center gap-1.5 font-mono">
@@ -881,9 +1040,10 @@ export const CallModal: React.FC = () => {
               </div>
             </button>
 
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0" data-no-drag="true">
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={toggleMuteAudio}
                 className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                   isAudioMuted
@@ -897,6 +1057,7 @@ export const CallModal: React.FC = () => {
 
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={toggleSpeakerphone}
                 className={`w-8 h-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
                   isSpeakerOn
@@ -910,6 +1071,7 @@ export const CallModal: React.FC = () => {
 
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={() => setIsCallMinimized(false)}
                 className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors cursor-pointer"
                 title="Развернуть звонок"
@@ -919,6 +1081,7 @@ export const CallModal: React.FC = () => {
 
               <button
                 type="button"
+                data-no-drag="true"
                 onClick={async () => {
                   if (isRecordingCall) await stopCallRecording();
                   await declineOrEndCall();
@@ -1251,9 +1414,17 @@ export const CallModal: React.FC = () => {
               )}
             </div>
             {callRecordNotice && (
-              <div className="mt-1 inline-block px-2.5 py-0.5 rounded-full bg-emerald-500/25 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200">
-                {callRecordNotice}
-              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('mender:open-recordings-folder'));
+                }}
+                className="mt-1 inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/35 text-[10px] font-semibold text-emerald-200 cursor-pointer"
+                title="Открыть папку записей"
+              >
+                <span>{callRecordNotice}</span>
+                <span>→</span>
+              </button>
             )}
           </div>
 
@@ -1326,9 +1497,19 @@ export const CallModal: React.FC = () => {
           <div className="relative z-10 flex-1 px-4 sm:px-8 pointer-events-none flex flex-col items-end gap-3">
             {pipHasVideo && (
               <div
-                onClick={() => setIsSwappedStage(prev => !prev)}
-                title="Нажмите, чтобы поменять местами с главным экраном"
-                className="w-32 h-44 sm:w-48 sm:h-64 md:w-64 md:h-44 rounded-2xl overflow-hidden bg-[#151836] border-2 border-white/25 hover:border-[#8B5CF6] shadow-2xl relative pointer-events-auto cursor-pointer group transition-all"
+                ref={pipCardRef}
+                onPointerDown={handlePipPointerDown}
+                onClick={() => {
+                  if (pipDragMovedRef.current) return;
+                  setIsSwappedStage(prev => !prev);
+                }}
+                style={{
+                  transform: `translate3d(${pipOffset.x}px, ${pipOffset.y}px, 0)`,
+                }}
+                title="Потяните, чтобы переместить · Нажмите, чтобы поменять местами с главным экраном"
+                className={`w-32 h-44 sm:w-48 sm:h-64 md:w-64 md:h-44 rounded-2xl overflow-hidden bg-[#151836] border-2 border-white/25 hover:border-[#8B5CF6] shadow-2xl relative pointer-events-auto touch-none group ${
+                  isDraggingPip ? 'cursor-grabbing border-[#8B5CF6]' : 'cursor-grab transition-all'
+                }`}
               >
                 <video
                   ref={pipVideoRef}
@@ -1576,6 +1757,20 @@ export const CallModal: React.FC = () => {
                     >
                       {isRecordingCall ? formatDuration(callRecordSeconds) : 'Выкл'}
                     </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowCallMenu(false);
+                      window.dispatchEvent(new CustomEvent('mender:open-recordings-folder'));
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl text-xs flex items-center justify-between hover:bg-white/10 text-white cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      <FolderLock className="w-4 h-4 text-[#A78BFA]" />
+                      <span>Папка записей</span>
+                    </span>
+                    <span className="text-[10px] text-white/60">Открыть</span>
                   </button>
                   <button
                     type="button"
