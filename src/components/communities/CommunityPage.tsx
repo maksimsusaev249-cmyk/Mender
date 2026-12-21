@@ -31,6 +31,7 @@ import {
   Mail,
   Inbox,
   Search,
+  ChevronRight,
 } from 'lucide-react';
 import { useCommunities } from '../../context/CommunityContext';
 import { useAuth } from '../../context/AuthContext';
@@ -60,6 +61,16 @@ type ManageSection = 'team' | 'requests' | 'settings' | 'logs' | 'mod_chat';
 
 const REACTION_EMOJIS = ['👍', '❤️', '🔥', '👏'];
 
+function formatMembersRu(count: number): string {
+  const n = Math.abs(count);
+  const mod100 = n % 100;
+  const mod10 = n % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} участников`;
+  if (mod10 === 1) return `${n} участник`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} участника`;
+  return `${n} участников`;
+}
+
 const FOLDER_PRESETS = [
   { name: 'Общение с клиентами', description: 'Вопросы клиентов, консультации и обратная связь' },
   { name: 'Поддержка', description: 'Помощь участникам и разбор обращений' },
@@ -75,7 +86,7 @@ const ROLE_LABELS: Record<CommunityRole, string> = {
 };
 
 export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
-  const { firebaseUser, menderPlus } = useAuth();
+  const { firebaseUser, profile, menderPlus } = useAuth();
   const {
     categories,
     selectedCommunity,
@@ -137,6 +148,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
 
   const [showFolderCreator, setShowFolderCreator] = useState(false);
   const [communityFoldersModalOpen, setCommunityFoldersModalOpen] = useState(false);
+  const folderBarRef = React.useRef<HTMLDivElement | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderDesc, setNewFolderDesc] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
@@ -202,6 +214,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     urls: string[];
     index: number;
   } | null>(null);
+  const [composerExpanded, setComposerExpanded] = useState(false);
   const clientModalEndRef = useRef<HTMLDivElement | null>(null);
   const staffInboxEndRef = useRef<HTMLDivElement | null>(null);
 
@@ -226,6 +239,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     setManageSection('team');
     setActiveFolderId('all');
     setPostFolderId('');
+    setCommunityFoldersModalOpen(false);
     setShowFolderCreator(false);
     setNewFolderName('');
     setNewFolderDesc('');
@@ -263,6 +277,15 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
     selectedFolders.forEach((f) => map.set(f.folderId, f));
     return map;
   }, [selectedFolders]);
+
+  useEffect(() => {
+    if (activeFolderId !== 'all' && activeFolderId !== 'unassigned' && !folderById.has(activeFolderId)) {
+      setActiveFolderId('all');
+    }
+    if (postFolderId && !folderById.has(postFolderId)) {
+      setPostFolderId('');
+    }
+  }, [activeFolderId, postFolderId, folderById]);
 
   const myRole: CommunityRole | undefined = selectedCommunity
     ? myRolesByCommunity[selectedCommunity.communityId] ||
@@ -691,23 +714,26 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
       )}
 
       {/* Community Cover & Summary */}
-      <div className="bg-white border border-[#ECEFF4] rounded-2xl overflow-hidden">
-        <div className="h-32 sm:h-40 bg-[#0077FF]/12 relative overflow-hidden">
+      <div className="bg-white border border-[#ECEFF4] rounded-2xl overflow-hidden shadow-xs">
+        <div className="h-24 sm:h-32 relative overflow-hidden bg-[#EBF3FF]">
           {selectedCommunity.coverUrl ? (
-            <img
-              src={selectedCommunity.coverUrl}
-              alt={selectedCommunity.name}
-              className="w-full h-full object-cover"
-            />
+            <>
+              <img
+                src={selectedCommunity.coverUrl}
+                alt={selectedCommunity.name}
+                className="w-full h-full object-cover"
+              />
+              <div className="absolute inset-0 bg-gradient-to-t from-black/45 via-black/10 to-transparent" />
+            </>
           ) : (
-            <div className="w-full h-full bg-gradient-to-r from-[#0077FF]/25 via-[#0077FF]/10 to-transparent" />
+            <div className="w-full h-full bg-gradient-to-br from-[#0077FF]/30 via-[#0077FF]/12 to-transparent" />
           )}
         </div>
 
-        <div className="p-4 sm:p-5 space-y-3.5">
-          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+        <div className="px-4 sm:px-5 pb-0 space-y-3.5">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 pt-1">
             <div className="flex items-end gap-3.5 min-w-0">
-              <div className="w-16 h-16 rounded-2xl bg-[#0077FF] text-white font-bold text-2xl flex items-center justify-center border-2 border-white shadow-sm -mt-10 relative z-10 overflow-hidden shrink-0">
+              <div className="w-16 h-16 sm:w-[72px] sm:h-[72px] rounded-2xl bg-[#0077FF] text-white font-extrabold text-2xl flex items-center justify-center ring-4 ring-[var(--panel)] shadow-md -mt-9 sm:-mt-10 relative z-10 overflow-hidden shrink-0">
                 {selectedCommunity.avatarUrl ? (
                   <img
                     src={selectedCommunity.avatarUrl}
@@ -719,20 +745,20 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                 )}
               </div>
 
-              <div className="min-w-0 pt-1">
+              <div className="min-w-0 pb-0.5 space-y-0.5">
                 <div className="flex items-center gap-1.5 flex-wrap">
-                  <h1 className="text-base sm:text-lg font-bold text-[#18191C] truncate">
+                  <h1 className="text-lg sm:text-xl font-extrabold text-[#18191C] truncate tracking-tight">
                     {selectedCommunity.name}
                   </h1>
                   {selectedCommunity.isVerified && (
                     <CheckCircle2
-                      className="w-4 h-4 text-[#0077FF] shrink-0"
+                      className="w-4.5 h-4.5 text-[#0077FF] shrink-0"
                       aria-label="Подтверждённое сообщество Mender"
                     />
                   )}
                 </div>
                 <div className="text-xs text-[#717B8C] flex items-center gap-1.5 flex-wrap">
-                  <span>@{selectedCommunity.handle}</span>
+                  <span className="font-medium text-[#0077FF]">@{selectedCommunity.handle}</span>
                   <span>·</span>
                   <span>{selectedCommunity.categoryName}</span>
                   <span>·</span>
@@ -742,7 +768,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                     ) : (
                       <Lock className="w-3.5 h-3.5" />
                     )}
-                    {selectedCommunity.membersCount} участников
+                    {formatMembersRu(selectedCommunity.membersCount)}
                   </span>
                 </div>
               </div>
@@ -851,29 +877,54 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                   </div>
                 )
               ) : (
-                <span className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] text-[#0077FF] text-xs font-semibold">
+                <span className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] text-[#0077FF] text-xs font-bold">
                   Вы владелец
                 </span>
+              )}
+
+              {isStaff && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setManageSection(isAdmin ? 'team' : 'logs');
+                    setShowManageModal(true);
+                  }}
+                  className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors inline-flex items-center gap-1.5 border ${
+                    showManageModal
+                      ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                      : 'bg-[#F7F8FA] text-[#18191C] border-[#ECEFF4] hover:border-[#0077FF]'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5 text-[#0077FF]" />
+                  <span>Управление</span>
+                  {isAdmin && pendingJoinRequests.length > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
+                      {pendingJoinRequests.length}
+                    </span>
+                  )}
+                </button>
               )}
             </div>
           </div>
 
           {selectedCommunity.description && (
-            <p className="text-xs text-[#18191C] leading-relaxed">{selectedCommunity.description}</p>
+            <p className="text-xs sm:text-sm text-[#18191C] leading-relaxed">
+              {selectedCommunity.description}
+            </p>
           )}
 
           {/* Linked Chat or Channel */}
           {selectedCommunity.linkedChatId ? (
-            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-gradient-to-r from-[#0077FF]/10 via-[#0077FF]/5 to-transparent border border-[#0077FF]/20 flex-wrap">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-7 h-7 rounded-lg bg-[#0077FF] text-white flex items-center justify-center shrink-0">
+            <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 flex-wrap">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-[#0077FF] text-white flex items-center justify-center shrink-0">
                   <MessageSquare className="w-4 h-4" />
                 </div>
                 <div className="min-w-0">
                   <div className="text-xs font-bold text-[#18191C] truncate">
                     {selectedCommunity.linkedChatType === 'channel' ? 'Официальный канал' : 'Чат сообщества'}: {selectedCommunity.linkedChatTitle || 'Беседа участников'}
                   </div>
-                  <div className="text-[10px] text-[#717B8C]">
+                  <div className="text-[11px] text-[#717B8C]">
                     Общайтесь с участниками и авторами в реальном времени
                   </div>
                 </div>
@@ -891,10 +942,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
               </button>
             </div>
           ) : isAdmin ? (
-            <div className="flex items-center justify-between gap-2 p-2 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4] text-xs">
+            <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#ECEFF4] text-xs">
               <div className="flex items-center gap-2 min-w-0 text-[#717B8C]">
                 <Link2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
-                <span className="truncate">К сообществу пока не подключён групповой чат или канал</span>
+                <span className="truncate">Чат или канал ещё не подключён</span>
               </div>
               <button
                 type="button"
@@ -902,80 +953,60 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                   setManageSection('settings');
                   setShowManageModal(true);
                 }}
-                className="px-2.5 py-1 rounded-lg bg-white border border-[#0077FF]/30 text-[#0077FF] hover:bg-[#0077FF] hover:text-white text-[11px] font-semibold cursor-pointer shrink-0 transition-colors"
+                className="px-2.5 py-1 rounded-lg bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-bold cursor-pointer shrink-0 transition-colors"
               >
-                Подключить чат/канал
+                Подключить
               </button>
             </div>
           ) : null}
 
-          {/* Navigation Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pt-2 border-t border-[#ECEFF4]">
+          {/* Integrated Underline Navigation Tabs */}
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar border-t border-[#ECEFF4] pt-1 -mx-4 px-4 sm:-mx-5 sm:px-5">
             {[
               { id: 'feed', label: 'Лента' },
               { id: 'announcements', label: 'Объявления' },
               { id: 'rules', label: 'Правила' },
               { id: 'members', label: `Участники (${selectedCommunity.membersCount})` },
-            ].map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id as PageTab)}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
-                  tab === item.id
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
-                }`}
-              >
-                {item.label}
-              </button>
-            ))}
+            ].map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id as PageTab)}
+                  className={`relative px-3.5 py-2.5 text-xs font-semibold shrink-0 cursor-pointer transition-colors whitespace-nowrap ${
+                    active
+                      ? 'text-[#0077FF]'
+                      : 'text-[#717B8C] hover:text-[#18191C]'
+                  }`}
+                >
+                  {item.label}
+                  {active && (
+                    <span className="absolute left-3 right-3 bottom-0 h-0.5 rounded-full bg-[#0077FF]" />
+                  )}
+                </button>
+              );
+            })}
 
             {canManageClientInbox && (
               <button
                 type="button"
                 onClick={() => setTab('client_messages')}
-                className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
+                className={`relative px-3.5 py-2.5 text-xs font-semibold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5 whitespace-nowrap ${
                   tab === 'client_messages'
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+                    ? 'text-[#0077FF]'
+                    : 'text-[#717B8C] hover:text-[#18191C]'
                 }`}
               >
                 <Inbox className="w-3.5 h-3.5" />
                 <span>Сообщения клиентов</span>
                 {staffInboxUnreadTotal > 0 && (
-                  <span
-                    className={`px-1.5 py-0.5 rounded-full text-[10px] leading-none font-bold ${
-                      tab === 'client_messages'
-                        ? 'bg-white text-[#0077FF]'
-                        : 'bg-[#0077FF] text-white'
-                    }`}
-                  >
+                  <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
                     {staffInboxUnreadTotal}
                   </span>
                 )}
-              </button>
-            )}
-
-            {isStaff && (
-              <button
-                type="button"
-                onClick={() => {
-                  setManageSection(isAdmin ? 'team' : 'logs');
-                  setShowManageModal(true);
-                }}
-                className={`ml-auto px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1.5 ${
-                  showManageModal
-                    ? 'bg-[#0077FF] text-white'
-                    : 'bg-[#EBF3FF] text-[#0077FF] hover:bg-[#DCEBFF]'
-                }`}
-              >
-                <Settings className="w-3.5 h-3.5" />
-                <span>Управление</span>
-                {isAdmin && pendingJoinRequests.length > 0 && (
-                  <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] leading-none font-bold">
-                    {pendingJoinRequests.length}
-                  </span>
+                {tab === 'client_messages' && (
+                  <span className="absolute left-3 right-3 bottom-0 h-0.5 rounded-full bg-[#0077FF]" />
                 )}
               </button>
             )}
@@ -986,44 +1017,45 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
       {/* TAB: FEED or ANNOUNCEMENTS */}
       {(tab === 'feed' || tab === 'announcements') && (
         <div className="space-y-3">
-          {/* Истории и Актуальное сообщества */}
+          {/* Единая карточка: Истории и Актуальное сообщества */}
           {tab === 'feed' && (
-            <div className="space-y-2.5">
+            <div className="bg-white border border-[#ECEFF4] rounded-2xl p-4 shadow-xs space-y-4">
               <StoriesStrip
                 ownerType="community"
                 ownerId={selectedCommunity.communityId}
                 ownerName={selectedCommunity.name}
                 canPublish={Boolean(isOwner)}
                 title="Истории сообщества"
+                embedded
               />
-              <HighlightsStrip
-                ownerType="community"
-                ownerId={selectedCommunity.communityId}
-                ownerName={selectedCommunity.name}
-                canEdit={Boolean(isOwner)}
-              />
+              <div className="border-t border-[#ECEFF4] pt-3.5">
+                <HighlightsStrip
+                  ownerType="community"
+                  ownerId={selectedCommunity.communityId}
+                  ownerName={selectedCommunity.name}
+                  canEdit={Boolean(isOwner)}
+                />
+              </div>
             </div>
           )}
 
           {/* Community Folders Bar */}
           {(selectedFolders.length > 0 || isStaff) && (
-            <div className="bg-white border border-[#ECEFF4] rounded-2xl p-3 space-y-2.5">
+            <div ref={folderBarRef} className="bg-white border border-[#ECEFF4] rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-2.5">
               <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 text-xs font-bold text-[#18191C]">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#18191C]">
                   <Folder className="w-4 h-4 text-[#0077FF]" />
                   <span>Папки сообщества ({selectedFolders.length})</span>
                 </div>
                 <div className="flex items-center gap-1.5">
-                  {selectedFolders.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setCommunityFoldersModalOpen(true)}
-                      className="px-2.5 py-1 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                    >
-                      <Search className="w-3.5 h-3.5 text-[#0077FF]" />
-                      <span>Все / Поиск</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => setCommunityFoldersModalOpen(true)}
+                    className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[#18191C] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span>Подробнее</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
+                  </button>
                   {isStaff && (
                     <button
                       type="button"
@@ -1031,10 +1063,10 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                         setShowFolderCreator((v) => !v);
                         setFolderError(null);
                       }}
-                      className="px-2.5 py-1 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                     >
                       <FolderPlus className="w-3.5 h-3.5" />
-                      <span>{showFolderCreator ? 'Скрыть' : 'Новая папка'}</span>
+                      <span>{showFolderCreator ? 'Скрыть' : 'Новая'}</span>
                     </button>
                   )}
                 </div>
@@ -1047,7 +1079,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                   className={`px-3 py-1.5 rounded-xl text-xs font-semibold shrink-0 cursor-pointer transition-colors ${
                     activeFolderId === 'all'
                       ? 'bg-[#0077FF] text-white'
-                      : 'bg-[#F3F5F8] text-[#18191C] hover:bg-[#E9EDF3]'
+                      : 'bg-[#F3F5F8] text-[#18191C] hover:bg-[#EDEFEF]'
                   }`}
                 >
                   Все записи ({tabBasePosts.length})
@@ -1062,7 +1094,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                       className={`inline-flex items-center rounded-xl shrink-0 transition-colors ${
                         active
                           ? 'bg-[#0077FF] text-white'
-                          : 'bg-[#F3F5F8] text-[#18191C] hover:bg-[#E9EDF3]'
+                          : 'bg-[#F3F5F8] text-[#18191C] hover:bg-[#EDEFEF]'
                       }`}
                     >
                       <button
@@ -1182,173 +1214,269 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
             </div>
           )}
 
-          {tab === 'feed' && canPublish && (
-            <form
-              onSubmit={handlePublish}
-              className="bg-white border border-[#ECEFF4] rounded-2xl p-4 space-y-3"
-            >
-              <textarea
-                value={postContent}
-                onChange={(e) => setPostContent(e.target.value)}
-                rows={3}
-                maxLength={4000}
-                placeholder={
-                  selectedCommunity.preModerationEnabled && !isStaff
-                    ? 'Предложить запись (текст, фото/видео или опрос)…'
-                    : 'Написать текст или прикрепить фото, видео, опрос…'
-                }
-                className="v7-input text-xs resize-none"
-              />
+          {tab === 'feed' && canPublish && (() => {
+            const isOpen =
+              composerExpanded ||
+              Boolean(postContent.trim()) ||
+              Boolean(postFile) ||
+              showPollBuilder ||
+              postAsAnnouncement;
 
-              {selectedFolders.length > 0 && (
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] font-semibold text-[#717B8C] flex items-center gap-1">
-                    <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
-                    Папка:
-                  </span>
-                  <select
-                    value={postFolderId}
-                    onChange={(e) => setPostFolderId(e.target.value)}
-                    className="v7-input py-1 px-2.5 text-xs w-auto min-w-[180px]"
-                  >
-                    <option value="">Без папки (Общая лента)</option>
-                    {selectedFolders.map((f) => (
-                      <option key={f.folderId} value={f.folderId}>
-                        {f.name}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              {showPollBuilder && (
-                <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4] space-y-2">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-[#18191C]">Опрос к записи</span>
+            return (
+              <form
+                onSubmit={handlePublish}
+                className="bg-white border border-[#ECEFF4] rounded-2xl p-3.5 sm:p-4 shadow-xs space-y-3"
+              >
+                {!isOpen ? (
+                  <div className="flex items-center gap-2.5 flex-wrap sm:flex-nowrap">
                     <button
                       type="button"
-                      onClick={() => setShowPollBuilder(false)}
-                      className="text-xs text-[#717B8C] hover:text-[#18191C] cursor-pointer"
+                      onClick={() => setComposerExpanded(true)}
+                      className="flex-1 min-w-0 flex items-center gap-2.5 text-left cursor-pointer group"
                     >
-                      Убрать
+                      <Avatar
+                        src={profile?.avatarUrl}
+                        name={profile?.displayName || selectedCommunity.name}
+                        className="w-9 h-9 rounded-full shrink-0"
+                      />
+                      <span className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] group-hover:bg-[#EDEFEF] border border-[#ECEFF4] text-xs text-[#717B8C] truncate transition-colors">
+                        {selectedCommunity.preModerationEnabled && !isStaff
+                          ? 'Предложить запись…'
+                          : 'Что нового в сообществе?'}
+                      </span>
                     </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={pollQuestion}
-                    onChange={(e) => setPollQuestion(e.target.value)}
-                    placeholder="Вопрос опроса"
-                    className="v7-input text-xs"
-                  />
-                  {pollOptions.map((opt, idx) => (
-                    <input
-                      key={idx}
-                      type="text"
-                      value={opt}
-                      onChange={(e) => {
-                        const copy = [...pollOptions];
-                        copy[idx] = e.target.value;
-                        setPollOptions(copy);
-                      }}
-                      placeholder={`Вариант ${idx + 1}`}
-                      className="v7-input text-xs"
-                    />
-                  ))}
-                  <div className="flex items-center justify-between gap-2 pt-1">
-                    {pollOptions.length < 6 && (
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <label
+                        className="w-9 h-9 rounded-xl bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#ECEFF4] text-[#0077FF] flex items-center justify-center cursor-pointer transition-colors"
+                        title="Прикрепить фото или видео"
+                      >
+                        <ImagePlus className="w-4 h-4" />
+                        <input
+                          type="file"
+                          accept="image/*,video/*"
+                          className="hidden"
+                          onChange={(e) => {
+                            const f = e.target.files?.[0] || null;
+                            if (f) {
+                              setPostFile(f);
+                              setComposerExpanded(true);
+                            }
+                          }}
+                        />
+                      </label>
                       <button
                         type="button"
-                        onClick={() => setPollOptions((p) => [...p, ''])}
-                        className="text-xs font-semibold text-[#0077FF] cursor-pointer flex items-center gap-1"
+                        onClick={() => {
+                          setShowPollBuilder(true);
+                          setComposerExpanded(true);
+                        }}
+                        className="w-9 h-9 rounded-xl bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#ECEFF4] text-[#0077FF] flex items-center justify-center cursor-pointer transition-colors"
+                        title="Создать опрос"
                       >
-                        <Plus className="w-3.5 h-3.5" /> Добавить вариант
+                        <BarChart2 className="w-4 h-4" />
                       </button>
-                    )}
-                    <div className="flex items-center gap-2">
-                      <span className="text-[11px] text-[#717B8C]">Несколько ответов</span>
-                      <Toggle
-                        size="sm"
-                        checked={pollMultiple}
-                        ariaLabel="Несколько ответов в опросе"
-                        onChange={setPollMultiple}
-                      />
+                      {isStaff && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPostAsAnnouncement(true);
+                            setComposerExpanded(true);
+                          }}
+                          className="w-9 h-9 rounded-xl bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#ECEFF4] text-[#0077FF] flex items-center justify-center cursor-pointer transition-colors"
+                          title="Опубликовать объявление"
+                        >
+                          <Megaphone className="w-4 h-4" />
+                        </button>
+                      )}
                     </div>
                   </div>
-                </div>
-              )}
+                ) : (
+                  <>
+                    <div className="flex items-start gap-2.5">
+                      <Avatar
+                        src={profile?.avatarUrl}
+                        name={profile?.displayName || selectedCommunity.name}
+                        className="w-9 h-9 rounded-full shrink-0"
+                      />
+                      <textarea
+                        autoFocus
+                        value={postContent}
+                        onChange={(e) => setPostContent(e.target.value)}
+                        rows={3}
+                        maxLength={4000}
+                        placeholder={
+                          selectedCommunity.preModerationEnabled && !isStaff
+                            ? 'Предложить запись (текст, фото/видео или опрос)…'
+                            : 'Написать текст или прикрепить фото, видео, опрос…'
+                        }
+                        className="v7-input text-xs resize-none flex-1 min-w-0"
+                      />
+                    </div>
 
-              {postFile && (
-                <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-[#F3F5F8] text-xs">
-                  <span className="truncate">{postFile.name}</span>
-                  <button
-                    type="button"
-                    onClick={() => setPostFile(null)}
-                    className="text-red-600 cursor-pointer"
-                  >
-                    <X className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
+                    {selectedFolders.length > 0 && (
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-[11px] font-semibold text-[#717B8C] flex items-center gap-1">
+                          <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
+                          Папка:
+                        </span>
+                        <select
+                          value={postFolderId}
+                          onChange={(e) => setPostFolderId(e.target.value)}
+                          className="v7-input py-1 px-2.5 text-xs w-auto min-w-[180px]"
+                        >
+                          <option value="">Без папки (Общая лента)</option>
+                          {selectedFolders.map((f) => (
+                            <option key={f.folderId} value={f.folderId}>
+                              {f.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
 
-              {postError && <div className="text-xs text-red-600 font-medium">{postError}</div>}
+                    {showPollBuilder && (
+                      <div className="p-3 rounded-xl bg-[#F7F9FC] border border-[#ECEFF4] space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-xs font-bold text-[#18191C]">Опрос к записи</span>
+                          <button
+                            type="button"
+                            onClick={() => setShowPollBuilder(false)}
+                            className="text-xs text-[#717B8C] hover:text-[#18191C] cursor-pointer"
+                          >
+                            Убрать
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={pollQuestion}
+                          onChange={(e) => setPollQuestion(e.target.value)}
+                          placeholder="Вопрос опроса"
+                          className="v7-input text-xs"
+                        />
+                        {pollOptions.map((opt, idx) => (
+                          <input
+                            key={idx}
+                            type="text"
+                            value={opt}
+                            onChange={(e) => {
+                              const copy = [...pollOptions];
+                              copy[idx] = e.target.value;
+                              setPollOptions(copy);
+                            }}
+                            placeholder={`Вариант ${idx + 1}`}
+                            className="v7-input text-xs"
+                          />
+                        ))}
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          {pollOptions.length < 6 && (
+                            <button
+                              type="button"
+                              onClick={() => setPollOptions((p) => [...p, ''])}
+                              className="text-xs font-semibold text-[#0077FF] cursor-pointer flex items-center gap-1"
+                            >
+                              <Plus className="w-3.5 h-3.5" /> Добавить вариант
+                            </button>
+                          )}
+                          <div className="flex items-center gap-2">
+                            <span className="text-[11px] text-[#717B8C]">Несколько ответов</span>
+                            <Toggle
+                              size="sm"
+                              checked={pollMultiple}
+                              ariaLabel="Несколько ответов в опросе"
+                              onChange={setPollMultiple}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
 
-              <div className="flex items-center justify-between gap-2 flex-wrap">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <label className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-xs font-semibold text-[#18191C] flex items-center gap-1.5 cursor-pointer">
-                    <ImagePlus className="w-3.5 h-3.5 text-[#0077FF]" />
-                    <span>Медиа</span>
-                    <input
-                      type="file"
-                      accept="image/*,video/*"
-                      className="hidden"
-                      onChange={(e) => setPostFile(e.target.files?.[0] || null)}
-                    />
-                  </label>
+                    {postFile && (
+                      <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-[#F3F5F8] text-xs">
+                        <span className="truncate">{postFile.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => setPostFile(null)}
+                          className="text-red-600 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
 
-                  <button
-                    type="button"
-                    onClick={() => setShowPollBuilder((p) => !p)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                      showPollBuilder
-                        ? 'bg-[#EBF3FF] text-[#0077FF]'
-                        : 'bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C]'
-                    }`}
-                  >
-                    <BarChart2 className="w-3.5 h-3.5 text-[#0077FF]" />
-                    <span>Опрос</span>
-                  </button>
+                    {postError && <div className="text-xs text-red-600 font-medium">{postError}</div>}
 
-                  {isStaff && (
-                    <button
-                      type="button"
-                      onClick={() => setPostAsAnnouncement((p) => !p)}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
-                        postAsAnnouncement
-                          ? 'bg-[#EBF3FF] text-[#0077FF]'
-                          : 'bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C]'
-                      }`}
-                    >
-                      <Megaphone className="w-3.5 h-3.5 text-[#0077FF]" />
-                      <span>Объявление</span>
-                    </button>
-                  )}
-                </div>
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <label className="px-3 py-1.5 rounded-xl bg-[#F3F5F8] hover:bg-[#EDEFEF] text-xs font-semibold text-[#18191C] flex items-center gap-1.5 cursor-pointer">
+                          <ImagePlus className="w-3.5 h-3.5 text-[#0077FF]" />
+                          <span>Медиа</span>
+                          <input
+                            type="file"
+                            accept="image/*,video/*"
+                            className="hidden"
+                            onChange={(e) => setPostFile(e.target.files?.[0] || null)}
+                          />
+                        </label>
 
-                <button
-                  type="submit"
-                  disabled={postingBusy || (!postContent.trim() && !postFile && !showPollBuilder)}
-                  className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                >
-                  {postingBusy ? (
-                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  ) : (
-                    <Send className="w-3.5 h-3.5" />
-                  )}
-                  <span>Опубликовать</span>
-                </button>
-              </div>
-            </form>
-          )}
+                        <button
+                          type="button"
+                          onClick={() => setShowPollBuilder((p) => !p)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                            showPollBuilder
+                              ? 'bg-[#EBF3FF] text-[#0077FF]'
+                              : 'bg-[#F3F5F8] hover:bg-[#EDEFEF] text-[#18191C]'
+                          }`}
+                        >
+                          <BarChart2 className="w-3.5 h-3.5 text-[#0077FF]" />
+                          <span>Опрос</span>
+                        </button>
+
+                        {isStaff && (
+                          <button
+                            type="button"
+                            onClick={() => setPostAsAnnouncement((p) => !p)}
+                            className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer ${
+                              postAsAnnouncement
+                                ? 'bg-[#EBF3FF] text-[#0077FF]'
+                                : 'bg-[#F3F5F8] hover:bg-[#EDEFEF] text-[#18191C]'
+                            }`}
+                          >
+                            <Megaphone className="w-3.5 h-3.5 text-[#0077FF]" />
+                            <span>Объявление</span>
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        {!postContent.trim() && !postFile && !showPollBuilder && !postAsAnnouncement && (
+                          <button
+                            type="button"
+                            onClick={() => setComposerExpanded(false)}
+                            className="px-3 py-2 rounded-xl bg-[#F3F5F8] hover:bg-[#EDEFEF] text-xs font-semibold text-[#717B8C] cursor-pointer"
+                          >
+                            Свернуть
+                          </button>
+                        )}
+                        <button
+                          type="submit"
+                          disabled={postingBusy || (!postContent.trim() && !postFile && !showPollBuilder)}
+                          className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                        >
+                          {postingBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <Send className="w-3.5 h-3.5" />
+                          )}
+                          <span>Опубликовать</span>
+                        </button>
+                      </div>
+                    </div>
+                  </>
+                )}
+              </form>
+            );
+          })()}
 
           {/* Pre-moderation Queue Banner */}
           {isStaff && pendingModerationPosts.length > 0 && (
@@ -1364,12 +1492,40 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
           )}
 
           {visibleFeedPosts.length === 0 ? (
-            <div className="bg-white border border-[#ECEFF4] rounded-2xl p-6 text-center text-xs text-[#717B8C]">
-              {activeFolderId !== 'all'
-                ? 'В этой папке пока нет записей.'
-                : tab === 'announcements'
-                ? 'Важных объявлений пока нет.'
-                : 'Записей пока нет. Будьте первым!'}
+            <div className="bg-white border border-[#ECEFF4] rounded-2xl px-5 py-8 text-center shadow-xs space-y-2.5">
+              <div className="w-11 h-11 rounded-2xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center mx-auto">
+                {activeFolderId !== 'all' ? (
+                  <Folder className="w-5 h-5" />
+                ) : tab === 'announcements' ? (
+                  <Megaphone className="w-5 h-5" />
+                ) : (
+                  <MessageSquare className="w-5 h-5" />
+                )}
+              </div>
+              <div className="text-sm font-bold text-[#18191C]">
+                {activeFolderId !== 'all'
+                  ? 'В этой папке пока нет записей'
+                  : tab === 'announcements'
+                  ? 'Важных объявлений пока нет'
+                  : 'Записей пока нет'}
+              </div>
+              <p className="text-xs text-[#717B8C] max-w-xs mx-auto">
+                {activeFolderId !== 'all'
+                  ? 'Выберите другую папку или опубликуйте новую запись сюда.'
+                  : tab === 'announcements'
+                  ? 'Здесь будут закрепляться важные новости сообщества.'
+                  : 'Поделитесь первой новостью, фото или опросом с участниками.'}
+              </p>
+              {tab === 'feed' && canPublish && activeFolderId === 'all' && (
+                <button
+                  type="button"
+                  onClick={() => setComposerExpanded(true)}
+                  className="mt-1 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Написать запись</span>
+                </button>
+              )}
             </div>
           ) : (
             visibleFeedPosts.map((post) => {
@@ -3059,7 +3215,17 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
         }
         onSelect={id => handleSelectFolderFilter(id)}
         onClose={() => setCommunityFoldersModalOpen(false)}
-        onCreateNew={isStaff ? () => setShowFolderCreator(true) : undefined}
+        onCreateNew={
+          isStaff
+            ? () => {
+                setTab('feed');
+                setShowFolderCreator(true);
+                window.setTimeout(() => {
+                  folderBarRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }, 60);
+              }
+            : undefined
+        }
         createLabel="Новая папка"
         onDelete={isStaff ? id => void handleDeleteFolder(id) : undefined}
       />

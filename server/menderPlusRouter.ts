@@ -783,8 +783,8 @@ export async function handleMenderPlusRoute(params: {
     if (mediaType !== 'video' && mediaType !== 'image') {
       return jsonResp({ error: 'Поддерживаются только видеоролики и изображения' }, 400);
     }
-    if (!mediaUrl || mediaUrl.length > 800000) {
-      return jsonResp({ error: 'Медиафайл отсутствует или превышает лимит размера (800 КБ)' }, 400);
+    if (!mediaUrl || mediaUrl.length > 950000) {
+      return jsonResp({ error: 'Медиафайл не выбран или не удалось обработать источник' }, 400);
     }
 
     const userPub = await storage.getDoc(`users/${uid}`);
@@ -947,7 +947,7 @@ export async function handleMenderPlusRoute(params: {
 
 
     const items = rawItems
-      .filter((it: any) => it && typeof it === 'object' && typeof it.mediaUrl === 'string' && it.mediaUrl.length > 0 && it.mediaUrl.length <= 800000)
+      .filter((it: any) => it && typeof it === 'object' && typeof it.mediaUrl === 'string' && it.mediaUrl.length > 0 && it.mediaUrl.length <= 950000)
       .map((it: any, idx: number) => ({
         storyId: String(it.storyId || `item_${idx}_${nowMs}`).slice(0, 128),
         mediaType: it.mediaType === 'video' ? 'video' : 'image',

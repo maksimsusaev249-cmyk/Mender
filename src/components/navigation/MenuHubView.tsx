@@ -35,6 +35,7 @@ import {
   LayoutGrid,
   RefreshCw,
   Globe,
+  FolderLock,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
@@ -45,6 +46,13 @@ import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { VideoCard } from '../video/VideoCard';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
+import { RecordingsFolderModal } from '../calls/RecordingsFolderModal';
+import {
+  getRecordingsCount,
+  getRecordingsLockConfig,
+  getRecordingsLockLabel,
+  RecordingsLockMode,
+} from '../../utils/recordingsVault';
 
 type MenuSubSection = 'hub' | 'contacts' | 'favorites';
 type SearchCategory =
@@ -126,6 +134,11 @@ export const MenuHubView: React.FC = () => {
     'direct' | 'group' | 'channel' | null
   >(null);
   const [showQrScannerModal, setShowQrScannerModal] = useState(false);
+  const [showRecordingsModal, setShowRecordingsModal] = useState(false);
+  const [recordingsCount, setRecordingsCount] = useState(0);
+  const [recordingsLockMode, setRecordingsLockMode] = useState<RecordingsLockMode>(() =>
+    getRecordingsLockConfig(profile?.uid || '').mode
+  );
   const [upcomingNotice, setUpcomingNotice] = useState<string | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -137,6 +150,22 @@ export const MenuHubView: React.FC = () => {
   useEffect(() => {
     void refreshPageDataNow();
   }, [refreshPageDataNow]);
+
+  useEffect(() => {
+    const syncRecs = async () => {
+      const uid = profile?.uid || '';
+      setRecordingsLockMode(getRecordingsLockConfig(uid).mode);
+      setRecordingsCount(await getRecordingsCount(uid));
+    };
+    void syncRecs();
+    const onChanged = () => void syncRecs();
+    window.addEventListener('mender:recordings-changed', onChanged);
+    window.addEventListener('mender:recordings-lock-changed', onChanged);
+    return () => {
+      window.removeEventListener('mender:recordings-changed', onChanged);
+      window.removeEventListener('mender:recordings-lock-changed', onChanged);
+    };
+  }, [profile?.uid]);
 
   const isDark = themeMode === 'dark' || Boolean(privateData?.darkMode);
 
@@ -253,6 +282,18 @@ export const MenuHubView: React.FC = () => {
     setActiveTab('settings');
     setTimeout(() => {
       window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: target }));
+    }, 30);
+  };
+
+  const openProfileFolder = (folderId: string) => {
+    try {
+      sessionStorage.setItem('mender_pending_profile_folder', folderId);
+    } catch {
+      // ignore
+    }
+    setActiveTab('settings');
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('mender:open-profile-folder', { detail: folderId }));
     }, 30);
   };
 
@@ -630,26 +671,31 @@ export const MenuHubView: React.FC = () => {
                 </div>
               ) : (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {myProfileFolders.map(folder => (
-                    <div
-                      key={folder.folderId}
-                      onClick={() => openSettingsSection('profile')}
-                      className={`rounded-2xl border p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40 ${
-                        isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <Folder className="w-5 h-5 text-[#0077FF]" />
-                        <div>
-                          <div className="text-sm font-bold">{folder.name}</div>
-                          <div className="text-xs text-[#818C99]">
-                            Записей: {folder.postIds?.length || 0}
+                  {myProfileFolders.map(folder => {
+                    const liveCount = Array.isArray(folder.postIds)
+                      ? folder.postIds.filter(id => posts.some(p => p.postId === id)).length
+                      : 0;
+                    return (
+                      <div
+                        key={folder.folderId}
+                        onClick={() => openProfileFolder(folder.folderId)}
+                        className={`rounded-2xl border p-4 flex items-center justify-between gap-3 cursor-pointer hover:border-[#0077FF]/40 ${
+                          isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <Folder className="w-5 h-5 text-[#0077FF]" />
+                          <div>
+                            <div className="text-sm font-bold">{folder.name}</div>
+                            <div className="text-xs text-[#818C99]">
+                              Записей: {liveCount}
+                            </div>
                           </div>
                         </div>
+                        <ChevronRight className="w-4 h-4 text-[#818C99]" />
                       </div>
-                      <ChevronRight className="w-4 h-4 text-[#818C99]" />
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -701,6 +747,15 @@ export const MenuHubView: React.FC = () => {
           color: 'bg-[#F59E0B]/15 text-[#D97706]',
           meta: `${likedPostsList.length} записей`,
           onClick: () => setSubSection('favorites'),
+        },
+        {
+          id: 'recordings_folder',
+          title: 'Папка записей',
+          subtitle: 'Сохранённые записи звонков и защита паролем',
+          icon: FolderLock,
+          color: 'bg-[#8B5CF6]/15 text-[#8B5CF6]',
+          meta: `${recordingsCount} зап. · ${getRecordingsLockLabel(recordingsLockMode)}`,
+          onClick: () => setShowRecordingsModal(true),
         },
       ],
     },
@@ -1414,6 +1469,24 @@ export const MenuHubView: React.FC = () => {
       {showQrScannerModal && (
         <QrLinkScannerModal onClose={() => setShowQrScannerModal(false)} />
       )}
+
+      <RecordingsFolderModal
+        open={showRecordingsModal}
+        onClose={() => setShowRecordingsModal(false)}
+        onOpenAccountPasswordSettings={() => {
+          try {
+            sessionStorage.setItem('mender_pending_settings_section', 'password_2fa');
+          } catch {
+            // ignore
+          }
+          setActiveTab('settings');
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('mender:profile-section', { detail: 'password_2fa' })
+            );
+          }, 30);
+        }}
+      />
     </div>
   );
 };

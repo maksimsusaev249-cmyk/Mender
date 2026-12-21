@@ -48,20 +48,28 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
   emptyText = 'Папок пока нет',
 }) => {
   const [query, setQuery] = useState('');
+  const onCloseRef = React.useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
     setQuery('');
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        onClose();
+        onCloseRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose]);
+  }, [open]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -269,7 +277,7 @@ export const FolderPickerModal: React.FC<FolderPickerModalProps> = ({
                         className={`p-2 mr-1 rounded-lg cursor-pointer shrink-0 ${
                           isActive
                             ? 'text-white/80 hover:text-white hover:bg-white/15'
-                            : 'text-[#818C99] hover:text-rose-600 hover:bg-rose-50'
+                            : 'text-[#818C99] hover:text-[#E64646] hover:bg-[#FFEAEA]'
                         }`}
                       >
                         <Trash2 className="w-3.5 h-3.5" />

@@ -583,7 +583,7 @@ export function getSyncCachedMediaUrl(rawUrl?: string | null, mediaIdHint?: stri
 export async function uploadMediaFile(
   fileOrBlob: File | Blob,
   uid: string,
-  folder: 'avatars' | 'banners' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents' | 'communities',
+  folder: 'avatars' | 'banners' | 'messages' | 'posts' | 'voice' | 'video_circles' | 'wallpapers' | 'documents' | 'communities' | 'stories' | 'highlights',
   filename = 'media',
   maxDataUrlChars = 760000,
   precomputedDataUrl?: string
@@ -1253,6 +1253,145 @@ export async function uploadVideoWithProgress(
     onProgress(100);
     return `idb://${offlineKey}|${poster.slice(0, 250000)}`;
   }
+}
+
+/**
+ * Uploads video or image media of ANY size for Stories and Highlights («Актуальное»).
+ * Persists immediately to IndexedDB (`idb://`) and uploads to Firebase Storage with a stall-based
+ * watchdog (no fixed 6s cap while bytes flow) so huge videos upload & play with zero artificial limits.
+ */
+export async function uploadUnrestrictedMediaWithProgress(
+  file: File,
+  uid: string,
+  scope: 'stories' | 'highlights',
+  onProgress?: (percent: number) => void
+): Promise<{ url: string; mediaType: 'video' | 'image' }> {
+  const isVideo =
+    file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name);
+  const mediaType: 'video' | 'image' = isVideo ? 'video' : 'image';
+  const uidSafe = (uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const safeName = (file.name || (isVideo ? 'video.mp4' : 'image.jpg')).replace(/[^a-zA-Z0-9._-]/g, '_');
+  const uniqueId = `${scope}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const mediaKey = isVideo ? `offline_vid_${uniqueId}` : `offline_media_${uniqueId}`;
+  const storagePath = `mender_${scope}/${uidSafe}/${uniqueId}_${safeName}`;
+
+  onProgress?.(8);
+
+  const normalized = normalizePlayableBlob(file, file.type || (isVideo ? 'video/mp4' : 'image/jpeg'));
+  try {
+    memoryBlobUrlCache.set(mediaKey, URL.createObjectURL(normalized));
+  } catch {
+    // ignore URL creation error
+  }
+  await saveBlobToIdb(mediaKey, normalized);
+  onProgress?.(22);
+
+  if (isStorageAvailableNow()) {
+    try {
+      const storageRef = ref(storage, storagePath);
+      const uploadTask = uploadBytesResumable(
+        storageRef,
+        file,
+        file.type ? { contentType: file.type } : undefined
+      );
+
+      const downloadUrl = await new Promise<string>((resolve, reject) => {
+        let settled = false;
+        let receivedProgress = false;
+        let stallTimer: ReturnType<typeof setTimeout> | null = null;
+
+        const clearTimers = () => {
+          clearTimeout(firstByteTimer);
+          if (stallTimer) clearTimeout(stallTimer);
+        };
+
+        const bumpStallTimer = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => {
+            if (!settled) {
+              settled = true;
+              uploadTask.cancel();
+              reject(new Error('Storage upload stalled'));
+            }
+          }, 15000);
+        };
+
+        const firstByteTimer = setTimeout(() => {
+          if (!receivedProgress && uploadTask.snapshot.bytesTransferred === 0 && !settled) {
+            settled = true;
+            tripStorageCircuitBreaker();
+            uploadTask.cancel();
+            reject(new Error('Storage first-byte timeout'));
+          }
+        }, 1600);
+
+        bumpStallTimer();
+
+        uploadTask.on(
+          'state_changed',
+          snapshot => {
+            if (snapshot.bytesTransferred > 0) {
+              receivedProgress = true;
+              markStorageHealthy();
+              clearTimeout(firstByteTimer);
+            }
+            bumpStallTimer();
+            if (onProgress && snapshot.totalBytes > 0) {
+              const pct = Math.round((snapshot.bytesTransferred / snapshot.totalBytes) * 70) + 25;
+              onProgress(Math.min(95, pct));
+            }
+          },
+          err => {
+            clearTimers();
+            if (!settled) {
+              settled = true;
+              if (!receivedProgress) tripStorageCircuitBreaker();
+              reject(err);
+            }
+          },
+          async () => {
+            clearTimers();
+            if (settled) return;
+            settled = true;
+            markStorageHealthy();
+            try {
+              const url = await getDownloadURL(uploadTask.snapshot.ref);
+              resolve(url);
+            } catch (e) {
+              reject(e);
+            }
+          }
+        );
+      });
+
+      onProgress?.(100);
+      return { url: downloadUrl, mediaType };
+    } catch {
+      // Fall back smoothly to local IndexedDB reference + lightweight poster
+    }
+  }
+
+  onProgress?.(75);
+  if (!isVideo) {
+    if (file.size <= 350 * 1024) {
+      try {
+        const directData = await blobToDataUrl(file);
+        if (directData.length <= 500_000) {
+          onProgress?.(100);
+          return { url: directData, mediaType: 'image' };
+        }
+      } catch {
+        // continue
+      }
+    }
+    const thumb = await compressImageToDataUrl(file, 960, 0.78, 180_000);
+    onProgress?.(100);
+    return { url: `idb://${mediaKey}|${thumb}`, mediaType: 'image' };
+  }
+
+  const poster = await extractVideoPosterDataUrl(file, 540, 0.62);
+  onProgress?.(100);
+  return { url: `idb://${mediaKey}|${poster.slice(0, 120_000)}`, mediaType: 'video' };
 }
 
 /**

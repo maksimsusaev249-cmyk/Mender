@@ -18,6 +18,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { resolveApiUrl } from '../../utils/api';
+import {
+  getSyncCachedMediaUrl,
+  resolvePlayableMediaUrl,
+  uploadUnrestrictedMediaWithProgress,
+} from '../../utils/media';
 import type {
   StoryHighlight,
   StoryHighlightItem,
@@ -64,6 +69,118 @@ async function compressImageDataUrl(file: File, maxBytes = 600_000): Promise<str
   });
 }
 
+function useResolvedMediaSrc(rawUrl?: string | null): string {
+  const [resolved, setResolved] = useState<string>(() => getSyncCachedMediaUrl(rawUrl));
+
+  useEffect(() => {
+    if (!rawUrl) {
+      setResolved('');
+      return;
+    }
+    const syncVal = getSyncCachedMediaUrl(rawUrl);
+    if (syncVal && !syncVal.startsWith('data:image/') && !rawUrl.startsWith('idb://')) {
+      setResolved(syncVal);
+      return;
+    }
+    if (!rawUrl.startsWith('idb://') && !rawUrl.startsWith('data:video/')) {
+      setResolved(rawUrl);
+      return;
+    }
+    let active = true;
+    void resolvePlayableMediaUrl(rawUrl).then(url => {
+      if (active && url) setResolved(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [rawUrl]);
+
+  return resolved || (!rawUrl?.startsWith('idb://') ? rawUrl || '' : '');
+}
+
+function extractInlinePosterFromIdb(rawUrl?: string | null): string {
+  if (!rawUrl || !rawUrl.startsWith('idb://')) return '';
+  const pipe = rawUrl.indexOf('|');
+  if (pipe < 0) return '';
+  return rawUrl.slice(pipe + 1);
+}
+
+const ResolvedStoryMedia: React.FC<{
+  mediaUrl: string;
+  mediaType: 'image' | 'video';
+  alt?: string;
+  className?: string;
+  controls?: boolean;
+  autoPlay?: boolean;
+  muted?: boolean;
+}> = ({ mediaUrl, mediaType, alt = '', className = '', controls = false, autoPlay = false, muted = false }) => {
+  const src = useResolvedMediaSrc(mediaUrl);
+  const poster = useMemo(() => extractInlinePosterFromIdb(mediaUrl), [mediaUrl]);
+
+  if (!src && mediaType === 'video') {
+    return poster ? (
+      <img src={poster} alt={alt} className={className} />
+    ) : (
+      <div className={`flex items-center justify-center bg-black text-white/60 ${className}`}>
+        <Loader2 className="w-5 h-5 animate-spin" />
+      </div>
+    );
+  }
+
+  if (mediaType === 'video') {
+    return (
+      <video
+        key={src}
+        src={src}
+        poster={poster || undefined}
+        controls={controls}
+        autoPlay={autoPlay}
+        muted={muted}
+        playsInline
+        className={className}
+      />
+    );
+  }
+
+  return src ? <img src={src} alt={alt} className={className} /> : null;
+};
+
+const ResolvedHighlightThumb: React.FC<{
+  coverUrl?: string;
+  firstItem?: StoryHighlightItem;
+  title: string;
+  className?: string;
+  fallback: React.ReactNode;
+}> = ({ coverUrl, firstItem, title, className = '', fallback }) => {
+  const explicitUrl = coverUrl || '';
+  const fallbackPoster = extractInlinePosterFromIdb(firstItem?.mediaUrl);
+  const candidateUrl =
+    explicitUrl && (!explicitUrl.startsWith('idb://') || !firstItem || firstItem.mediaType === 'image')
+      ? explicitUrl
+      : fallbackPoster || (firstItem?.mediaType === 'image' ? firstItem.mediaUrl : '') || explicitUrl;
+
+  const isVideoCandidate =
+    Boolean(candidateUrl) &&
+    firstItem?.mediaType === 'video' &&
+    candidateUrl === firstItem.mediaUrl &&
+    !fallbackPoster;
+
+  const src = useResolvedMediaSrc(candidateUrl);
+
+  if (!candidateUrl || !src) {
+    if (fallbackPoster) {
+      return <img src={fallbackPoster} alt={title} className={className} />;
+    }
+    return <>{fallback}</>;
+  }
+
+  if (isVideoCandidate) {
+    return <video src={src} muted playsInline className={className} />;
+  }
+
+  return <img src={src} alt={title} className={className} />;
+};
+
 interface StoriesStripProps {
   ownerType?: StoryOwnerType;
   ownerId?: string;
@@ -71,6 +188,7 @@ interface StoriesStripProps {
   canPublish?: boolean;
   publishBlockedReason?: string;
   title?: string;
+  embedded?: boolean;
   className?: string;
 }
 
@@ -81,6 +199,7 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
   canPublish = true,
   publishBlockedReason,
   title = 'Истории',
+  embedded = false,
   className = '',
 }) => {
   const { profile, menderPlus, getSyncAuthHeader, refreshMenderPlusStatus } = useAuth();
@@ -100,6 +219,7 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
   const [mediaUrl, setMediaUrl] = useState('');
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [uploadingMediaPct, setUploadingMediaPct] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const [viewerGroupIdx, setViewerGroupIdx] = useState<number | null>(null);
@@ -178,21 +298,20 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
     e.target.value = '';
     if (!file) return;
     setErrorMsg(null);
-    const isVideo = file.type.startsWith('video/');
-    if (isVideo) {
-      if (file.size > 580_000) {
-        setErrorMsg(
-          'Размер видеоролика не должен превышать ~580 КБ (или вставьте короткую ссылку на видео).'
-        );
-        return;
-      }
-      const dataUrl = await readFileAsDataUrl(file);
-      setMediaType('video');
-      setMediaUrl(dataUrl);
-    } else {
-      const dataUrl = await compressImageDataUrl(file, 580_000);
-      setMediaType('image');
-      setMediaUrl(dataUrl);
+    setUploadingMediaPct(5);
+    try {
+      const result = await uploadUnrestrictedMediaWithProgress(
+        file,
+        profile?.uid || effectiveOwnerId || 'user',
+        'stories',
+        pct => setUploadingMediaPct(pct)
+      );
+      setMediaType(result.mediaType);
+      setMediaUrl(result.url);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Не удалось загрузить файл');
+    } finally {
+      setUploadingMediaPct(null);
     }
   };
 
@@ -271,7 +390,11 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
   const limitVideos = quota?.dailyVideoStoryLimit ?? menderPlus.dailyVideoStoryLimit;
 
   return (
-    <div className={`bg-white border border-[#E1E3E6] rounded-2xl p-4 shadow-xs space-y-3 ${className}`.trim()}>
+    <div
+      className={`${
+        embedded ? 'space-y-3' : 'bg-white border border-[#E1E3E6] rounded-2xl p-4 shadow-xs space-y-3'
+      } ${className}`.trim()}
+    >
       <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-2">
           <Film className="w-4 h-4 text-[#0077FF]" />
@@ -295,7 +418,7 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
             }}
             className="flex flex-col items-center gap-1.5 shrink-0 group cursor-pointer"
           >
-            <div className="w-14 h-14 rounded-full border-2 border-dashed border-[#0077FF] bg-[#EBF3FF]/60 group-hover:bg-[#EBF3FF] flex items-center justify-center text-[#0077FF] transition-colors">
+            <div className="w-14 h-14 rounded-full border-2 border-dashed border-[#0077FF] bg-[#EBF3FF] group-hover:bg-[#DCEBFF] flex items-center justify-center text-[#0077FF] transition-colors">
               <Plus className="w-5 h-5" />
             </div>
             <span className="text-[11px] font-semibold text-[#0077FF] max-w-[70px] truncate">
@@ -405,33 +528,38 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
               </button>
             </div>
 
-            <label className="block border-2 border-dashed border-[#D3D7DF] hover:border-[#0077FF] rounded-xl p-4 text-center cursor-pointer transition-colors">
+            <label className="block border-2 border-dashed border-[#E1E3E6] hover:border-[#0077FF] rounded-xl p-4 text-center cursor-pointer transition-colors">
               <input
                 type="file"
                 accept={mediaType === 'video' ? 'video/*' : 'image/*'}
                 onChange={handleFilePick}
+                disabled={uploadingMediaPct !== null}
                 className="hidden"
               />
               <span className="text-xs font-semibold text-[#0077FF]">
-                Выбрать {mediaType === 'video' ? 'видеофайл' : 'изображение'} с устройства
+                {uploadingMediaPct !== null
+                  ? `Обработка файла... ${uploadingMediaPct}%`
+                  : `Выбрать ${mediaType === 'video' ? 'видеофайл' : 'изображение'} с устройства (без ограничений)`}
               </span>
             </label>
 
             <input
               type="url"
-              value={mediaUrl.startsWith('data:') ? '' : mediaUrl}
+              value={mediaUrl.startsWith('data:') || mediaUrl.startsWith('idb://') ? '' : mediaUrl}
               onChange={e => setMediaUrl(e.target.value)}
               placeholder="Или вставьте прямую ссылку https://..."
-              className="w-full px-3 py-2 rounded-xl border border-[#DCE1E8] text-xs outline-none focus:border-[#0077FF]"
+              className="v7-input text-xs py-2"
             />
 
             {mediaUrl && (
               <div className="rounded-xl overflow-hidden bg-black/90 max-h-48 flex items-center justify-center">
-                {mediaType === 'video' ? (
-                  <video src={mediaUrl} controls className="max-h-48 w-full object-contain" />
-                ) : (
-                  <img src={mediaUrl} alt="Preview" className="max-h-48 object-contain" />
-                )}
+                <ResolvedStoryMedia
+                  mediaUrl={mediaUrl}
+                  mediaType={mediaType}
+                  alt="Preview"
+                  controls={mediaType === 'video'}
+                  className="max-h-48 w-full object-contain"
+                />
               </div>
             )}
 
@@ -441,11 +569,11 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
               value={caption}
               onChange={e => setCaption(e.target.value)}
               placeholder="Подпись к истории (необязательно)"
-              className="w-full px-3 py-2 rounded-xl border border-[#DCE1E8] text-xs outline-none focus:border-[#0077FF]"
+              className="v7-input text-xs py-2"
             />
 
             {errorMsg && (
-              <div className="px-3 py-2 rounded-xl bg-[#FFF1F0] border border-[#FECACA] text-xs font-semibold text-[#C62828]">
+              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-500/30 text-xs font-semibold text-[#E64646]">
                 {errorMsg}
               </div>
             )}
@@ -454,14 +582,14 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
               <button
                 type="button"
                 onClick={() => setShowComposer(false)}
-                className="px-4 py-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#19191A] cursor-pointer"
+                className="px-4 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EDEFEF] text-xs font-semibold text-[#19191A] cursor-pointer"
               >
                 Отмена
               </button>
               <button
                 type="submit"
-                disabled={submitting}
-                className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066DB] text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+                disabled={submitting || uploadingMediaPct !== null}
+                className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
               >
                 {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>Опубликовать</span>
@@ -532,21 +660,15 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
             </div>
 
             <div className="relative flex-1 bg-black flex items-center justify-center min-h-[320px]">
-              {activeStory.mediaType === 'video' ? (
-                <video
-                  key={activeStory.storyId}
-                  src={activeStory.mediaUrl}
-                  controls
-                  autoPlay
-                  className="max-h-[64vh] w-full object-contain"
-                />
-              ) : (
-                <img
-                  src={activeStory.mediaUrl}
-                  alt={activeStory.caption || 'Story'}
-                  className="max-h-[64vh] w-full object-contain"
-                />
-              )}
+              <ResolvedStoryMedia
+                key={activeStory.storyId}
+                mediaUrl={activeStory.mediaUrl}
+                mediaType={activeStory.mediaType === 'video' ? 'video' : 'image'}
+                alt={activeStory.caption || 'Story'}
+                controls={activeStory.mediaType === 'video'}
+                autoPlay={activeStory.mediaType === 'video'}
+                className="max-h-[64vh] w-full object-contain"
+              />
               {viewerStoryIdx > 0 && (
                 <button
                   type="button"
@@ -611,6 +733,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
   const [newItemType, setNewItemType] = useState<'image' | 'video'>('image');
   const [newItemCaption, setNewItemCaption] = useState('');
   const [saving, setSaving] = useState(false);
+  const [uploadingItemPct, setUploadingItemPct] = useState<number | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
   const [viewingHighlight, setViewingHighlight] = useState<StoryHighlight | null>(null);
@@ -668,34 +791,54 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    const url = await compressImageDataUrl(file, 400_000);
-    setCoverUrlInput(url);
+    setErr(null);
+    try {
+      const url = await compressImageDataUrl(file, 450_000);
+      setCoverUrlInput(url);
+    } catch {
+      const uploaded = await uploadUnrestrictedMediaWithProgress(
+        file,
+        profile?.uid || ownerId || 'user',
+        'highlights'
+      );
+      setCoverUrlInput(uploaded.url);
+    }
   };
 
   const handleAddStoryItemFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
+    const files = Array.from(e.target.files || []);
     e.target.value = '';
-    if (!file) return;
+    if (files.length === 0) return;
     setErr(null);
-    const isVideo = file.type.startsWith('video/');
-    if (isVideo && file.size > 580_000) {
-      setErr('Видео для подборки должно быть до ~580 КБ или указано по ссылке.');
-      return;
+    setUploadingItemPct(5);
+    try {
+      const addedItems: StoryHighlightItem[] = [];
+      for (let idx = 0; idx < files.length; idx += 1) {
+        const file = files[idx];
+        const uploaded = await uploadUnrestrictedMediaWithProgress(
+          file,
+          profile?.uid || ownerId || 'user',
+          'highlights',
+          pct => {
+            const overall = Math.round(((idx + pct / 100) / files.length) * 100);
+            setUploadingItemPct(overall);
+          }
+        );
+        addedItems.push({
+          storyId: `hl_item_${Date.now().toString(36)}_${idx}`,
+          mediaType: uploaded.mediaType,
+          mediaUrl: uploaded.url,
+          caption: newItemCaption.trim(),
+          createdAtMs: Date.now() + idx,
+        });
+      }
+      setItemsInput(prev => [...prev, ...addedItems]);
+      setNewItemCaption('');
+    } catch (uploadErr: any) {
+      setErr(uploadErr?.message || 'Не удалось обработать выбранный файл');
+    } finally {
+      setUploadingItemPct(null);
     }
-    const url = isVideo
-      ? await readFileAsDataUrl(file)
-      : await compressImageDataUrl(file, 500_000);
-    setItemsInput(prev => [
-      ...prev,
-      {
-        storyId: `hl_item_${Date.now().toString(36)}`,
-        mediaType: isVideo ? 'video' : 'image',
-        mediaUrl: url,
-        caption: newItemCaption.trim(),
-        createdAtMs: Date.now(),
-      },
-    ]);
-    setNewItemCaption('');
   };
 
   const handleAddItemByUrl = () => {
@@ -799,7 +942,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
             <button
               type="button"
               onClick={onOpenPrivacy}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[10px] font-semibold text-[#656565] cursor-pointer shrink-0"
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[10px] font-semibold text-[#656565] cursor-pointer shrink-0"
               title="Кто может смотреть Актуальное"
             >
               <Shield className="w-3 h-3 text-[#0077FF]" />
@@ -813,7 +956,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
             setHighlightQuery('');
             setShowAllModal(true);
           }}
-          className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+          className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
         >
           <span>Подробнее</span>
           <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
@@ -827,10 +970,10 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
             onClick={openCreateModal}
             className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer group"
           >
-            <div className="w-14 h-14 rounded-full border-2 border-dashed border-amber-400 bg-amber-50/70 group-hover:bg-amber-100/70 flex items-center justify-center text-amber-600 transition-colors">
+            <div className="w-14 h-14 rounded-full border-2 border-dashed border-amber-500 bg-[#F7F8FA] group-hover:bg-[#EDEFEF] flex items-center justify-center text-amber-500 transition-colors">
               <Plus className="w-5 h-5" />
             </div>
-            <span className="text-[11px] font-semibold text-amber-700 max-w-[70px] truncate">
+            <span className="text-[11px] font-semibold text-amber-500 max-w-[70px] truncate">
               Создать
             </span>
           </button>
@@ -859,17 +1002,17 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
               className="w-14 h-14 rounded-full p-[2px] border-2 border-amber-400 bg-white overflow-hidden cursor-pointer hover:scale-105 transition-transform"
               title={hl.title}
             >
-              {hl.coverUrl ? (
-                <img
-                  src={hl.coverUrl}
-                  alt={hl.title}
-                  className="w-full h-full rounded-full object-cover"
-                />
-              ) : (
-                <div className="w-full h-full rounded-full bg-amber-50 text-amber-600 flex items-center justify-center">
-                  <Star className="w-5 h-5" />
-                </div>
-              )}
+              <ResolvedHighlightThumb
+                coverUrl={hl.coverUrl}
+                firstItem={hl.items?.[0]}
+                title={hl.title}
+                className="w-full h-full rounded-full object-cover"
+                fallback={
+                  <div className="w-full h-full rounded-full bg-amber-50 text-amber-500 flex items-center justify-center">
+                    <Star className="w-5 h-5" />
+                  </div>
+                }
+              />
             </button>
             <div className="flex items-center gap-1 max-w-[78px]">
               <span className="text-[11px] font-medium text-[#19191A] truncate">{hl.title}</span>
@@ -1008,7 +1151,6 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
                     {filteredHighlights.map(hl => {
-                      const cover = hl.coverUrl || hl.items?.[0]?.mediaUrl || '';
                       return (
                         <div
                           key={hl.highlightId}
@@ -1022,17 +1164,17 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                             }}
                             className="relative aspect-[3/4] bg-[#19191A] overflow-hidden cursor-pointer group"
                           >
-                            {cover ? (
-                              <img
-                                src={cover}
-                                alt={hl.title}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex items-center justify-center bg-amber-50 text-amber-500">
-                                <Star className="w-8 h-8" />
-                              </div>
-                            )}
+                            <ResolvedHighlightThumb
+                              coverUrl={hl.coverUrl}
+                              firstItem={hl.items?.[0]}
+                              title={hl.title}
+                              className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              fallback={
+                                <div className="w-full h-full flex items-center justify-center bg-amber-50 text-amber-500">
+                                  <Star className="w-8 h-8" />
+                                </div>
+                              }
+                            />
                             <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/80 to-transparent text-left text-white">
                               <div className="text-xs font-bold truncate">{hl.title}</div>
                               <div className="text-[10px] text-white/80">
@@ -1053,7 +1195,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                               <button
                                 type="button"
                                 onClick={() => void handleDeleteHighlight(hl.highlightId)}
-                                className="p-1.5 rounded-lg text-[#818C99] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                className="p-1.5 rounded-lg text-[#818C99] hover:text-[#E64646] hover:bg-[#FFEAEA] cursor-pointer"
                                 title="Удалить подборку"
                               >
                                 <Trash2 className="w-3.5 h-3.5" />
@@ -1081,7 +1223,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
           <form
             onSubmit={handleSaveHighlight}
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-white rounded-2xl border border-[#E1E3E6] shadow-2xl p-5 space-y-3.5 max-h-[88vh] overflow-y-auto"
+            className="w-full max-w-md bg-white text-[#19191A] rounded-2xl border border-[#E1E3E6] shadow-2xl p-5 space-y-3.5 max-h-[88vh] overflow-y-auto"
           >
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-sm font-extrabold text-[#19191A]">
@@ -1090,7 +1232,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
               <button
                 type="button"
                 onClick={() => setShowEditor(false)}
-                className="w-8 h-8 rounded-full hover:bg-[#F0F2F5] flex items-center justify-center text-[#656565] cursor-pointer"
+                className="w-8 h-8 rounded-full hover:bg-[#EDEFEF] flex items-center justify-center text-[#656565] cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1104,28 +1246,32 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                 value={titleInput}
                 onChange={e => setTitleInput(e.target.value)}
                 placeholder="Например: Путешествия"
-                className="w-full px-3 py-2 rounded-xl border border-[#DCE1E8] text-xs outline-none focus:border-[#0077FF]"
+                className="v7-input text-xs py-2"
               />
             </div>
 
             <div className="space-y-1">
               <label className="text-[11px] font-bold text-[#656565]">Обложка</label>
               <div className="flex items-center gap-2">
-                <label className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold text-[#19191A] cursor-pointer shrink-0">
+                <label className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EDEFEF] text-xs font-semibold text-[#19191A] cursor-pointer shrink-0">
                   <input type="file" accept="image/*" onChange={handleCoverPick} className="hidden" />
                   <span>Загрузить</span>
                 </label>
                 <input
                   type="url"
-                  value={coverUrlInput.startsWith('data:') ? '' : coverUrlInput}
+                  value={
+                    coverUrlInput.startsWith('data:') || coverUrlInput.startsWith('idb://')
+                      ? ''
+                      : coverUrlInput
+                  }
                   onChange={e => setCoverUrlInput(e.target.value)}
                   placeholder="Или ссылка на обложку"
-                  className="flex-1 px-3 py-2 rounded-xl border border-[#DCE1E8] text-xs outline-none focus:border-[#0077FF]"
+                  className="v7-input flex-1 text-xs py-2"
                 />
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-[#ECEEF2] pt-3">
+            <div className="space-y-2 border-t border-[#E1E3E6] pt-3">
               <div className="text-[11px] font-bold text-[#656565]">
                 Истории в подборке ({itemsInput.length})
               </div>
@@ -1133,7 +1279,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                 <select
                   value={newItemType}
                   onChange={e => setNewItemType(e.target.value as 'image' | 'video')}
-                  className="px-2 py-1.5 rounded-lg border border-[#DCE1E8] text-xs"
+                  className="px-2.5 py-2 rounded-xl bg-[#F3F5F8] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
                 >
                   <option value="image">Фото</option>
                   <option value="video">Видео</option>
@@ -1143,26 +1289,37 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                   value={newItemUrl}
                   onChange={e => setNewItemUrl(e.target.value)}
                   placeholder="Ссылка на фото/видео"
-                  className="flex-1 px-2.5 py-1.5 rounded-lg border border-[#DCE1E8] text-xs outline-none"
+                  className="v7-input flex-1 text-xs py-2"
                 />
                 <button
                   type="button"
                   onClick={handleAddItemByUrl}
-                  className="px-2.5 py-1.5 rounded-lg bg-[#EBF3FF] text-[#0077FF] text-xs font-bold cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold cursor-pointer shrink-0"
                 >
                   +
                 </button>
               </div>
 
-              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-semibold cursor-pointer">
+              <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold cursor-pointer transition-colors">
                 <input
                   type="file"
+                  multiple
                   accept="image/*,video/*"
                   onChange={handleAddStoryItemFile}
+                  disabled={uploadingItemPct !== null}
                   className="hidden"
                 />
-                <Plus className="w-3.5 h-3.5" />
-                <span>Добавить файл с устройства</span>
+                {uploadingItemPct !== null ? (
+                  <>
+                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#0077FF]" />
+                    <span>Загрузка файла... {uploadingItemPct}%</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3.5 h-3.5 text-[#0077FF]" />
+                    <span>Добавить файл с устройства</span>
+                  </>
+                )}
               </label>
 
               {itemsInput.length > 0 && (
@@ -1172,11 +1329,12 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                       key={`${it.storyId}_${idx}`}
                       className="relative rounded-lg overflow-hidden border border-[#E1E3E6] h-16 bg-[#111]"
                     >
-                      {it.mediaType === 'video' ? (
-                        <video src={it.mediaUrl} className="w-full h-full object-cover" />
-                      ) : (
-                        <img src={it.mediaUrl} alt="" className="w-full h-full object-cover" />
-                      )}
+                      <ResolvedStoryMedia
+                        mediaUrl={it.mediaUrl}
+                        mediaType={it.mediaType === 'video' ? 'video' : 'image'}
+                        muted
+                        className="w-full h-full object-cover"
+                      />
                       <button
                         type="button"
                         onClick={() =>
@@ -1193,7 +1351,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
             </div>
 
             {err && (
-              <div className="px-3 py-2 rounded-xl bg-[#FFF1F0] border border-[#FECACA] text-xs font-semibold text-[#C62828]">
+              <div className="px-3 py-2 rounded-xl bg-rose-50 border border-rose-500/30 text-xs font-semibold text-[#E64646]">
                 {err}
               </div>
             )}
@@ -1214,14 +1372,14 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowEditor(false)}
-                  className="px-3 py-2 rounded-xl bg-[#F0F2F5] text-xs font-semibold text-[#19191A] cursor-pointer"
+                  className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#EDEFEF] text-xs font-semibold text-[#19191A] cursor-pointer"
                 >
                   Отмена
                 </button>
                 <button
                   type="submit"
-                  disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066DB] text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
+                  disabled={saving || uploadingItemPct !== null}
+                  className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1.5"
                 >
                   {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Сохранить</span>
@@ -1267,17 +1425,14 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                 <div className="text-xs text-white/60 p-6 text-center">
                   В этой подборке пока нет историй.
                 </div>
-              ) : viewingHighlight.items[viewingItemIdx]?.mediaType === 'video' ? (
-                <video
-                  src={viewingHighlight.items[viewingItemIdx].mediaUrl}
-                  controls
-                  autoPlay
-                  className="max-h-[64vh] w-full object-contain"
-                />
               ) : (
-                <img
-                  src={viewingHighlight.items[viewingItemIdx]?.mediaUrl}
+                <ResolvedStoryMedia
+                  key={`${viewingHighlight.highlightId}_${viewingItemIdx}`}
+                  mediaUrl={viewingHighlight.items[viewingItemIdx]?.mediaUrl || ''}
+                  mediaType={viewingHighlight.items[viewingItemIdx]?.mediaType === 'video' ? 'video' : 'image'}
                   alt={viewingHighlight.title}
+                  controls={viewingHighlight.items[viewingItemIdx]?.mediaType === 'video'}
+                  autoPlay={viewingHighlight.items[viewingItemIdx]?.mediaType === 'video'}
                   className="max-h-[64vh] w-full object-contain"
                 />
               )}

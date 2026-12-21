@@ -50,6 +50,8 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   const [selectedFolderId, setSelectedFolderId] = useState<string>(defaultFolderId);
   const [showNewFolderInput, setShowNewFolderInput] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [folderError, setFolderError] = useState<string | null>(null);
   const [mediaList, setMediaList] = useState<PreviewMedia[]>([]);
   const [mediaLayout, setMediaLayout] = useState<'carousel' | 'grid'>('carousel');
   const [previewSlideIndex, setPreviewSlideIndex] = useState(0);
@@ -58,6 +60,16 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   const [showStickerStudio, setShowStickerStudio] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setSelectedFolderId(defaultFolderId);
+  }, [defaultFolderId]);
+
+  useEffect(() => {
+    if (selectedFolderId && !myProfileFolders.some(f => f.folderId === selectedFolderId)) {
+      setSelectedFolderId('');
+    }
+  }, [selectedFolderId, myProfileFolders]);
 
   useEffect(() => {
     const triggerComposer = (mode: string) => {
@@ -121,11 +133,20 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
   };
 
   const handleQuickCreateFolder = async () => {
-    if (!newFolderName.trim()) return;
-    const id = await createProfileFolder(newFolderName.trim());
-    setSelectedFolderId(id);
-    setNewFolderName('');
-    setShowNewFolderInput(false);
+    const clean = newFolderName.trim();
+    if (!clean || creatingFolder) return;
+    setCreatingFolder(true);
+    setFolderError(null);
+    try {
+      const id = await createProfileFolder(clean);
+      setSelectedFolderId(id);
+      setNewFolderName('');
+      setShowNewFolderInput(false);
+    } catch (err: any) {
+      setFolderError(err?.message || 'Не удалось создать папку');
+    } finally {
+      setCreatingFolder(false);
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -256,21 +277,37 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
           </div>
 
           {showNewFolderInput && (
-            <div className="flex items-center gap-2 pt-1">
-              <input
-                type="text"
-                value={newFolderName}
-                onChange={e => setNewFolderName(e.target.value)}
-                placeholder="Название папки..."
-                className="v7-input text-xs py-1.5"
-              />
-              <button
-                type="button"
-                onClick={handleQuickCreateFolder}
-                className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
-              >
-                Создать
-              </button>
+            <div className="space-y-1.5 pt-1">
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={newFolderName}
+                  onChange={e => {
+                    setNewFolderName(e.target.value);
+                    if (folderError) setFolderError(null);
+                  }}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void handleQuickCreateFolder();
+                    }
+                  }}
+                  placeholder="Название папки..."
+                  className="v7-input text-xs py-1.5"
+                />
+                <button
+                  type="button"
+                  disabled={creatingFolder || !newFolderName.trim()}
+                  onClick={() => void handleQuickCreateFolder()}
+                  className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer shrink-0"
+                >
+                  {creatingFolder ? 'Создаём...' : 'Создать'}
+                </button>
+              </div>
+              {folderError && (
+                <div className="text-[11px] font-medium text-[#E64646]">{folderError}</div>
+              )}
             </div>
           )}
         </div>

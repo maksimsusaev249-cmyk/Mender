@@ -65,6 +65,16 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [newName, setNewName] = useState('');
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+
+  const onCloseRef = React.useRef(onClose);
+  const inspectFolderIdRef = React.useRef(inspectFolderId);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+  useEffect(() => {
+    inspectFolderIdRef.current = inspectFolderId;
+  }, [inspectFolderId]);
 
   useEffect(() => {
     if (!open) return;
@@ -72,20 +82,25 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
     setInspectFolderId(null);
     setShowCreateForm(false);
     setNewName('');
+    setCreateError(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
-        if (inspectFolderId) {
+        if (inspectFolderIdRef.current) {
           setInspectFolderId(null);
         } else {
-          onClose();
+          onCloseRef.current();
         }
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [open, onClose, inspectFolderId]);
+  }, [open]);
 
   const filteredFolders = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -97,6 +112,12 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
     () => (inspectFolderId && inspectFolderId !== 'all' ? folders.find(f => f.folderId === inspectFolderId) || null : null),
     [inspectFolderId, folders]
   );
+
+  useEffect(() => {
+    if (inspectFolderId && inspectFolderId !== 'all' && !inspectedFolder) {
+      setInspectFolderId(null);
+    }
+  }, [inspectFolderId, inspectedFolder]);
 
   const inspectedPosts = useMemo(() => {
     if (!inspectFolderId) return [];
@@ -112,10 +133,13 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
     const clean = newName.trim();
     if (!clean || creating) return;
     setCreating(true);
+    setCreateError(null);
     try {
       await onCreateFolder(clean);
       setNewName('');
       setShowCreateForm(false);
+    } catch (err: any) {
+      setCreateError(err?.message || 'Не удалось создать папку');
     } finally {
       setCreating(false);
     }
@@ -276,24 +300,32 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
               {showCreateForm && canEdit && onCreateFolder && (
                 <form
                   onSubmit={handleCreateSubmit}
-                  className="flex items-center gap-2 bg-[#F7F8FA] p-2.5 rounded-xl border border-[#E1E3E6]"
+                  className="space-y-2 bg-[#F7F8FA] p-2.5 rounded-xl border border-[#E1E3E6]"
                 >
-                  <input
-                    type="text"
-                    value={newName}
-                    onChange={e => setNewName(e.target.value)}
-                    placeholder="Название новой папки..."
-                    className="flex-1 bg-white border border-[#DCE1E6] rounded-lg px-3 py-2 text-xs text-[#19191A] placeholder-[#818C99] outline-none focus:border-[#0077FF]"
-                    autoFocus
-                    required
-                  />
-                  <button
-                    type="submit"
-                    disabled={creating}
-                    className="px-3.5 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
-                  >
-                    Создать
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newName}
+                      onChange={e => {
+                        setNewName(e.target.value);
+                        if (createError) setCreateError(null);
+                      }}
+                      placeholder="Название новой папки..."
+                      className="v7-input flex-1 text-xs py-2"
+                      autoFocus
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={creating}
+                      className="px-3.5 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0 disabled:opacity-60"
+                    >
+                      Создать
+                    </button>
+                  </div>
+                  {createError && (
+                    <div className="text-[11px] font-medium text-[#E64646]">{createError}</div>
+                  )}
                 </form>
               )}
 
@@ -410,7 +442,7 @@ export const ProfileFoldersModal: React.FC<ProfileFoldersModalProps> = ({
                           className={`p-2 mr-1.5 rounded-lg cursor-pointer shrink-0 ${
                             isActive
                               ? 'text-white/80 hover:text-white hover:bg-white/15'
-                              : 'text-[#818C99] hover:text-rose-600 hover:bg-rose-50'
+                              : 'text-[#818C99] hover:text-[#E64646] hover:bg-[#FFEAEA]'
                           }`}
                         >
                           <Trash2 className="w-4 h-4" />

@@ -1,10 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
-import { Phone, Video, PhoneIncoming, PhoneOutgoing, Users, X } from 'lucide-react';
+import {
+  Phone,
+  Video,
+  PhoneIncoming,
+  PhoneOutgoing,
+  Users,
+  X,
+  FolderLock,
+  KeyRound,
+  Disc,
+} from 'lucide-react';
 import { UserPublic } from '../../types';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
+import { RecordingsFolderModal } from './RecordingsFolderModal';
+import {
+  getRecordingsCount,
+  getRecordingsLockConfig,
+  getRecordingsLockLabel,
+  RecordingsLockMode,
+} from '../../utils/recordingsVault';
 
 export const CallsView: React.FC = () => {
   const {
@@ -14,9 +31,33 @@ export const CallsView: React.FC = () => {
     startCall,
     startDirectChatWithUser,
     refreshPageDataNow,
+    setActiveTab,
   } = useChat();
   const { profile, isUserBlocked } = useAuth();
   const [callError, setCallError] = useState<string | null>(null);
+  const [recordingsModalOpen, setRecordingsModalOpen] = useState(false);
+  const [recordingsModalTab, setRecordingsModalTab] = useState<'list' | 'security'>('list');
+  const [recordingsCount, setRecordingsCount] = useState(0);
+  const [recordingsLockMode, setRecordingsLockMode] = useState<RecordingsLockMode>(() =>
+    getRecordingsLockConfig(profile?.uid || '').mode
+  );
+
+  const syncRecordingsMeta = useCallback(async () => {
+    const uid = profile?.uid || '';
+    setRecordingsLockMode(getRecordingsLockConfig(uid).mode);
+    setRecordingsCount(await getRecordingsCount(uid));
+  }, [profile?.uid]);
+
+  useEffect(() => {
+    void syncRecordingsMeta();
+    const onChanged = () => void syncRecordingsMeta();
+    window.addEventListener('mender:recordings-changed', onChanged);
+    window.addEventListener('mender:recordings-lock-changed', onChanged);
+    return () => {
+      window.removeEventListener('mender:recordings-changed', onChanged);
+      window.removeEventListener('mender:recordings-lock-changed', onChanged);
+    };
+  }, [syncRecordingsMeta]);
 
   const { pullDistance, isPullRefreshing, pullJustUpdated, pullHandlers } = usePullToRefresh(() =>
     refreshPageDataNow({ force: true })
@@ -86,6 +127,54 @@ export const CallsView: React.FC = () => {
           <p className="text-xs text-[#818C99]">
             Аудио- и видеозвонки в реальном времени с демонстрацией экрана
           </p>
+        </div>
+
+        {/* Recordings Folder Quick Access */}
+        <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-[#0077FF]/12 text-[#0077FF] flex items-center justify-center shrink-0">
+              {recordingsLockMode === 'none' ? (
+                <Disc className="w-5 h-5" />
+              ) : (
+                <FolderLock className="w-5 h-5" />
+              )}
+            </div>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-sm font-bold text-[#19191A]">Папка записей</h3>
+                <span className="px-2 py-0.5 rounded-md bg-[#F3F5F8] border border-[#E1E3E6] text-[11px] font-semibold text-[#5C6672]">
+                  {recordingsCount} зап. · {getRecordingsLockLabel(recordingsLockMode)}
+                </span>
+              </div>
+              <p className="text-xs text-[#818C99] mt-0.5">
+                Все начатые записи звонков и диктофона автоматически сохраняются сюда
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setRecordingsModalTab('security');
+                setRecordingsModalOpen(true);
+              }}
+              className="px-3 py-2 rounded-xl bg-[#F3F5F8] hover:bg-[#EDEFEF] border border-[#E1E3E6] text-xs font-semibold text-[#19191A] flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-3.5 h-3.5 text-[#0077FF]" />
+              <span>Пароль</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRecordingsModalTab('list');
+                setRecordingsModalOpen(true);
+              }}
+              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
+            >
+              Открыть
+            </button>
+          </div>
         </div>
 
         {callError && (
@@ -204,6 +293,25 @@ export const CallsView: React.FC = () => {
           )}
         </div>
       </div>
+
+      <RecordingsFolderModal
+        open={recordingsModalOpen}
+        onClose={() => setRecordingsModalOpen(false)}
+        initialTab={recordingsModalTab}
+        onOpenAccountPasswordSettings={() => {
+          try {
+            sessionStorage.setItem('mender_pending_settings_section', 'password_2fa');
+          } catch {
+            // ignore
+          }
+          setActiveTab('settings');
+          window.setTimeout(() => {
+            window.dispatchEvent(
+              new CustomEvent('mender:profile-section', { detail: 'password_2fa' })
+            );
+          }, 30);
+        }}
+      />
     </div>
   );
 };

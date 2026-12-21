@@ -69,7 +69,14 @@ import {
   Star,
   Clapperboard,
   Bookmark,
+  FolderLock,
 } from 'lucide-react';
+import { RecordingsFolderModal } from '../calls/RecordingsFolderModal';
+import {
+  getRecordingsLockConfig,
+  getRecordingsLockLabel,
+  RecordingsLockMode,
+} from '../../utils/recordingsVault';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { MenderPlusSettingsPanel } from './MenderPlusSettingsPanel';
 import { HighlightsStrip } from '../stories/StoriesAndHighlights';
@@ -279,9 +286,22 @@ export const SettingsView: React.FC = () => {
   const [windowsDownloadProgress, setWindowsDownloadProgress] =
     useState<WindowsInstallProgress | null>(null);
   const [showNetworkMenuModal, setShowNetworkMenuModal] = useState(false);
+  const [recordingsFolderModalOpen, setRecordingsFolderModalOpen] = useState(false);
+  const [recordingsLockMode, setRecordingsLockMode] = useState<RecordingsLockMode>(() =>
+    getRecordingsLockConfig(profile?.uid || '').mode
+  );
   const [networkSelection, setNetworkSelection] = useState<NetworkSelectionState>(() =>
     getSavedNetworkSelection()
   );
+
+  useEffect(() => {
+    const syncRecLock = () => {
+      setRecordingsLockMode(getRecordingsLockConfig(profile?.uid || '').mode);
+    };
+    syncRecLock();
+    window.addEventListener('mender:recordings-lock-changed', syncRecLock);
+    return () => window.removeEventListener('mender:recordings-lock-changed', syncRecLock);
+  }, [profile?.uid]);
   const [serverOriginBusy, setServerOriginBusy] = useState(false);
   const [serverOriginNotice, setServerOriginNotice] = useState<string | null>(null);
   const [googleConnecting, setGoogleConnecting] = useState(false);
@@ -449,6 +469,12 @@ export const SettingsView: React.FC = () => {
         setSettingsSubTab('sessions');
         setShowNetworkMenuModal(true);
       }
+      const pendingProfileFolder = sessionStorage.getItem('mender_pending_profile_folder');
+      if (pendingProfileFolder) {
+        sessionStorage.removeItem('mender_pending_profile_folder');
+        setSection('profile');
+        setSelectedFolderId(pendingProfileFolder);
+      }
     } catch {
       // ignore
     }
@@ -456,6 +482,13 @@ export const SettingsView: React.FC = () => {
     const handler = (e: Event) => {
       const custom = e as CustomEvent<string>;
       applySectionTarget(custom.detail);
+    };
+    const openProfileFolderHandler = (e: Event) => {
+      const custom = e as CustomEvent<string>;
+      setSection('profile');
+      if (custom.detail) {
+        setSelectedFolderId(custom.detail);
+      }
     };
     const openMobileNavMenuHandler = () => {
       setSection('settings');
@@ -472,11 +505,13 @@ export const SettingsView: React.FC = () => {
       setNetworkSelection(getSavedNetworkSelection());
     };
     window.addEventListener('mender:profile-section', handler);
+    window.addEventListener('mender:open-profile-folder', openProfileFolderHandler);
     window.addEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
     window.addEventListener('mender:open-network-menu', openNetworkMenuHandler);
     window.addEventListener('mender:network-selection-changed', syncNetworkSelectionHandler);
     return () => {
       window.removeEventListener('mender:profile-section', handler);
+      window.removeEventListener('mender:open-profile-folder', openProfileFolderHandler);
       window.removeEventListener('mender:open-mobile-nav-menu', openMobileNavMenuHandler);
       window.removeEventListener('mender:open-network-menu', openNetworkMenuHandler);
       window.removeEventListener('mender:network-selection-changed', syncNetworkSelectionHandler);
@@ -550,6 +585,8 @@ export const SettingsView: React.FC = () => {
   // Папки в профиле
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [newFolderName, setNewFolderName] = useState('');
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
   const [showCreateFolderForm, setShowCreateFolderForm] = useState(false);
   const [allProfileFoldersModalOpen, setAllProfileFoldersModalOpen] = useState(false);
   const [contentPrivacyModalTarget, setContentPrivacyModalTarget] = useState<'highlights' | 'folders' | null>(null);
@@ -706,6 +743,16 @@ export const SettingsView: React.FC = () => {
   const likedPosts = posts.filter(p => Boolean(postLikesByMe[p.postId]));
   const baseProfilePosts = profileTab === 'my_posts' ? myPosts : likedPosts;
   const activeFolder = myProfileFolders.find(f => f.folderId === selectedFolderId);
+
+  useEffect(() => {
+    if (
+      selectedFolderId !== 'all' &&
+      !myProfileFolders.some(f => f.folderId === selectedFolderId)
+    ) {
+      setSelectedFolderId('all');
+    }
+  }, [selectedFolderId, myProfileFolders]);
+
   const displayedProfilePosts =
     selectedFolderId === 'all' || !activeFolder
       ? baseProfilePosts
@@ -921,11 +968,20 @@ export const SettingsView: React.FC = () => {
 
   const handleCreateFolderSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newFolderName.trim()) return;
-    const createdId = await createProfileFolder(newFolderName.trim());
-    setNewFolderName('');
-    setShowCreateFolderForm(false);
-    setSelectedFolderId(createdId);
+    const clean = newFolderName.trim();
+    if (!clean || creatingFolder) return;
+    setCreatingFolder(true);
+    setNewFolderError(null);
+    try {
+      const createdId = await createProfileFolder(clean);
+      setNewFolderName('');
+      setShowCreateFolderForm(false);
+      setSelectedFolderId(createdId);
+    } catch (err: any) {
+      setNewFolderError(err?.message || 'Не удалось создать папку');
+    } finally {
+      setCreatingFolder(false);
+    }
   };
 
   const handleCreatePostInProfile = async (e: React.FormEvent) => {
@@ -1414,14 +1470,17 @@ export const SettingsView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setAllProfileFoldersModalOpen(true)}
-                    className="px-2.5 py-1.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <span>Подробнее</span>
                     <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
                   </button>
                   <button
                     type="button"
-                    onClick={() => setShowCreateFolderForm(!showCreateFolderForm)}
+                    onClick={() => {
+                      setShowCreateFolderForm(!showCreateFolderForm);
+                      setNewFolderError(null);
+                    }}
                     className="px-2.5 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
                   >
                     <FolderPlus className="w-3.5 h-3.5" />
@@ -1433,23 +1492,32 @@ export const SettingsView: React.FC = () => {
               {showCreateFolderForm && (
                 <form
                   onSubmit={handleCreateFolderSubmit}
-                  className="flex items-center gap-2 bg-[#F7F8FA] p-2.5 rounded-xl border border-[#E1E3E6]"
+                  className="space-y-2 bg-[#F7F8FA] p-2.5 rounded-xl border border-[#E1E3E6]"
                 >
-                  <input
-                    type="text"
-                    value={newFolderName}
-                    onChange={e => setNewFolderName(e.target.value)}
-                    placeholder="Название папки (например: Видео, Фото, Важное)..."
-                    className="v7-input text-xs py-2"
-                    autoFocus
-                    required
-                  />
-                  <button
-                    type="submit"
-                    className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
-                  >
-                    Создать
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="text"
+                      value={newFolderName}
+                      onChange={e => {
+                        setNewFolderName(e.target.value);
+                        if (newFolderError) setNewFolderError(null);
+                      }}
+                      placeholder="Название папки (например: Видео, Фото, Важное)..."
+                      className="v7-input text-xs py-2"
+                      autoFocus
+                      required
+                    />
+                    <button
+                      type="submit"
+                      disabled={creatingFolder}
+                      className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer shrink-0"
+                    >
+                      {creatingFolder ? 'Создаём...' : 'Создать'}
+                    </button>
+                  </div>
+                  {newFolderError && (
+                    <div className="text-[11px] font-medium text-[#E64646]">{newFolderError}</div>
+                  )}
                 </form>
               )}
 
@@ -1785,7 +1853,7 @@ export const SettingsView: React.FC = () => {
                                 folderPickerPostId === post.postId ? null : post.postId
                               )
                             }
-                            className="px-2.5 py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-xs font-medium text-[#2C3138] flex items-center gap-1 cursor-pointer transition-colors"
+                            className="px-2.5 py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#EDEFEF] text-xs font-medium text-[#2C3138] flex items-center gap-1 cursor-pointer transition-colors"
                             title="Добавить или убрать из папки профиля"
                           >
                             <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
@@ -1801,7 +1869,7 @@ export const SettingsView: React.FC = () => {
                                   setEditingPostId(post.postId);
                                   setEditingPostText(post.content);
                                 }}
-                                className="p-2 rounded-lg text-[#818C99] hover:text-[#0077FF] hover:bg-[#F2F3F5] cursor-pointer"
+                                className="p-2 rounded-lg text-[#818C99] hover:text-[#0077FF] hover:bg-[#EDEFEF] cursor-pointer"
                                 title="Редактировать свою запись"
                               >
                                 <Pencil className="w-4 h-4" />
@@ -1809,7 +1877,7 @@ export const SettingsView: React.FC = () => {
                               <button
                                 type="button"
                                 onClick={() => deletePost(post.postId)}
-                                className="p-2 rounded-lg text-[#818C99] hover:text-[#E64646] hover:bg-red-50 cursor-pointer"
+                                className="p-2 rounded-lg text-[#818C99] hover:text-[#E64646] hover:bg-[#FFEAEA] cursor-pointer"
                                 title="Удалить свою запись"
                               >
                                 <Trash2 className="w-4 h-4" />
@@ -1827,7 +1895,7 @@ export const SettingsView: React.FC = () => {
                           </div>
                           {myProfileFolders.length === 0 ? (
                             <p className="text-xs text-[#818C99]">
-                              У вас ещё нет папок. Нажмите «+ Создать папку» выше!
+                              У вас ещё нет папок. Нажмите «Создать» в блоке «Папки публикаций» выше!
                             </p>
                           ) : (
                             <div className="flex flex-wrap gap-2">
@@ -1840,7 +1908,7 @@ export const SettingsView: React.FC = () => {
                                     onClick={() => togglePostInFolder(folder.folderId, post.postId)}
                                     className={`px-3 py-1 rounded-lg text-xs font-semibold flex items-center gap-1.5 cursor-pointer border ${
                                       inFolder
-                                        ? 'bg-[#E5EBF1] border-[#0077FF]/40 text-[#0077FF]'
+                                        ? 'bg-[#EBF3FF] border-[#0077FF]/40 text-[#0077FF]'
                                         : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
                                     }`}
                                   >
@@ -3990,6 +4058,14 @@ export const SettingsView: React.FC = () => {
                             />
                           );
                         })()}
+
+                        <SettingsMenuRow
+                          icon={<FolderLock className="w-4.5 h-4.5" />}
+                          title="Папка записей звонков"
+                          subtitle="Защита записей паролем аккаунта или отдельным паролем"
+                          value={getRecordingsLockLabel(recordingsLockMode)}
+                          onClick={() => setRecordingsFolderModalOpen(true)}
+                        />
                       </div>
                     </div>
 
@@ -6414,6 +6490,17 @@ export const SettingsView: React.FC = () => {
           }}
         />
       )}
+
+      <RecordingsFolderModal
+        open={recordingsFolderModalOpen}
+        onClose={() => setRecordingsFolderModalOpen(false)}
+        initialTab="security"
+        onOpenAccountPasswordSettings={() => {
+          setSection('settings');
+          setSettingsSubTab('password_2fa');
+          setSecuritySectionModal('password');
+        }}
+      />
     </div>
   );
 };

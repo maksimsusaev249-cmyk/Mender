@@ -3,7 +3,11 @@ import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { ScreenShareOptions } from '../../types';
 import { Toggle } from '../common/Toggle';
-import { saveBlobOnDesktopOrBrowser } from '../../utils/electron';
+import {
+  finalizeRecording,
+  RecordingMediaKind,
+  upsertRecording,
+} from '../../utils/recordingsVault';
 import {
   stopIncomingCallRingtone,
   unlockCallAudioPlayback,
@@ -113,6 +117,13 @@ export const CallModal: React.FC = () => {
   const callRecordDestRef = useRef<MediaStreamAudioDestinationNode | null>(null);
   const connectedAudioTrackIdsRef = useRef<Set<string>>(new Set());
   const callRecordMimeRef = useRef<string>('audio/webm');
+  const callRecordIdRef = useRef<string | null>(null);
+  const callRecordSecondsRef = useRef<number>(0);
+  const callRecordLastCheckpointRef = useRef<number>(0);
+  const callRecordTitleRef = useRef<string>('Запись звонка');
+  const callRecordPeerRef = useRef<string>('');
+  const callRecordKindRef = useRef<RecordingMediaKind>('audio');
+  const callRecordCreatedAtRef = useRef<number>(0);
   const [screenOptions, setScreenOptions] = useState<ScreenShareOptions>({
     surface: 'monitor',
     resolution: '1080p',
@@ -443,28 +454,91 @@ export const CallModal: React.FC = () => {
       }
       callRecorderRef.current = recorder;
 
+      const uid = profile?.uid || 'guest';
+      const nowMs = Date.now();
+      const targetPeerUid = isCaller ? activeCall?.calleeId : activeCall?.callerId;
+      const targetPeer = usersDirectory.find((u) => u.uid === targetPeerUid);
+      const peerLabel =
+        groupCallParticipants.length > 1
+          ? activeCall?.callerName || 'Групповой звонок'
+          : targetPeer?.displayName || activeCall?.callerName || 'Собеседник';
+      const kind: RecordingMediaKind = videoTrack
+        ? isScreenSharing || remoteScreenSharing
+          ? 'screen'
+          : 'video'
+        : 'audio';
+      const dateStr = new Date(nowMs).toLocaleString('ru-RU', {
+        day: '2-digit',
+        month: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+      const recTitle = `Звонок: ${peerLabel} · ${dateStr}`;
+      const recordId = `callrec_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+
+      callRecordIdRef.current = recordId;
+      callRecordSecondsRef.current = 0;
+      callRecordLastCheckpointRef.current = nowMs;
+      callRecordTitleRef.current = recTitle;
+      callRecordPeerRef.current = peerLabel;
+      callRecordKindRef.current = kind;
+      callRecordCreatedAtRef.current = nowMs;
+
+      // Immediately register started recording in the Recordings Folder
+      void upsertRecording({
+        id: recordId,
+        uid,
+        title: recTitle,
+        source: 'call',
+        mediaKind: kind,
+        peerName: peerLabel,
+        mimeType: callRecordMimeRef.current,
+        durationSeconds: 0,
+        sizeBytes: 0,
+        createdAtMs: nowMs,
+        updatedAtMs: nowMs,
+        status: 'recording',
+        blob: new Blob([], { type: callRecordMimeRef.current }),
+      });
+
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           callRecordChunksRef.current.push(ev.data);
+          const curMs = Date.now();
+          if (curMs - callRecordLastCheckpointRef.current >= 3000 && callRecordIdRef.current) {
+            callRecordLastCheckpointRef.current = curMs;
+            const partialMime = recorder.mimeType || callRecordMimeRef.current || 'audio/webm';
+            const partialBlob = new Blob(callRecordChunksRef.current, { type: partialMime });
+            void upsertRecording({
+              id: callRecordIdRef.current,
+              uid,
+              title: callRecordTitleRef.current,
+              source: 'call',
+              mediaKind: callRecordKindRef.current,
+              peerName: callRecordPeerRef.current,
+              mimeType: partialMime,
+              durationSeconds: callRecordSecondsRef.current,
+              sizeBytes: partialBlob.size,
+              createdAtMs: callRecordCreatedAtRef.current || curMs,
+              updatedAtMs: curMs,
+              status: 'recording',
+              blob: partialBlob,
+            });
+          }
         }
       };
 
       recorder.onstop = () => {
         const chunks = callRecordChunksRef.current;
+        const targetId = callRecordIdRef.current;
+        const dur = callRecordSecondsRef.current;
         callRecordChunksRef.current = [];
-        if (chunks.length > 0) {
+        callRecordIdRef.current = null;
+        if (targetId && chunks.length > 0) {
           const finalMime = recorder.mimeType || callRecordMimeRef.current || 'audio/webm';
           const blob = new Blob(chunks, { type: finalMime });
-          const ext = finalMime.includes('mp4') ? 'mp4' : 'webm';
-          const now = new Date();
-          const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
-            now.getDate()
-          ).padStart(2, '0')}_${String(now.getHours()).padStart(2, '0')}-${String(
-            now.getMinutes()
-          ).padStart(2, '0')}`;
-          const filename = `mender-call-${stamp}.${ext}`;
-          void saveBlobOnDesktopOrBrowser(blob, filename).then(() => {
-            setCallRecordNotice(`Запись сохранена: ${filename}`);
+          void finalizeRecording(targetId, blob, dur).then(() => {
+            setCallRecordNotice('Запись сохранена в «Папку записей»');
             window.setTimeout(() => setCallRecordNotice(null), 4500);
           });
         }
@@ -474,7 +548,8 @@ export const CallModal: React.FC = () => {
       setIsRecordingCall(true);
       setCallRecordSeconds(0);
       callRecordTimerRef.current = window.setInterval(() => {
-        setCallRecordSeconds((s) => s + 1);
+        callRecordSecondsRef.current += 1;
+        setCallRecordSeconds(callRecordSecondsRef.current);
       }, 1000);
     } catch {
       setCallRecordNotice('Не удалось запустить запись звонка.');
@@ -483,6 +558,15 @@ export const CallModal: React.FC = () => {
     }
   }, [
     isRecordingCall,
+    profile?.uid,
+    isCaller,
+    activeCall?.calleeId,
+    activeCall?.callerId,
+    activeCall?.callerName,
+    usersDirectory,
+    groupCallParticipants.length,
+    isScreenSharing,
+    remoteScreenSharing,
     localStream,
     localCameraStream,
     localScreenStream,

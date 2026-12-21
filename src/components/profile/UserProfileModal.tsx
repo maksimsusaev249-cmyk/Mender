@@ -100,6 +100,7 @@ export const UserProfileModal: React.FC = () => {
 
   useEffect(() => {
     setSelectedFolderId('all');
+    setFoldersPickerOpen(false);
     setConnectionsModalTab(null);
     setEditingCommentId(null);
     setEditingCommentText('');
@@ -133,6 +134,16 @@ export const UserProfileModal: React.FC = () => {
     viewedUserProfile,
   ]);
 
+  useEffect(() => {
+    if (!viewedUserProfile) return;
+    if (
+      selectedFolderId !== 'all' &&
+      !viewedUserFolders.some(f => f.folderId === selectedFolderId)
+    ) {
+      setSelectedFolderId('all');
+    }
+  }, [viewedUserProfile, selectedFolderId, viewedUserFolders]);
+
   if (!viewedUserProfile) return null;
 
   const isMe = profile?.uid === viewedUserProfile.uid;
@@ -164,6 +175,7 @@ export const UserProfileModal: React.FC = () => {
   const userPosts = isPrivateRestricted
     ? []
     : posts.filter(p => p.authorId === viewedUserProfile.uid);
+
   const activeFolder = canViewFolders
     ? viewedUserFolders.find(f => f.folderId === selectedFolderId)
     : undefined;
@@ -603,7 +615,7 @@ export const UserProfileModal: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setFoldersPickerOpen(true)}
-                      className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                      className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#EDEFEF] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
                     >
                       <span>Подробнее</span>
                       <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />

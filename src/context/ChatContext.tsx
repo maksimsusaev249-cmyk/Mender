@@ -603,6 +603,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [chatFolders, setChatFolders] = useState<ChatFolder[]>([]);
   const [unreadCountByChat, setUnreadCountByChat] = useState<Record<string, number>>({});
   const [myProfileFolders, setMyProfileFolders] = useState<ProfileFolder[]>([]);
+  const myProfileFoldersRef = useRef<ProfileFolder[]>([]);
+  useEffect(() => {
+    myProfileFoldersRef.current = myProfileFolders;
+  }, [myProfileFolders]);
   const [viewedUserProfile, setViewedUserProfile] = useState<UserPublic | null>(null);
   const [viewedUserFolders, setViewedUserFolders] = useState<ProfileFolder[]>([]);
 
@@ -1015,8 +1019,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       loadOfflineSnapshot<Record<string, Chat>>(`public_chats_${uid}`),
       loadOfflineSnapshot<Post[]>(`posts_${uid}`),
       loadOfflineSnapshot<ChatFolder[]>(`chat_folders_${uid}`),
+      loadOfflineSnapshot<ProfileFolder[]>(`profile_folders_${uid}`),
     ])
-      .then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap, chatFoldersSnap]) => {
+      .then(([uSnap, mSnap, ownSnap, peerSnap, memChatSnap, pubChatSnap, postSnap, chatFoldersSnap, profileFoldersSnap]) => {
         if (!active) return;
         if (uSnap?.length) setUsersDirectory(prev => (prev.length === 0 ? uSnap : prev));
         if (mSnap && Object.keys(mSnap).length > 0) {
@@ -1043,6 +1048,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const localFolders = readUidScopedStorageJson<ChatFolder[]>('mender_chat_folders', uid, []);
           if (localFolders.length > 0) {
             setChatFolders(prev => (prev.length === 0 ? localFolders : prev));
+          }
+        }
+        if (profileFoldersSnap?.length) {
+          setMyProfileFolders(prev => (prev.length === 0 ? profileFoldersSnap : prev));
+        } else {
+          const localProfileFolders = readUidScopedStorageJson<ProfileFolder[]>('mender_profile_folders', uid, []);
+          if (localProfileFolders.length > 0) {
+            setMyProfileFolders(prev => (prev.length === 0 ? localProfileFolders : prev));
           }
         }
         setHydratedSnapshotUid(uid);
@@ -1103,6 +1116,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     writeUidScopedStorageJson('mender_chat_folders', uid, chatFolders);
     void saveOfflineSnapshot(`chat_folders_${uid}`, sanitizeForSnapshot(chatFolders));
   }, [firebaseUser?.uid, hydratedSnapshotUid, chatFolders]);
+
+  useEffect(() => {
+    const uid = firebaseUser?.uid;
+    if (!uid || hydratedSnapshotUid !== uid) return;
+    writeUidScopedStorageJson('mender_profile_folders', uid, myProfileFolders);
+    void saveOfflineSnapshot(`profile_folders_${uid}`, sanitizeForSnapshot(myProfileFolders));
+  }, [firebaseUser?.uid, hydratedSnapshotUid, myProfileFolders]);
 
   useEffect(() => {
     activeCallRef.current = activeCall;
@@ -6954,19 +6974,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!cleanName) throw new Error('Введите название папки');
     const uid = firebaseUser.uid;
     const folderId = sanitizeId(`fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const optimisticFolder: ProfileFolder = {
+      folderId,
+      userId: uid,
+      name: cleanName,
+      postIds: [],
+      createdAt: { seconds: nowSec },
+      updatedAt: { seconds: nowSec },
+    };
+
+    const nextList = [...myProfileFoldersRef.current, optimisticFolder];
+    myProfileFoldersRef.current = nextList;
+    setMyProfileFolders(nextList);
 
     if (!hasCloudAuth) {
-      setMyProfileFolders(prev => [
-        ...prev,
-        {
-          folderId,
-          userId: uid,
-          name: cleanName,
-          postIds: [],
-          createdAt: { seconds: Math.floor(Date.now() / 1000) },
-          updatedAt: { seconds: Math.floor(Date.now() / 1000) },
-        },
-      ]);
       return folderId;
     }
 
@@ -6981,6 +7003,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       return folderId;
     } catch (err) {
+      const rolledBack = myProfileFoldersRef.current.filter(f => f.folderId !== folderId);
+      myProfileFoldersRef.current = rolledBack;
+      setMyProfileFolders(rolledBack);
       handleFirestoreError(err, OperationType.CREATE, `users/${uid}/profile_folders/${folderId}`);
       throw err;
     }
@@ -6989,11 +7014,16 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const deleteProfileFolder = async (folderId: string) => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
-    setMyProfileFolders(prev => prev.filter(f => f.folderId !== folderId));
+    const prevList = myProfileFoldersRef.current;
+    const nextList = prevList.filter(f => f.folderId !== folderId);
+    myProfileFoldersRef.current = nextList;
+    setMyProfileFolders(nextList);
     if (!hasCloudAuth) return;
     try {
       await deleteDoc(doc(db, 'users', uid, 'profile_folders', folderId));
     } catch (err) {
+      myProfileFoldersRef.current = prevList;
+      setMyProfileFolders(prevList);
       handleFirestoreError(err, OperationType.DELETE, `users/${uid}/profile_folders/${folderId}`);
     }
   };
@@ -7001,16 +7031,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const togglePostInFolder = async (folderId: string, postId: string) => {
     if (!firebaseUser) return;
     const uid = firebaseUser.uid;
-    const folder = myProfileFolders.find(f => f.folderId === folderId);
+    const prevList = myProfileFoldersRef.current;
+    const folder = prevList.find(f => f.folderId === folderId);
     if (!folder) return;
 
     const currentIds = Array.isArray(folder.postIds) ? folder.postIds : [];
     const exists = currentIds.includes(postId);
     const nextIds = exists ? currentIds.filter(id => id !== postId) : [...currentIds, postId];
 
-    setMyProfileFolders(prev =>
-      prev.map(f => (f.folderId === folderId ? { ...f, postIds: nextIds } : f))
+    const nextList = prevList.map(f =>
+      f.folderId === folderId
+        ? { ...f, postIds: nextIds, updatedAt: { seconds: Math.floor(Date.now() / 1000) } }
+        : f
     );
+    myProfileFoldersRef.current = nextList;
+    setMyProfileFolders(nextList);
     if (!hasCloudAuth) return;
 
     try {
@@ -7022,6 +7057,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         updatedAt: serverTimestamp(),
       });
     } catch (err) {
+      myProfileFoldersRef.current = prevList;
+      setMyProfileFolders(prevList);
       handleFirestoreError(err, OperationType.UPDATE, `users/${uid}/profile_folders/${folderId}`);
     }
   };
@@ -7277,6 +7314,24 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       return [newPostObj, ...updatedPrev.filter(p => p.postId !== postId)];
     });
 
+    // Immediately assign post into chosen profile folder in both local & cloud modes
+    let targetFolderForCloud: ProfileFolder | null = null;
+    let nextFolderPostIds: string[] = [];
+    if (params.folderId) {
+      const targetFolder = myProfileFoldersRef.current.find(f => f.folderId === params.folderId);
+      if (targetFolder) {
+        nextFolderPostIds = Array.from(new Set([...(targetFolder.postIds || []), postId]));
+        targetFolderForCloud = targetFolder;
+        const nextFolders = myProfileFoldersRef.current.map(f =>
+          f.folderId === targetFolder.folderId
+            ? { ...f, postIds: nextFolderPostIds, updatedAt: { seconds: Math.floor(Date.now() / 1000) } }
+            : f
+        );
+        myProfileFoldersRef.current = nextFolders;
+        setMyProfileFolders(nextFolders);
+      }
+    }
+
     if (!hasCloudAuth) return;
 
     try {
@@ -7296,18 +7351,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
       await batch.commit();
 
-      if (params.folderId) {
-        const targetFolder = myProfileFolders.find(f => f.folderId === params.folderId);
-        if (targetFolder) {
-          const nextIds = Array.from(new Set([...(targetFolder.postIds || []), postId]));
-          await updateDoc(doc(db, 'users', myUid, 'profile_folders', targetFolder.folderId), {
-            folderId: targetFolder.folderId,
-            userId: myUid,
-            name: targetFolder.name,
-            postIds: nextIds,
-            updatedAt: serverTimestamp(),
-          });
-        }
+      if (targetFolderForCloud) {
+        await updateDoc(doc(db, 'users', myUid, 'profile_folders', targetFolderForCloud.folderId), {
+          folderId: targetFolderForCloud.folderId,
+          userId: myUid,
+          name: targetFolderForCloud.name,
+          postIds: nextFolderPostIds,
+          updatedAt: serverTimestamp(),
+        });
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.CREATE, `posts/${postId}`);
@@ -7347,9 +7398,35 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // Удалять можно только свои посты
     if (post && post.authorId !== firebaseUser.uid) return;
     setPosts(prev => prev.filter(p => p.postId !== postId));
+
+    const uid = firebaseUser.uid;
+    const affectedFolders = myProfileFoldersRef.current.filter(
+      f => Array.isArray(f.postIds) && f.postIds.includes(postId)
+    );
+    if (affectedFolders.length > 0) {
+      const cleanedFolders = myProfileFoldersRef.current.map(f =>
+        Array.isArray(f.postIds) && f.postIds.includes(postId)
+          ? { ...f, postIds: f.postIds.filter(id => id !== postId) }
+          : f
+      );
+      myProfileFoldersRef.current = cleanedFolders;
+      setMyProfileFolders(cleanedFolders);
+    }
+
     if (!hasCloudAuth) return;
     try {
       await deleteDoc(doc(db, 'posts', postId));
+      await Promise.all(
+        affectedFolders.map(folder =>
+          updateDoc(doc(db, 'users', uid, 'profile_folders', folder.folderId), {
+            folderId: folder.folderId,
+            userId: uid,
+            name: folder.name,
+            postIds: (folder.postIds || []).filter(id => id !== postId),
+            updatedAt: serverTimestamp(),
+          }).catch(() => undefined)
+        )
+      );
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `posts/${postId}`);
     }

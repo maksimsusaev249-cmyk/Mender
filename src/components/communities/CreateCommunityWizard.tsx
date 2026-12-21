@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   ArrowLeft,
@@ -113,6 +114,19 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
     };
   }, [avatarPreview, coverPreview]);
 
+  useEffect(() => {
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [onClose]);
+
   const handleSelectImage = (file: File | undefined, target: 'avatar' | 'cover') => {
     if (!file) return;
     const objUrl = URL.createObjectURL(file);
@@ -161,11 +175,16 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-50 bg-black/55 backdrop-blur-xs flex items-center justify-center p-2 sm:p-4">
-      <div className="bg-white border border-[#ECEFF4] rounded-2xl w-full max-w-2xl max-h-[92vh] flex flex-col shadow-2xl overflow-hidden text-[#18191C]">
-        {/* Header */}
-        <div className="px-4 sm:px-5 py-3.5 border-b border-[#ECEFF4] flex items-center justify-between gap-3 bg-[#F7F9FC] shrink-0">
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[260] w-full h-full bg-white flex flex-col overflow-hidden text-[#18191C]"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Создание сообщества Mender"
+    >
+      {/* Header */}
+      <div className="shrink-0 border-b border-[#ECEFF4] bg-[#F7F9FC] pt-[env(safe-area-inset-top,0px)]">
+        <div className="w-full max-w-2xl mx-auto px-4 sm:px-5 py-3 flex items-center justify-between gap-3">
           <div className="min-w-0">
             <h2 className="text-sm sm:text-base font-bold text-[#18191C] truncate">
               Создание сообщества Mender
@@ -184,33 +203,35 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
           <button
             type="button"
             onClick={onClose}
-            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#717B8C] hover:bg-[#F3F5F8] hover:text-[#18191C] cursor-pointer"
+            className="w-9 h-9 rounded-xl flex items-center justify-center text-[#717B8C] hover:bg-[#EDEFEF] hover:text-[#18191C] cursor-pointer shrink-0 transition-colors"
             aria-label="Закрыть мастер"
           >
-            <X className="w-4 h-4" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* Step Progress Strip */}
-        <div className="px-4 sm:px-5 py-2 border-b border-[#ECEFF4] bg-white grid grid-cols-4 gap-1.5 shrink-0">
+        <div className="w-full max-w-2xl mx-auto px-4 sm:px-5 pb-2.5 grid grid-cols-4 gap-1.5">
           {[1, 2, 3, 4].map((s) => (
             <div
               key={s}
               className={`h-1.5 rounded-full transition-colors ${
-                s <= step ? 'bg-[#0077FF]' : 'bg-[#ECEFF4]'
+                s <= step ? 'bg-[#0077FF]' : 'bg-[#EDEFEF]'
               }`}
             />
           ))}
         </div>
+      </div>
 
-        {/* Body */}
-        <div className="p-4 sm:p-5 overflow-y-auto flex-1 space-y-4">
+      {/* Body */}
+      <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+        <div className="w-full max-w-2xl mx-auto p-4 sm:p-5 space-y-4">
           {step === 1 && (
             <>
               <div className="space-y-3">
                 {/* Cover + Avatar Pickers */}
                 <div className="rounded-xl border border-[#ECEFF4] overflow-hidden bg-[#F7F9FC]">
-                  <label className="relative block h-28 sm:h-32 w-full bg-[#EBF3FF] cursor-pointer group">
+                  <label className="relative block h-24 sm:h-32 w-full bg-[#EBF3FF] cursor-pointer group">
                     {coverPreview ? (
                       <img
                         src={coverPreview}
@@ -232,7 +253,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                   </label>
 
                   <div className="px-4 pb-3 -mt-7 flex items-end gap-3">
-                    <label className="relative w-16 h-16 rounded-2xl bg-white border-2 border-white shadow-sm flex items-center justify-center overflow-hidden cursor-pointer shrink-0">
+                    <label className="relative w-16 h-16 rounded-2xl bg-white border-2 border-[var(--panel)] shadow-sm flex items-center justify-center overflow-hidden cursor-pointer shrink-0">
                       {avatarPreview ? (
                         <img
                           src={avatarPreview}
@@ -240,7 +261,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                           className="w-full h-full object-cover"
                         />
                       ) : (
-                        <div className="w-full h-full bg-[#0077FF]/10 flex flex-col items-center justify-center text-[#0077FF]">
+                        <div className="w-full h-full bg-[#EBF3FF] flex flex-col items-center justify-center text-[#0077FF]">
                           <ImagePlus className="w-5 h-5" />
                         </div>
                       )}
@@ -276,14 +297,16 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                     Уникальный адрес (@handle) *
                   </label>
                   <div className="relative flex items-center">
-                    <span className="absolute left-3.5 text-sm font-semibold text-[#717B8C]">@</span>
+                    <span className="pointer-events-none select-none absolute left-3.5 text-sm font-semibold text-[#717B8C]">
+                      @
+                    </span>
                     <input
                       type="text"
                       value={handle}
                       onChange={(e) => setHandle(e.target.value.replace(/^@+/, ''))}
                       maxLength={32}
                       placeholder="almaty_tech"
-                      className="v7-input pl-8"
+                      className="v7-input pl-8!"
                     />
                   </div>
                   <div className="mt-1.5 min-h-[18px] text-[11px]">
@@ -435,7 +458,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                 <label className="block text-xs font-semibold text-[#18191C] mb-1.5">
                   Кто может писать в сообщество (личные сообщения)
                 </label>
-                <div className="grid grid-cols-3 gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   {(
                     [
                       { id: 'all', label: 'Все', desc: 'Любой пользователь' },
@@ -536,7 +559,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
                 </div>
                 <div className="p-4 pt-0">
                   <div className="flex items-end gap-3 -mt-7">
-                    <div className="w-14 h-14 rounded-2xl bg-[#0077FF] text-white font-bold text-xl flex items-center justify-center border-2 border-white shadow-sm overflow-hidden shrink-0">
+                    <div className="w-14 h-14 rounded-2xl bg-[#0077FF] text-white font-bold text-xl flex items-center justify-center border-2 border-[var(--panel)] shadow-sm overflow-hidden shrink-0">
                       {avatarPreview ? (
                         <img src={avatarPreview} alt="" className="w-full h-full object-cover" />
                       ) : (
@@ -591,14 +614,16 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
             </div>
           )}
         </div>
+      </div>
 
-        {/* Footer */}
-        <div className="px-4 sm:px-5 py-3 border-t border-[#ECEFF4] bg-[#F7F9FC] flex items-center justify-between gap-2 shrink-0">
+      {/* Footer */}
+      <div className="shrink-0 border-t border-[#ECEFF4] bg-[#F7F9FC] pb-[max(0.75rem,env(safe-area-inset-bottom,0px))]">
+        <div className="w-full max-w-2xl mx-auto px-4 sm:px-5 pt-3 flex items-center justify-between gap-2">
           {step > 1 ? (
             <button
               type="button"
               onClick={() => setStep((s) => (s > 1 ? ((s - 1) as 1 | 2 | 3 | 4) : s))}
-              className="px-3.5 py-2 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-xs font-semibold text-[#18191C] flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-[#F3F5F8] hover:bg-[#EDEFEF] text-xs font-semibold text-[#18191C] flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
               <span>Назад</span>
@@ -607,7 +632,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-2 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-xs font-semibold text-[#18191C] cursor-pointer"
+              className="px-4 py-2.5 rounded-xl bg-[#F3F5F8] hover:bg-[#EDEFEF] text-xs font-semibold text-[#18191C] cursor-pointer transition-colors"
             >
               Отмена
             </button>
@@ -618,7 +643,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
               type="button"
               disabled={step === 1 && !canProceedStep1}
               onClick={() => setStep((s) => (s < 4 ? ((s + 1) as 1 | 2 | 3 | 4) : s))}
-              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-45 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               <span>Далее</span>
               <ArrowRight className="w-3.5 h-3.5" />
@@ -628,7 +653,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
               type="button"
               disabled={submitting}
               onClick={handleCreate}
-              className="px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
             >
               {submitting ? (
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -640,6 +665,7 @@ export const CreateCommunityWizard: React.FC<CreateCommunityWizardProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };
