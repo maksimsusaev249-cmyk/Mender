@@ -49,6 +49,7 @@ import { MediaLightbox } from '../common/MediaLightbox';
 import { ClientMediaMessage } from '../chats/ClientMediaMessage';
 import { ClientDialogComposer, ClientDialogSendPayload } from '../chats/ClientDialogComposer';
 import { StoriesStrip, HighlightsStrip } from '../stories/StoriesAndHighlights';
+import { FolderPickerModal } from '../common/FolderPickerModal';
 
 interface CommunityPageProps {
   onBack: () => void;
@@ -135,6 +136,7 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
   const [linkChatBusy, setLinkChatBusy] = useState(false);
 
   const [showFolderCreator, setShowFolderCreator] = useState(false);
+  const [communityFoldersModalOpen, setCommunityFoldersModalOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderDesc, setNewFolderDesc] = useState('');
   const [folderBusy, setFolderBusy] = useState(false);
@@ -991,19 +993,14 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
                 ownerType="community"
                 ownerId={selectedCommunity.communityId}
                 ownerName={selectedCommunity.name}
-                canPublish={Boolean(isOwner && menderPlus.isActive)}
-                publishBlockedReason={
-                  isOwner && !menderPlus.isActive
-                    ? 'Публикация историй от имени сообщества доступна владельцу с Mender+'
-                    : undefined
-                }
+                canPublish={Boolean(isOwner)}
                 title="Истории сообщества"
               />
               <HighlightsStrip
                 ownerType="community"
                 ownerId={selectedCommunity.communityId}
                 ownerName={selectedCommunity.name}
-                canEdit={Boolean(isOwner && menderPlus.isActive)}
+                canEdit={Boolean(isOwner)}
               />
             </div>
           )}
@@ -1014,21 +1011,33 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-1.5 text-xs font-bold text-[#18191C]">
                   <Folder className="w-4 h-4 text-[#0077FF]" />
-                  <span>Папки сообщества</span>
+                  <span>Папки сообщества ({selectedFolders.length})</span>
                 </div>
-                {isStaff && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowFolderCreator((v) => !v);
-                      setFolderError(null);
-                    }}
-                    className="px-2.5 py-1 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                  >
-                    <FolderPlus className="w-3.5 h-3.5" />
-                    <span>{showFolderCreator ? 'Скрыть' : 'Новая папка'}</span>
-                  </button>
-                )}
+                <div className="flex items-center gap-1.5">
+                  {selectedFolders.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setCommunityFoldersModalOpen(true)}
+                      className="px-2.5 py-1 rounded-xl bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Search className="w-3.5 h-3.5 text-[#0077FF]" />
+                      <span>Все / Поиск</span>
+                    </button>
+                  )}
+                  {isStaff && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowFolderCreator((v) => !v);
+                        setFolderError(null);
+                      }}
+                      className="px-2.5 py-1 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>{showFolderCreator ? 'Скрыть' : 'Новая папка'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
 
               <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-0.5">
@@ -3031,6 +3040,29 @@ export const CommunityPage: React.FC<CommunityPageProps> = ({ onBack }) => {
           onClose={() => setClientLightboxState(null)}
         />
       )}
+
+      <FolderPickerModal
+        open={communityFoldersModalOpen}
+        title="Папки сообщества"
+        folders={selectedFolders.map(folder => ({
+          id: folder.folderId,
+          name: folder.name,
+          description: folder.description,
+          count: folderPostCounts.counts[folder.folderId] || 0,
+        }))}
+        activeId={activeFolderId}
+        allOption={{ id: 'all', label: 'Все записи', count: tabBasePosts.length }}
+        extraOption={
+          folderPostCounts.unassigned > 0
+            ? { id: 'unassigned', label: 'Без папки', count: folderPostCounts.unassigned }
+            : undefined
+        }
+        onSelect={id => handleSelectFolderFilter(id)}
+        onClose={() => setCommunityFoldersModalOpen(false)}
+        onCreateNew={isStaff ? () => setShowFolderCreator(true) : undefined}
+        createLabel="Новая папка"
+        onDelete={isStaff ? id => void handleDeleteFolder(id) : undefined}
+      />
     </div>
   );
 };

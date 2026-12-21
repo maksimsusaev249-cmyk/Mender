@@ -3466,11 +3466,7 @@ export const ChatWindow: React.FC = () => {
                           type="button"
                           onClick={() => {
                             const defaultEmoji = chatReactionPolicy.emojis[0] || '❤️';
-                            void reactToMessage(msg, defaultEmoji).catch(err =>
-                              setRecordingError(
-                                formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
-                              )
-                            );
+                            void reactToMessage(msg, defaultEmoji).catch(() => {});
                           }}
                           className="p-1.5 rounded-lg bg-white/90 hover:bg-white border border-[#E1E3E6] text-[#626D7A] hover:text-red-500 cursor-pointer shadow-2xs"
                           title={`Поставить реакцию ${chatReactionPolicy.emojis[0] || '❤️'}`}
@@ -3504,11 +3500,7 @@ export const ChatWindow: React.FC = () => {
                           key={`${msg.messageId}_rx_${item.emoji}`}
                           type="button"
                           onClick={() => {
-                            void reactToMessage(msg, item.emoji).catch(err =>
-                              setRecordingError(
-                                formatFirestoreErrorForUser(err, 'Не удалось обновить реакцию.')
-                              )
-                            );
+                            void reactToMessage(msg, item.emoji).catch(() => {});
                           }}
                           className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 transition-colors cursor-pointer border shadow-2xs ${
                             item.reactedByMe
@@ -4135,50 +4127,55 @@ export const ChatWindow: React.FC = () => {
       )}
 
       {/* Photo Lightbox Modal */}
-      {lightboxImageUrl && (
-        <div
-          onClick={() => setLightboxImageUrl(null)}
-          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xs flex items-center justify-center p-4"
-        >
-          <div className="absolute top-4 right-4 flex items-center gap-2">
-            <a
-              href={lightboxImageUrl}
-              download="mender-image.jpg"
-              onClick={async e => {
-                e.stopPropagation();
-                if (isElectronApp()) {
-                  e.preventDefault();
-                  try {
-                    const res = await fetch(lightboxImageUrl);
-                    const blob = await res.blob();
-                    await saveBlobOnDesktopOrBrowser(blob, `mender-image-${Date.now()}.jpg`);
-                  } catch {
-                    // ignore fetch error
+      {lightboxImageUrl &&
+        createPortal(
+          <div
+            onClick={() => setLightboxImageUrl(null)}
+            className="fixed inset-0 z-[260] bg-black/92 backdrop-blur-xs flex items-center justify-center p-4"
+          >
+            <div className="absolute top-4 right-4 z-10 flex items-center gap-2">
+              <a
+                href={lightboxImageUrl}
+                download="mender-image.jpg"
+                onClick={async e => {
+                  e.stopPropagation();
+                  if (isElectronApp()) {
+                    e.preventDefault();
+                    try {
+                      const res = await fetch(lightboxImageUrl);
+                      const blob = await res.blob();
+                      await saveBlobOnDesktopOrBrowser(blob, `mender-image-${Date.now()}.jpg`);
+                    } catch {
+                      // ignore fetch error
+                    }
                   }
-                }
-              }}
-              className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
-              title="Скачать изображение"
-            >
-              <Download className="w-5 h-5" />
-            </a>
-            <button
-              type="button"
-              onClick={() => setLightboxImageUrl(null)}
-              className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
-              title="Закрыть"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          <img
-            src={lightboxImageUrl}
-            alt="Просмотр фото"
-            onClick={e => e.stopPropagation()}
-            className="max-w-full max-h-[88vh] rounded-xl object-contain shadow-2xl"
-          />
-        </div>
-      )}
+                }}
+                className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
+                title="Скачать изображение"
+              >
+                <Download className="w-5 h-5" />
+              </a>
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  setLightboxImageUrl(null);
+                }}
+                className="p-2.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer transition-colors"
+                title="Закрыть"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <img
+              src={lightboxImageUrl}
+              alt="Просмотр фото"
+              onClick={e => e.stopPropagation()}
+              className="max-w-full max-h-[88vh] rounded-xl object-contain shadow-2xl"
+            />
+          </div>,
+          document.body
+        )}
 
       {/* Report Modal */}
       {showReportModal && (
@@ -4268,11 +4265,7 @@ export const ChatWindow: React.FC = () => {
                       onClick={() => {
                         const targetMsg = contextMenu.msg;
                         setContextMenu(null);
-                        void reactToMessage(targetMsg, emoji).catch(err =>
-                          setRecordingError(
-                            formatFirestoreErrorForUser(err, 'Не удалось поставить реакцию.')
-                          )
-                        );
+                        void reactToMessage(targetMsg, emoji).catch(() => {});
                       }}
                       className={`w-7 h-7 rounded-lg flex items-center justify-center text-base hover:scale-125 transition-transform cursor-pointer ${
                         isSelected ? 'bg-[#0077FF]/20 ring-1 ring-[#0077FF]' : 'hover:bg-white'

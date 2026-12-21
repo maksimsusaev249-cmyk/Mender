@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Plus,
   X,
@@ -12,6 +13,8 @@ import {
   ChevronLeft,
   ChevronRight,
   Star,
+  Search,
+  Shield,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { resolveApiUrl } from '../../utils/api';
@@ -273,9 +276,6 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
         <div className="flex items-center gap-2">
           <Film className="w-4 h-4 text-[#0077FF]" />
           <h3 className="text-sm font-bold text-[#19191A]">{title}</h3>
-          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-[#F0F2F5] text-[#656565]">
-            Видео сегодня: {usedVideos}/{limitVideos}
-          </span>
         </div>
         {!canPublish && publishBlockedReason && (
           <span className="text-[11px] text-amber-700 font-semibold flex items-center gap-1">
@@ -368,10 +368,6 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
                 <h4 className="text-sm font-extrabold text-[#19191A]">
                   Новая история{ownerName ? ` · ${ownerName}` : ''}
                 </h4>
-                <p className="text-[11px] text-[#818C99] mt-0.5">
-                  Лимит видеороликов: {usedVideos}/{limitVideos} сегодня (
-                  {menderPlus.isActive ? 'Mender+' : 'Бесплатно'})
-                </p>
               </div>
               <button
                 type="button"
@@ -587,6 +583,8 @@ interface HighlightsStripProps {
   ownerName?: string;
   canEdit: boolean;
   className?: string;
+  privacyLabel?: string;
+  onOpenPrivacy?: () => void;
 }
 
 export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
@@ -595,10 +593,14 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
   ownerName,
   canEdit,
   className = '',
+  privacyLabel,
+  onOpenPrivacy,
 }) => {
   const { profile, menderPlus, getSyncAuthHeader } = useAuth();
   const [highlights, setHighlights] = useState<StoryHighlight[]>([]);
   const [loading, setLoading] = useState(false);
+  const [showAllModal, setShowAllModal] = useState(false);
+  const [highlightQuery, setHighlightQuery] = useState('');
 
   const [editingHighlight, setEditingHighlight] = useState<StoryHighlight | null>(null);
   const [showEditor, setShowEditor] = useState(false);
@@ -779,21 +781,43 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     }
   };
 
+  const filteredHighlights = useMemo(() => {
+    const q = highlightQuery.trim().toLowerCase();
+    if (!q) return highlights;
+    return highlights.filter(h => h.title.toLowerCase().includes(q));
+  }, [highlights, highlightQuery]);
+
   return (
     <div className={`space-y-2.5 ${className}`.trim()}>
       <div className="flex items-center justify-between gap-2 flex-wrap">
-        <div className="flex items-center gap-1.5">
-          <Bookmark className="w-4 h-4 text-amber-500" />
-          <h4 className="text-xs font-bold text-[#19191A]">
-            Актуальное{ownerName ? ` · ${ownerName}` : ''}
+        <div className="flex items-center gap-1.5 min-w-0">
+          <Bookmark className="w-4 h-4 text-amber-500 shrink-0" />
+          <h4 className="text-xs font-bold text-[#19191A] truncate">
+            Актуальное ({highlights.length})
           </h4>
+          {canEdit && privacyLabel && (
+            <button
+              type="button"
+              onClick={onOpenPrivacy}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[10px] font-semibold text-[#656565] cursor-pointer shrink-0"
+              title="Кто может смотреть Актуальное"
+            >
+              <Shield className="w-3 h-3 text-[#0077FF]" />
+              <span>{privacyLabel}</span>
+            </button>
+          )}
         </div>
-        {!canEdit && (ownerId === profile?.uid || menderPlus.status === 'expired') && (
-          <span className="text-[11px] text-[#818C99] flex items-center gap-1">
-            <Lock className="w-3 h-3" />
-            <span>Редактирование с Mender+</span>
-          </span>
-        )}
+        <button
+          type="button"
+          onClick={() => {
+            setHighlightQuery('');
+            setShowAllModal(true);
+          }}
+          className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+        >
+          <span>Подробнее</span>
+          <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
+        </button>
       </div>
 
       <div className="flex items-center gap-3 overflow-x-auto pb-1 no-scrollbar">
@@ -864,10 +888,194 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
         ))}
       </div>
 
+      {/* Полноэкранное окно «Подробнее» — все подборки Актуального */}
+      {showAllModal &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[240] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
+            onClick={e => {
+              e.stopPropagation();
+              setShowAllModal(false);
+            }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full h-full sm:max-w-2xl sm:h-[calc(100dvh-3rem)] bg-white sm:border sm:border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden"
+            >
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-500 flex items-center justify-center shrink-0">
+                    <Bookmark className="w-4.5 h-4.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h4 className="text-sm font-bold text-[#19191A] truncate">
+                      Актуальное ({highlights.length})
+                    </h4>
+                    <p className="text-[11px] text-[#818C99] truncate">
+                      {ownerName || 'Подборки историй'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {canEdit && (
+                    <button
+                      type="button"
+                      onClick={() => openCreateModal()}
+                      className="px-2.5 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-700 text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Создать</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowAllModal(false)}
+                    className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer"
+                    title="Закрыть"
+                  >
+                    <X className="w-4.5 h-4.5" />
+                  </button>
+                </div>
+              </div>
+
+              {canEdit && privacyLabel && (
+                <div className="px-4 sm:px-5 py-2 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2 text-[11px] shrink-0">
+                  <div className="flex items-center gap-1.5 text-[#818C99] min-w-0">
+                    <Shield className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                    <span className="truncate">
+                      Кто видит «Актуальное»: <strong className="text-[#19191A]">{privacyLabel}</strong>
+                    </span>
+                  </div>
+                  {onOpenPrivacy && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowAllModal(false);
+                        onOpenPrivacy();
+                      }}
+                      className="text-[#0077FF] font-semibold hover:underline cursor-pointer shrink-0"
+                    >
+                      Изменить
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="px-4 sm:px-5 pt-3 pb-2 shrink-0">
+                <div className="relative flex items-center">
+                  <Search className="w-4 h-4 text-[#818C99] absolute left-3 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={highlightQuery}
+                    onChange={e => setHighlightQuery(e.target.value)}
+                    placeholder="Найти подборку по названию..."
+                    className="w-full pl-9 pr-8 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] focus:border-[#0077FF] text-xs text-[#19191A] placeholder-[#818C99] outline-none"
+                  />
+                  {highlightQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setHighlightQuery('')}
+                      className="p-1 rounded-md text-[#818C99] hover:text-[#19191A] absolute right-2 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-4 sm:px-5 pb-5 pt-1">
+                {loading && highlights.length === 0 ? (
+                  <div className="py-12 flex items-center justify-center gap-2 text-xs text-[#818C99]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
+                    <span>Загрузка...</span>
+                  </div>
+                ) : filteredHighlights.length === 0 ? (
+                  <div className="py-12 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] text-center space-y-2 px-4">
+                    <Bookmark className="w-8 h-8 text-amber-500 mx-auto opacity-80" />
+                    <div className="text-xs font-bold text-[#19191A]">
+                      {highlightQuery.trim()
+                        ? 'Подборки не найдены'
+                        : 'Подборок «Актуальное» пока нет'}
+                    </div>
+                    {!highlightQuery.trim() && (
+                      <p className="text-[11px] text-[#818C99] max-w-xs mx-auto">
+                        {canEdit
+                          ? 'Создайте первую подборку с обложкой и сохраняйте туда лучшие истории.'
+                          : 'Здесь появятся сохранённые подборки историй.'}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                    {filteredHighlights.map(hl => {
+                      const cover = hl.coverUrl || hl.items?.[0]?.mediaUrl || '';
+                      return (
+                        <div
+                          key={hl.highlightId}
+                          className="rounded-2xl border border-[#E1E3E6] bg-[#F7F8FA] overflow-hidden flex flex-col"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setViewingHighlight(hl);
+                              setViewingItemIdx(0);
+                            }}
+                            className="relative aspect-[3/4] bg-[#19191A] overflow-hidden cursor-pointer group"
+                          >
+                            {cover ? (
+                              <img
+                                src={cover}
+                                alt={hl.title}
+                                className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                              />
+                            ) : (
+                              <div className="w-full h-full flex items-center justify-center bg-amber-50 text-amber-500">
+                                <Star className="w-8 h-8" />
+                              </div>
+                            )}
+                            <div className="absolute inset-x-0 bottom-0 p-2 bg-gradient-to-t from-black/80 to-transparent text-left text-white">
+                              <div className="text-xs font-bold truncate">{hl.title}</div>
+                              <div className="text-[10px] text-white/80">
+                                {hl.items?.length || 0} историй
+                              </div>
+                            </div>
+                          </button>
+                          {canEdit && (
+                            <div className="px-2 py-1.5 flex items-center justify-between gap-1 border-t border-[#E1E3E6]">
+                              <button
+                                type="button"
+                                onClick={() => openEditModal(hl)}
+                                className="flex-1 py-1 rounded-lg text-[11px] font-semibold text-[#0077FF] hover:bg-[#EBF3FF] flex items-center justify-center gap-1 cursor-pointer"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Изменить</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteHighlight(hl.highlightId)}
+                                className="p-1.5 rounded-lg text-[#818C99] hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
+                                title="Удалить подборку"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
+
       {/* Модальное окно создания/редактирования Актуального */}
-      {showEditor && (
+      {showEditor &&
+        createPortal(
         <div
-          className="fixed inset-0 z-[85] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-[250] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4"
           onClick={() => setShowEditor(false)}
         >
           <form
@@ -919,7 +1127,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
 
             <div className="space-y-2 border-t border-[#ECEEF2] pt-3">
               <div className="text-[11px] font-bold text-[#656565]">
-                Истории в подборке ({itemsInput.length}/30)
+                Истории в подборке ({itemsInput.length})
               </div>
               <div className="flex gap-1.5">
                 <select
@@ -1021,13 +1229,15 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
               </div>
             </div>
           </form>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Просмотрщик подборки Актуального */}
-      {viewingHighlight && (
+      {viewingHighlight &&
+        createPortal(
         <div
-          className="fixed inset-0 z-[90] bg-black/92 backdrop-blur-sm flex items-center justify-center p-4"
+          className="fixed inset-0 z-[260] bg-black/92 backdrop-blur-sm flex items-center justify-center p-4"
           onClick={() => setViewingHighlight(null)}
         >
           <div
@@ -1092,7 +1302,8 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

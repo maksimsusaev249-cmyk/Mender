@@ -545,7 +545,7 @@ const MainMessenger: React.FC = () => {
         >
           <span className="flex items-center gap-2 min-w-0">
             <Search className="w-4 h-4 shrink-0" />
-            <span className="truncate">Поиск людей, чатов, видео и музыки…</span>
+            <span className="truncate">Поиск по Mender…</span>
           </span>
           <span className="hidden lg:inline text-[10px] font-mono text-[#717B8C]/75 shrink-0">
             Ctrl+K
@@ -586,15 +586,9 @@ const MainMessenger: React.FC = () => {
             ) : (
               <QrCode className="w-4 h-4 shrink-0" />
             )}
-            <span
-              className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                !isOnline || !isCloudSession
-                  ? 'bg-amber-500'
-                  : autoSyncEnabled
-                  ? 'bg-emerald-500'
-                  : 'bg-[#818C99]'
-              }`}
-            />
+            {(!isOnline || !isCloudSession) && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+            )}
             <span className="hidden lg:inline whitespace-nowrap">
               {isAutoSyncing || isSyncingOutbox
                 ? 'Синхр…'

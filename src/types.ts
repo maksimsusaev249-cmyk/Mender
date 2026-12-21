@@ -65,6 +65,7 @@ export interface CustomWallpaper {
 }
 
 export type FriendsPrivacyLevel = 'everyone' | 'friends' | 'friends_and_followers' | 'nobody';
+export type ContentPrivacyLevel = 'everyone' | 'followers' | 'friends' | 'only_me' | 'nobody';
 
 export interface UserPublic {
   uid: string;
@@ -78,6 +79,8 @@ export interface UserPublic {
   privacyPhoto: PrivacyLevel;
   privacyCalls: PrivacyLevel;
   privacyFriends?: FriendsPrivacyLevel;
+  privacyHighlights?: ContentPrivacyLevel;
+  privacyFolders?: ContentPrivacyLevel;
   isPrivateAccount?: boolean;
   relationshipMode?: 'friends' | 'subscribers';
   followersCount: number;

@@ -32,14 +32,12 @@ import {
   FileText,
   HardDrive,
   Bot,
-  Moon,
   LayoutGrid,
   RefreshCw,
   Globe,
 } from 'lucide-react';
 import {
   APP_VERSION_FULL,
-  APP_BUILD_NUMBER,
   APK_SIZE_LABEL,
   OFFICIAL_MENDER_NEWS_POSTS,
 } from '../../version';
@@ -47,7 +45,6 @@ import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { VideoCard } from '../video/VideoCard';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
 import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
-import { Toggle } from '../common/Toggle';
 
 type MenuSubSection = 'hub' | 'contacts' | 'favorites';
 type SearchCategory =
@@ -103,7 +100,6 @@ export const MenuHubView: React.FC = () => {
   const {
     profile,
     themeMode,
-    setThemeMode,
     privateData,
     isUserBlocked,
     isSubscribed,
@@ -962,10 +958,10 @@ export const MenuHubView: React.FC = () => {
           isPullRefreshing={isPullRefreshing}
           pullJustUpdated={pullJustUpdated}
         />
-        {/* Top Profile & Quick Status Banner */}
+        {/* Clean Profile Header */}
         <div
-          className={`rounded-2xl border p-4 flex items-center justify-between gap-3 flex-wrap shadow-xs ${
-            isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+          className={`rounded-2xl border p-4 sm:p-5 flex items-center justify-between gap-3 flex-wrap ${
+            isDark ? 'bg-[#191B1F] border-[#262930]' : 'bg-white border-[#ECEFF4]'
           }`}
         >
           <div
@@ -976,7 +972,7 @@ export const MenuHubView: React.FC = () => {
               <img
                 src={profile.avatarUrl}
                 alt={profile.displayName}
-                className="w-12 h-12 rounded-2xl object-cover border border-[#E1E3E6] shrink-0"
+                className="w-12 h-12 rounded-2xl object-cover shrink-0 transition-transform group-hover:scale-[1.03]"
               />
             ) : (
               <div className="w-12 h-12 rounded-2xl bg-[#0077FF] text-white font-bold text-lg flex items-center justify-center shrink-0">
@@ -984,70 +980,36 @@ export const MenuHubView: React.FC = () => {
               </div>
             )}
             <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-base sm:text-lg font-bold group-hover:text-[#0077FF] transition-colors truncate">
-                  Меню Mender
-                </h1>
-                <span className="text-xs text-[#818C99]">·</span>
-                <span className="text-xs font-semibold text-[#0077FF]">
-                  {APP_VERSION_FULL} #{APP_BUILD_NUMBER}
-                </span>
-              </div>
-              <p className="text-xs text-[#818C99] truncate">
-                {profile?.displayName} (@{profile?.username}) — экосистема и глобальный поиск
+              <h1 className="text-base sm:text-lg font-bold tracking-tight group-hover:text-[#0077FF] transition-colors truncate">
+                {profile?.displayName || 'Меню Mender'}
+              </h1>
+              <p className="text-xs text-[#717B8C] truncate">
+                @{profile?.username} <span aria-hidden="true">·</span> {APP_VERSION_FULL}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div
-              onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
-              className={`px-2.5 py-1.5 rounded-xl border flex items-center gap-2 cursor-pointer transition-colors ${
-                isDark
-                  ? 'bg-[#2C2D30] border-[#3A3B3E] text-[#E1E3E6]'
-                  : 'bg-[#F5F6F8] border-[#E1E3E6] text-[#2C3138]'
-              }`}
-              title="Переключить тёмную тему"
-            >
-              <Moon className="w-3.5 h-3.5 text-[#0077FF]" />
-              <span className="text-xs font-semibold hidden sm:inline">Тема</span>
-              <div onClick={e => e.stopPropagation()} className="flex items-center">
-                <Toggle
-                  size="sm"
-                  checked={themeMode === 'dark'}
-                  ariaLabel="Тёмная тема"
-                  onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
-                />
-              </div>
-            </div>
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
-              className="px-3 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
               title="Сканировать QR-код для входа на компьютере"
             >
               <QrCode className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">QR-вход ПК</span>
+              <span>QR-вход ПК</span>
             </button>
             <button
               type="button"
               onClick={() => openSettingsSection('profile')}
-              className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+                isDark
+                  ? 'bg-[#22252A] hover:bg-[#2C3037] text-[#F2F4F8]'
+                  : 'bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C]'
+              }`}
             >
               <User className="w-3.5 h-3.5" />
-              <span>Моя страница</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => openSettingsSection('settings')}
-              className={`p-2 rounded-xl border cursor-pointer transition-colors ${
-                isDark
-                  ? 'bg-[#2C2D30] border-[#3A3B3E] text-[#E1E3E6]'
-                  : 'bg-[#F5F6F8] border-[#E1E3E6] text-[#2C3138] hover:bg-[#EAECEF]'
-              }`}
-              title="Настройки"
-            >
-              <Settings className="w-4 h-4" />
+              <span>Профиль</span>
             </button>
           </div>
         </div>
@@ -1088,7 +1050,7 @@ export const MenuHubView: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Поиск людей, сообщений, групп, сообществ, каналов, публикаций и видео..."
+              placeholder="Поиск людей, чатов, сообществ и видео..."
               className="v7-input pl-10 pr-9 text-xs sm:text-sm py-2.5"
             />
             {searchQuery && (
@@ -1384,17 +1346,14 @@ export const MenuHubView: React.FC = () => {
           )}
         </div>
 
-        {/* 2. СТРУКТУРИРОВАННЫЕ РАЗДЕЛЫ ЭКОСИСТЕМЫ MENDER 8.0 */}
-        <div className="space-y-5">
+        {/* 2. РАЗДЕЛЫ MENDER */}
+        <div className="space-y-6">
           {hubGroups.map(group => (
             <section key={group.id} className="space-y-2.5">
               <div className="flex items-baseline justify-between gap-2 px-1">
-                <div>
-                  <h2 className="text-sm font-bold">{group.title}</h2>
-                  <p className="text-[11px] text-[#818C99]">{group.subtitle}</p>
-                </div>
-                <span className="text-[11px] font-medium text-[#818C99] tabular-nums">
-                  {group.items.length}
+                <h2 className="text-sm font-bold tracking-tight">{group.title}</h2>
+                <span className="text-[11px] text-[#717B8C] tabular-nums">
+                  {group.subtitle}
                 </span>
               </div>
 
@@ -1406,35 +1365,34 @@ export const MenuHubView: React.FC = () => {
                       key={card.id}
                       type="button"
                       onClick={card.onClick}
-                      className={`p-3.5 sm:p-4 rounded-2xl border text-left flex flex-col justify-between gap-3 transition-all cursor-pointer active:scale-[0.98] shadow-xs ${
+                      className={`mender-card-interactive p-3.5 sm:p-4 rounded-2xl border text-left flex flex-col gap-3 cursor-pointer ${
                         isDark
-                          ? 'bg-[#242526] hover:bg-[#2C2D30] border-[#363738]'
-                          : 'bg-white hover:bg-[#F9FAFC] border-[#E1E3E6] hover:border-[#0077FF]/40'
+                          ? 'bg-[#191B1F] hover:bg-[#202329] border-[#262930]'
+                          : 'bg-white hover:border-[#0077FF]/35 border-[#ECEFF4]'
                       }`}
                     >
-                      <div className="flex items-start justify-between gap-2 w-full">
+                      <div className="flex items-center justify-between gap-2 w-full">
                         <div
-                          className={`w-10 h-10 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
+                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
                         >
                           <Icon className="w-5 h-5" />
                         </div>
-
-                        {card.badge ? (
-                          <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
-                            {card.badge}
-                          </span>
-                        ) : (
-                          <ChevronRight className="w-4 h-4 text-[#818C99] shrink-0 mt-1" />
-                        )}
+                        <ChevronRight className="w-4 h-4 text-[#818C99]/70 shrink-0" />
                       </div>
 
-                      <div className="space-y-1 w-full">
-                        <div className="text-sm font-bold leading-snug truncate">{card.title}</div>
-                        <div className="text-[11px] text-[#818C99] line-clamp-2 leading-relaxed">
-                          {card.subtitle}
+                      <div className="space-y-0.5 w-full min-w-0">
+                        <div className="flex items-baseline gap-1.5 min-w-0">
+                          <span className="text-[13.5px] font-bold leading-snug truncate">
+                            {card.title}
+                          </span>
+                          {card.badge && (
+                            <span className="text-[10px] font-semibold text-[#0077FF] shrink-0">
+                              {card.badge}
+                            </span>
+                          )}
                         </div>
-                        <div className="pt-1 text-[10px] font-semibold text-[#0077FF] truncate">
-                          {card.meta}
+                        <div className="text-[11.5px] text-[#717B8C] truncate">
+                          {card.meta || card.subtitle}
                         </div>
                       </div>
                     </button>

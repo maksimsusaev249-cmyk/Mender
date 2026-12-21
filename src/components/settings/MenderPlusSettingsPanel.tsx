@@ -17,8 +17,6 @@ import {
   MENDER_PLUS_BADGE_STYLES,
   MENDER_PLUS_PLAN_OPTIONS,
   MENDER_PLUS_DEFAULT_TRIAL_DAYS,
-  FREE_DAILY_VIDEO_STORIES,
-  PLUS_DAILY_VIDEO_STORIES,
   FREE_REACTION_LIMIT_PER_MSG,
   PLUS_REACTION_LIMIT_PER_MSG,
   formatMenderPlusRemaining,
@@ -332,15 +330,13 @@ export const MenderPlusSettingsPanel: React.FC = () => {
             </div>
             <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAFBFD] border border-[#ECEEF2]">
               <span className="text-[#4B5563]">Видео в «Новостях» / день</span>
-              <span className="font-bold text-[#19191A]">
-                {usedVideoToday}/{menderPlus.dailyVideoStoryLimit} ({FREE_DAILY_VIDEO_STORIES} → {PLUS_DAILY_VIDEO_STORIES})
+              <span className="font-bold text-[#0077FF]">
+                Без ограничений ({usedVideoToday} сегодня)
               </span>
             </div>
             <div className="flex items-center justify-between px-3 py-2 rounded-xl bg-[#FAFBFD] border border-[#ECEEF2]">
               <span className="text-[#4B5563]">Истории каналов и Актуальное</span>
-              <span className="font-bold text-[#0077FF]">
-                {menderPlus.isActive ? 'Открыто' : 'Чтение всем'}
-              </span>
+              <span className="font-bold text-[#0077FF]">Доступно всем</span>
             </div>
           </div>
         </div>
@@ -423,7 +419,7 @@ export const MenderPlusSettingsPanel: React.FC = () => {
             ownerType="user"
             ownerId={profile.uid}
             ownerName={profile.displayName}
-            canEdit={menderPlus.isActive}
+            canEdit={true}
           />
         </div>
       )}

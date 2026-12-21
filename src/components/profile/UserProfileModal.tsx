@@ -18,12 +18,17 @@ import {
   Lock,
   ArrowLeft,
   Users,
+  Search,
+  ChevronRight,
+  Shield,
 } from 'lucide-react';
 import { Post, PostComment, Chat, UserConnection, FriendsPrivacyLevel } from '../../types';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
 import { Avatar } from '../common/Avatar';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { HighlightsStrip } from '../stories/StoriesAndHighlights';
+import { ProfileFoldersModal } from '../common/ProfileFoldersModal';
+import { canViewContentByPrivacy } from '../../utils/contentPrivacy';
 
 export const UserProfileModal: React.FC = () => {
   const {
@@ -65,6 +70,7 @@ export const UserProfileModal: React.FC = () => {
   } = useAuth();
 
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
+  const [foldersPickerOpen, setFoldersPickerOpen] = useState(false);
   const [openCommentsPostIds, setOpenCommentsPostIds] = useState<Record<string, boolean>>({});
   const [commentInputs, setCommentInputs] = useState<Record<string, string>>({});
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -136,12 +142,33 @@ export const UserProfileModal: React.FC = () => {
   const isPrivateRestricted =
     Boolean(viewedUserProfile.isPrivateAccount) && !isMe && friendStatus !== 'friends';
 
+  const viewerIsFriend = friendStatus === 'friends';
+  const viewerIsFollower =
+    viewerIsFriend ||
+    subscribed ||
+    friendStatus === 'outgoing_pending' ||
+    friendStatus === 'declined';
+
+  const canViewHighlights = canViewContentByPrivacy(viewedUserProfile.privacyHighlights, {
+    isOwner: isMe,
+    isFriend: viewerIsFriend,
+    isFollower: viewerIsFollower,
+  });
+
+  const canViewFolders = canViewContentByPrivacy(viewedUserProfile.privacyFolders, {
+    isOwner: isMe,
+    isFriend: viewerIsFriend,
+    isFollower: viewerIsFollower,
+  });
+
   const userPosts = isPrivateRestricted
     ? []
     : posts.filter(p => p.authorId === viewedUserProfile.uid);
-  const activeFolder = viewedUserFolders.find(f => f.folderId === selectedFolderId);
+  const activeFolder = canViewFolders
+    ? viewedUserFolders.find(f => f.folderId === selectedFolderId)
+    : undefined;
   const displayedPosts =
-    selectedFolderId === 'all' || !activeFolder
+    !canViewFolders || selectedFolderId === 'all' || !activeFolder
       ? userPosts
       : userPosts.filter(p => activeFolder.postIds?.includes(p.postId));
 
@@ -545,60 +572,118 @@ export const UserProfileModal: React.FC = () => {
           ) : (
             <>
               {/* Актуальное (Highlights) */}
-              <HighlightsStrip
-                ownerType="user"
-                ownerId={viewedUserProfile.uid}
-                ownerName={viewedUserProfile.displayName}
-                canEdit={isMe && menderPlus.isActive}
-              />
+              {canViewHighlights ? (
+                <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 shadow-xs">
+                  <HighlightsStrip
+                    ownerType="user"
+                    ownerId={viewedUserProfile.uid}
+                    ownerName={viewedUserProfile.displayName}
+                    canEdit={isMe}
+                  />
+                </div>
+              ) : (
+                <div className="bg-white border border-[#E1E3E6] rounded-2xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#818C99] shadow-xs">
+                  <Shield className="w-4 h-4 text-[#818C99] shrink-0" />
+                  <span>«Актуальное» скрыто настройками приватности пользователя.</span>
+                </div>
+              )}
 
               {/* Folders Strip */}
-              <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-2.5 shadow-xs">
-                <div className="text-xs font-semibold text-[#818C99] flex items-center gap-1.5">
-                  <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
-                  <span>Папки публикаций ({viewedUserFolders.length})</span>
-                </div>
-                <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
-                  <button
-                    type="button"
-                    onClick={() => setSelectedFolderId('all')}
-                    className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1.5 cursor-pointer transition-all ${
-                      selectedFolderId === 'all'
-                        ? 'bg-[#0077FF] text-white shadow-xs'
-                        : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7EB] hover:text-[#19191A]'
-                    }`}
-                  >
-                    <Folder className="w-3.5 h-3.5" />
-                    <span>Все записи ({userPosts.length})</span>
-                  </button>
+              {canViewFolders ? (
+                <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-3 shadow-xs">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <div className="w-7 h-7 rounded-lg bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                        <Folder className="w-3.5 h-3.5" />
+                      </div>
+                      <span className="text-xs font-bold text-[#19191A] truncate">
+                        Папки публикаций ({viewedUserFolders.length})
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setFoldersPickerOpen(true)}
+                      className="px-2.5 py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-[11px] font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                    >
+                      <span>Подробнее</span>
+                      <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
+                    </button>
+                  </div>
 
-                  {viewedUserFolders.map(folder => {
-                    const count = userPosts.filter(p => folder.postIds?.includes(p.postId)).length;
-                    const isActive = selectedFolderId === folder.folderId;
-                    return (
-                      <button
-                        key={folder.folderId}
-                        type="button"
-                        onClick={() => setSelectedFolderId(folder.folderId)}
-                        className={`px-3.5 py-1.5 rounded-xl text-xs font-semibold shrink-0 flex items-center gap-1.5 cursor-pointer transition-all ${
-                          isActive
-                            ? 'bg-[#0077FF] text-white shadow-xs'
-                            : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7EB] hover:text-[#19191A]'
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolderId('all')}
+                      className={`px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-all ${
+                        selectedFolderId === 'all'
+                          ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-xs'
+                          : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <Folder className="w-3.5 h-3.5 shrink-0" />
+                        <span className="text-xs font-semibold truncate">Все записи</span>
+                      </div>
+                      <span
+                        className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                          selectedFolderId === 'all' ? 'text-white/85' : 'text-[#818C99]'
                         }`}
                       >
-                        <Folder
-                          className={`w-3.5 h-3.5 ${
-                            isActive ? 'text-white' : 'text-[#0077FF]'
+                        {userPosts.length}
+                      </span>
+                    </button>
+
+                    {viewedUserFolders.slice(0, 5).map(folder => {
+                      const count = userPosts.filter(p => folder.postIds?.includes(p.postId)).length;
+                      const isActive = selectedFolderId === folder.folderId;
+                      return (
+                        <button
+                          key={folder.folderId}
+                          type="button"
+                          onClick={() => setSelectedFolderId(folder.folderId)}
+                          className={`px-3 py-2 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-all ${
+                            isActive
+                              ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-xs'
+                              : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
                           }`}
-                        />
-                        <span>
-                          {folder.name} ({count})
-                        </span>
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Folder
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isActive ? 'text-white' : 'text-[#0077FF]'
+                              }`}
+                            />
+                            <span className="text-xs font-semibold truncate">{folder.name}</span>
+                          </div>
+                          <span
+                            className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                              isActive ? 'text-white/85' : 'text-[#818C99]'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                      );
+                    })}
+
+                    {viewedUserFolders.length > 5 && (
+                      <button
+                        type="button"
+                        onClick={() => setFoldersPickerOpen(true)}
+                        className="px-3 py-2 rounded-xl border border-dashed border-[#0077FF]/45 bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                      >
+                        <Search className="w-3.5 h-3.5" />
+                        <span>Ещё {viewedUserFolders.length - 5}</span>
                       </button>
-                    );
-                  })}
+                    )}
+                  </div>
                 </div>
-              </div>
+              ) : (
+                <div className="bg-white border border-[#E1E3E6] rounded-2xl px-4 py-3 flex items-center gap-2.5 text-xs text-[#818C99] shadow-xs">
+                  <Shield className="w-4 h-4 text-[#818C99] shrink-0" />
+                  <span>Папки публикаций скрыты настройками приватности пользователя.</span>
+                </div>
+              )}
 
               {/* Posts on Wall */}
               <div className="space-y-3">
@@ -945,6 +1030,17 @@ export const UserProfileModal: React.FC = () => {
           />
         </div>
       )}
+
+      <ProfileFoldersModal
+        open={foldersPickerOpen && canViewFolders}
+        title="Папки публикаций"
+        folders={viewedUserFolders}
+        posts={userPosts}
+        activeFolderId={selectedFolderId}
+        canEdit={false}
+        onSelectFolder={id => setSelectedFolderId(id)}
+        onClose={() => setFoldersPickerOpen(false)}
+      />
     </div>
   );
 };

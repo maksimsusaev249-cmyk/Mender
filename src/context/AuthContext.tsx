@@ -54,6 +54,7 @@ import {
   FriendRequest,
   PrivacyLevel,
   FriendsPrivacyLevel,
+  ContentPrivacyLevel,
   UserConnection,
   UserStatus,
   UserSessionDoc,
@@ -472,6 +473,8 @@ interface AuthContextType {
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
     privacyFriends?: FriendsPrivacyLevel;
+    privacyHighlights?: ContentPrivacyLevel;
+    privacyFolders?: ContentPrivacyLevel;
     isPrivateAccount?: boolean;
     relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
@@ -5108,6 +5111,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privacyPhoto?: PrivacyLevel;
     privacyCalls?: PrivacyLevel;
     privacyFriends?: FriendsPrivacyLevel;
+    privacyHighlights?: ContentPrivacyLevel;
+    privacyFolders?: ContentPrivacyLevel;
     isPrivateAccount?: boolean;
     relationshipMode?: 'friends' | 'subscribers';
     avatarFile?: File | null;
@@ -5148,6 +5153,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     const nextPrivacyFriends: FriendsPrivacyLevel =
       updates.privacyFriends ?? profile.privacyFriends ?? 'everyone';
+    const nextPrivacyHighlights: ContentPrivacyLevel =
+      updates.privacyHighlights ?? profile.privacyHighlights ?? 'everyone';
+    const nextPrivacyFolders: ContentPrivacyLevel =
+      updates.privacyFolders ?? profile.privacyFolders ?? 'everyone';
 
     const nextProfile: UserPublic = {
       ...profile,
@@ -5161,6 +5170,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       privacyPhoto: updates.privacyPhoto ?? profile.privacyPhoto,
       privacyCalls: updates.privacyCalls ?? profile.privacyCalls,
       privacyFriends: nextPrivacyFriends,
+      privacyHighlights: nextPrivacyHighlights,
+      privacyFolders: nextPrivacyFolders,
       isPrivateAccount: updates.isPrivateAccount ?? Boolean(profile.isPrivateAccount),
       relationshipMode: nextRelationshipMode,
       updatedAt: { seconds: Math.floor(Date.now() / 1000) },
@@ -5208,6 +5219,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         privacyPhoto: nextProfile.privacyPhoto,
         privacyCalls: nextProfile.privacyCalls,
         privacyFriends: nextPrivacyFriends,
+        privacyHighlights: nextPrivacyHighlights,
+        privacyFolders: nextPrivacyFolders,
         isPrivateAccount: Boolean(nextProfile.isPrivateAccount),
         relationshipMode: nextRelationshipMode,
         updatedAt: serverTimestamp(),

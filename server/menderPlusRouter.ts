@@ -572,6 +572,30 @@ export async function handleMenderPlusRoute(params: {
   if (pathname === '/api/mender-plus/highlights/list' && request.method === 'GET') {
     const ownerTypeFilter = (url.searchParams.get('ownerType') || '').trim();
     const ownerIdFilter = (url.searchParams.get('ownerId') || '').trim();
+
+    if (ownerTypeFilter === 'user' && ownerIdFilter && ownerIdFilter !== uid) {
+      const ownerDoc = await storage.getDoc(`users/${ownerIdFilter}`).catch(() => null);
+      const privacy = String(ownerDoc?.privacyHighlights || 'everyone');
+      let allowed = true;
+      if (privacy === 'only_me' || privacy === 'nobody') {
+        allowed = false;
+      } else if (privacy === 'friends' || privacy === 'followers') {
+        const conn = await storage
+          .getDoc(`users/${ownerIdFilter}/connections/${uid}`)
+          .catch(() => null);
+        const rel = String(conn?.relation || '');
+        allowed = privacy === 'friends' ? rel === 'friend' : rel === 'friend' || rel === 'follower';
+      }
+      if (!allowed) {
+        return jsonResp({
+          ok: true,
+          highlights: [],
+          hiddenByPrivacy: true,
+          ownerHasMenderPlus: false,
+        });
+      }
+    }
+
     const rows = await storage.queryCollection(
       'mender_highlights',
       ownerIdFilter ? 'ownerId' : undefined,
@@ -748,7 +772,7 @@ export async function handleMenderPlusRoute(params: {
     const mediaType = String(body.mediaType || '').trim();
     const mediaUrl = String(body.mediaUrl || '').trim();
     const caption = String(body.caption || '').trim().slice(0, 400);
-    const durationSec = Math.max(1, Math.min(60, Math.round(Number(body.durationSec || 5))));
+    const durationSec = Math.max(1, Math.round(Number(body.durationSec || 5)));
 
     if (!['user', 'channel', 'community'].includes(ownerType)) {
       return jsonResp({ error: 'Некорректный тип владельца истории' }, 400);
@@ -784,17 +808,6 @@ export async function handleMenderPlusRoute(params: {
           403
         );
       }
-      // Always check CURRENT owner's Mender+ status — previous owner's subscription never transfers
-      const ownerStatus = await resolveUserMenderPlusStatus(storage, String(chat.ownerId), nowMs);
-      if (!ownerStatus.isActive) {
-        return jsonResp(
-          {
-            error: 'Для публикации историй от имени канала у текущего владельца должна быть активна подписка Mender+.',
-            code: 'MENDER_PLUS_REQUIRED',
-          },
-          403
-        );
-      }
       targetName = String(chat.name || 'Канал').slice(0, 100);
       targetAvatar = String(chat.avatarUrl || '').slice(0, 2000);
     } else if (ownerType === 'community') {
@@ -808,44 +821,16 @@ export async function handleMenderPlusRoute(params: {
           403
         );
       }
-      const ownerStatus = await resolveUserMenderPlusStatus(
-        storage,
-        String(community.ownerId),
-        nowMs
-      );
-      if (!ownerStatus.isActive) {
-        return jsonResp(
-          {
-            error: 'Для публикации историй от имени сообщества у текущего владельца должна быть активна подписка Mender+.',
-            code: 'MENDER_PLUS_REQUIRED',
-          },
-          403
-        );
-      }
       targetName = String(community.name || 'Сообщество').slice(0, 100);
       targetAvatar = String(community.avatarUrl || '').slice(0, 2000);
     }
 
-    // Server-enforced daily video story limit (3/day Free vs 20/day Mender+)
+    // Track daily stats without enforcing artificial story limits
     const dateKey = getDateKey(nowMs);
     const quotaId = `${uid}_${dateKey}`;
     const quotaDoc = await storage.getDoc(`mender_plus_daily_quotas/${quotaId}`);
     const currentVideoCount = Number(quotaDoc?.videoStoriesCount || 0);
     const currentTotalCount = Number(quotaDoc?.totalStoriesCount || 0);
-
-    if (mediaType === 'video' && currentVideoCount >= callerStatus.dailyVideoStoryLimit) {
-      return jsonResp(
-        {
-          error: callerStatus.isActive
-            ? `Достигнут дневной лимит Mender+: максимум ${PLUS_DAILY_VIDEO_STORIES} видеороликов в день.`
-            : `На бесплатном тарифе доступно максимум ${FREE_DAILY_VIDEO_STORIES} видеороликов в день. С Mender+ — до ${PLUS_DAILY_VIDEO_STORIES} в день.`,
-          code: 'STORY_DAILY_LIMIT_REACHED',
-          usedVideoStoriesToday: currentVideoCount,
-          dailyVideoStoryLimit: callerStatus.dailyVideoStoryLimit,
-        },
-        429
-      );
-    }
 
     const nextVideoCount = mediaType === 'video' ? currentVideoCount + 1 : currentVideoCount;
     const nextTotalCount = currentTotalCount + 1;
@@ -931,7 +916,7 @@ export async function handleMenderPlusRoute(params: {
     const title = String(body.title || '').trim().slice(0, 60);
     const coverUrl = String(body.coverUrl || '').trim().slice(0, 800000);
     const rawHighlightId = String(body.highlightId || '').trim();
-    const rawItems = Array.isArray(body.items) ? body.items.slice(0, 30) : [];
+    const rawItems = Array.isArray(body.items) ? body.items : [];
 
     if (!['user', 'channel', 'community'].includes(ownerType)) {
       return jsonResp({ error: 'Некорректный тип владельца подборки' }, 400);
@@ -959,16 +944,7 @@ export async function handleMenderPlusRoute(params: {
       }
     }
 
-    const callerStatus = await resolveUserMenderPlusStatus(storage, uid, nowMs);
-    if (!callerStatus.isActive) {
-      return jsonResp(
-        {
-          error: 'Создание и редактирование «Актуального» доступно только с подпиской Mender+. Существующие подборки сохранены для просмотра.',
-          code: 'MENDER_PLUS_REQUIRED',
-        },
-        403
-      );
-    }
+
 
     const items = rawItems
       .filter((it: any) => it && typeof it === 'object' && typeof it.mediaUrl === 'string' && it.mediaUrl.length > 0 && it.mediaUrl.length <= 800000)
@@ -1039,16 +1015,7 @@ export async function handleMenderPlusRoute(params: {
       }
     }
 
-    const callerStatus = await resolveUserMenderPlusStatus(storage, uid, nowMs);
-    if (!callerStatus.isActive) {
-      return jsonResp(
-        {
-          error: 'Редактирование и удаление «Актуального» заблокировано после окончания Mender+. Подборка сохранена для просмотра.',
-          code: 'MENDER_PLUS_REQUIRED',
-        },
-        403
-      );
-    }
+
 
     await storage.deleteDoc(`mender_highlights/${highlightId}`);
     return jsonResp({ ok: true, highlightId });

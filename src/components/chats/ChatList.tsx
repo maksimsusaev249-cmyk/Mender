@@ -38,6 +38,7 @@ import {
 } from 'lucide-react';
 import { CreateGroupModal } from './CreateGroupModal';
 import { ChatFolderModal } from './ChatFolderModal';
+import { FolderPickerModal } from '../common/FolderPickerModal';
 import { LeaveChatModal } from './LeaveChatModal';
 import { SearchModal } from '../search/SearchModal';
 import { WallpaperStudioModal } from '../wallpapers/WallpaperStudioModal';
@@ -99,6 +100,7 @@ export const ChatList: React.FC = () => {
   const [filter, setFilter] = useState<'all' | 'direct' | 'group' | 'channel' | 'clients'>('all');
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [allChatFoldersModalOpen, setAllChatFoldersModalOpen] = useState(false);
   const [editingFolder, setEditingFolder] = useState<ChatFolder | null>(null);
   const [initialFolderChatId, setInitialFolderChatId] = useState<string | null>(null);
   const [localQuery, setLocalQuery] = useState('');
@@ -1034,6 +1036,18 @@ export const ChatList: React.FC = () => {
                 );
               })}
 
+              {chatFolders.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setAllChatFoldersModalOpen(true)}
+                  className="min-h-[38px] sm:min-h-[34px] px-2.5 py-1.5 rounded-xl bg-[#F3F5F8] dark:bg-[#22252A] hover:bg-[#E5E9F0] dark:hover:bg-[#2D323C] text-[#18191C] dark:text-[#E2E8F0] text-[12px] font-semibold flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                  title="Все папки и поиск"
+                >
+                  <Search className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                  <span>Все ({chatFolders.length})</span>
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => {
@@ -1533,6 +1547,34 @@ export const ChatList: React.FC = () => {
             setActiveFolderId(null);
           }
         }}
+      />
+
+      <FolderPickerModal
+        open={allChatFoldersModalOpen}
+        title="Папки чатов"
+        folders={chatFolders.map(folder => ({
+          id: folder.folderId,
+          name: folder.name,
+          icon: folder.icon || '📁',
+          count: activeUnblockedChats.filter(c => chatMatchesFolder(c, folder)).length,
+        }))}
+        activeId={activeFolderId || 'all'}
+        allOption={{ id: 'all', label: 'Все чаты', count: activeUnblockedChats.length }}
+        onSelect={id => {
+          if (id === 'all') {
+            setActiveFolderId(null);
+            setFilter('all');
+          } else {
+            setActiveFolderId(id);
+          }
+        }}
+        onClose={() => setAllChatFoldersModalOpen(false)}
+        onCreateNew={() => {
+          setEditingFolder(null);
+          setInitialFolderChatId(null);
+          setFolderModalOpen(true);
+        }}
+        createLabel="Новая папка"
       />
     </div>
   );

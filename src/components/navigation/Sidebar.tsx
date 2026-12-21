@@ -15,12 +15,10 @@ import {
   LayoutGrid,
   Plus,
   UserCheck,
-  Moon,
 } from 'lucide-react';
 import { APP_VERSION_FULL } from '../../version';
 import { CreateActionSheet } from './CreateActionSheet';
 import { CreateGroupModal } from '../chats/CreateGroupModal';
-import { Toggle } from '../common/Toggle';
 import {
   SidebarButtonConfig,
   SidebarItemId,
@@ -47,7 +45,6 @@ export const Sidebar: React.FC = () => {
     profile,
     privateData,
     themeMode,
-    setThemeMode,
     incomingFriendRequests,
     lockSessionWithPin,
     logout,
@@ -195,7 +192,7 @@ export const Sidebar: React.FC = () => {
             {navGroups.map((group, groupIdx) => (
               <div key={`${group.groupLabel}_${groupIdx}`} className="space-y-0.5">
                 {sidebarConfig.showGroupLabels && (
-                  <div className="px-3 pb-1 text-[10px] font-bold uppercase tracking-wider text-[#818C99]">
+                  <div className={`px-3 ${groupIdx > 0 ? 'pt-2' : ''} pb-1 text-[11px] font-medium text-[#818C99]`}>
                     {group.groupLabel}
                   </div>
                 )}
@@ -266,32 +263,10 @@ export const Sidebar: React.FC = () => {
 
         {/* Quiet Bottom Utility Area */}
         <div
-          className={`pt-2.5 border-t space-y-1.5 ${
+          className={`pt-2.5 border-t space-y-1 ${
             isDark ? 'border-[#262930]' : 'border-[#ECEFF4]'
           }`}
         >
-          {/* Quick Dark Mode Toggle */}
-          <div
-            onClick={() => setThemeMode(themeMode === 'dark' ? 'light' : 'dark')}
-            className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-[12px] cursor-pointer transition-colors ${
-              isDark
-                ? 'text-[#D6DAE3] hover:bg-[#24272E]'
-                : 'text-[#2C3138] hover:bg-[#F3F5F8]'
-            }`}
-          >
-            <span className="flex items-center gap-2 font-medium truncate">
-              <Moon className="w-[16px] h-[16px] text-[#717B8C] shrink-0" />
-              <span className="truncate">Тёмная тема</span>
-            </span>
-            <div onClick={e => e.stopPropagation()} className="shrink-0">
-              <Toggle
-                size="sm"
-                checked={themeMode === 'dark'}
-                ariaLabel="Тёмная тема"
-                onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
-              />
-            </div>
-          </div>
 
           <button
             type="button"

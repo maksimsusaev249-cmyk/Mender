@@ -1579,8 +1579,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // User's own profile folders
     const foldersQuery = query(
       collection(db, 'users', uid, 'profile_folders'),
-      where('userId', '==', uid),
-      limit(100)
+      where('userId', '==', uid)
     );
     const unsubFolders = subscribeWithRecovery(
       onErr =>
@@ -1600,8 +1599,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     // User's own chat folders
     const chatFoldersQuery = query(
       collection(db, 'users', uid, 'chat_folders'),
-      where('userId', '==', uid),
-      limit(100)
+      where('userId', '==', uid)
     );
     const unsubChatFolders = subscribeWithRecovery(
       onErr =>
@@ -4927,10 +4925,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               query(collection(db, 'users', uid, 'memberships'), where('userId', '==', uid))
             ).catch(() => null),
             getDocs(
-              query(collection(db, 'users', uid, 'chat_folders'), where('userId', '==', uid), limit(100))
+              query(collection(db, 'users', uid, 'chat_folders'), where('userId', '==', uid))
             ).catch(() => null),
             getDocs(
-              query(collection(db, 'users', uid, 'profile_folders'), where('userId', '==', uid), limit(100))
+              query(collection(db, 'users', uid, 'profile_folders'), where('userId', '==', uid))
             ).catch(() => null),
           ]);
 

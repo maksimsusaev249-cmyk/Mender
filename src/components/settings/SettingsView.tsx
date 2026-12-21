@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { useVideo } from '../../context/VideoContext';
@@ -26,6 +27,7 @@ import {
   Film,
   Folder,
   FolderPlus,
+  Search,
   Sun,
   Moon,
   Palette,
@@ -66,10 +68,16 @@ import {
   Smile,
   Star,
   Clapperboard,
+  Bookmark,
 } from 'lucide-react';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { MenderPlusSettingsPanel } from './MenderPlusSettingsPanel';
 import { HighlightsStrip } from '../stories/StoriesAndHighlights';
+import { FolderPickerModal } from '../common/FolderPickerModal';
+import { ProfileFoldersModal } from '../common/ProfileFoldersModal';
+import { ContentPrivacyModal } from './ContentPrivacyModal';
+import { SettingsMenuRow, SettingsSubModal } from './SettingsSectionUI';
+import { getContentPrivacyLabel } from '../../utils/contentPrivacy';
 import { formatMenderPlusRemaining } from '../../utils/menderPlus';
 import {
   CALL_RINGTONES,
@@ -117,7 +125,7 @@ import { QrLinkScannerModal } from '../auth/QrLinkScannerModal';
 import { MyProfileQrModal } from '../profile/MyProfileQrModal';
 import { WhatsNewComposer } from '../feed/WhatsNewComposer';
 import { PostMediaViewer } from '../feed/PostMediaViewer';
-import { PrivacyLevel, FriendsPrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
+import { PrivacyLevel, FriendsPrivacyLevel, ContentPrivacyLevel, Post, PostComment, ChatFolder, ChatType } from '../../types';
 import {
   NAV_ITEM_META,
   parseNavAppearance,
@@ -543,6 +551,26 @@ export const SettingsView: React.FC = () => {
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [newFolderName, setNewFolderName] = useState('');
   const [showCreateFolderForm, setShowCreateFolderForm] = useState(false);
+  const [allProfileFoldersModalOpen, setAllProfileFoldersModalOpen] = useState(false);
+  const [contentPrivacyModalTarget, setContentPrivacyModalTarget] = useState<'highlights' | 'folders' | null>(null);
+  const [privacySectionModal, setPrivacySectionModal] = useState<
+    'notifications' | 'last_seen' | 'calls' | 'friends' | 'blacklist' | null
+  >(null);
+  const [profileSectionModal, setProfileSectionModal] = useState<
+    'basic' | 'banner' | 'avatar' | 'relationship' | null
+  >(null);
+  const [appearanceSectionModal, setAppearanceSectionModal] = useState<'theme' | null>(null);
+  const [reactionsSectionModal, setReactionsSectionModal] = useState<'selected' | 'catalog' | null>(
+    null
+  );
+  const [buttonsSectionModal, setButtonsSectionModal] = useState<'desktop' | null>(null);
+  const [securitySectionModal, setSecuritySectionModal] = useState<
+    'password' | 'twofa' | 'recovery' | null
+  >(null);
+  const [sessionsSectionModal, setSessionsSectionModal] = useState<'sync' | 'devices' | null>(null);
+  const [installSectionModal, setInstallSectionModal] = useState<'install' | 'history' | null>(
+    null
+  );
   const [newPostFolderId, setNewPostFolderId] = useState<string>('');
   const [folderPickerPostId, setFolderPickerPostId] = useState<string | null>(null);
 
@@ -1335,7 +1363,12 @@ export const SettingsView: React.FC = () => {
                   ownerType="user"
                   ownerId={profile.uid}
                   ownerName={profile.displayName}
-                  canEdit={menderPlus.isActive}
+                  canEdit={true}
+                  privacyLabel={getContentPrivacyLabel(profile.privacyHighlights)}
+                  onOpenPrivacy={() => {
+                    setSection('settings');
+                    setSettingsSubTab('privacy');
+                  }}
                 />
               </div>
             )}
@@ -1346,21 +1379,55 @@ export const SettingsView: React.FC = () => {
               onPublished={() => setProfileTab('my_posts')}
             />
 
-            {/* ПАПКИ В ПРОФИЛЕ */}
-            <div className="bg-white border border-[#E1E3E6] rounded-xl p-4 space-y-3 shadow-xs">
-              <div className="flex items-center justify-between">
-                <div className="text-xs font-semibold text-[#818C99] flex items-center gap-1.5">
-                  <Folder className="w-3.5 h-3.5 text-[#0077FF]" />
-                  <span>Папки публикаций ({myProfileFolders.length})</span>
+            {/* ПАПКИ В ПРОФИЛЕ (переработанный раздел) */}
+            <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 space-y-3 shadow-xs">
+              <div className="flex items-start sm:items-center justify-between gap-2.5 flex-wrap">
+                <div className="flex items-center gap-2 min-w-0 flex-wrap">
+                  <div className="w-8 h-8 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                    <Folder className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="text-sm font-bold text-[#19191A]">
+                        Папки публикаций
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded-md bg-[#F0F2F5] text-[10px] font-bold text-[#656565] tabular-nums">
+                        {myProfileFolders.length}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSection('settings');
+                        setSettingsSubTab('privacy');
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] text-[#818C99] hover:text-[#0077FF] cursor-pointer transition-colors"
+                      title="Настроить, кто видит ваши папки"
+                    >
+                      <Shield className="w-3 h-3 text-[#0077FF]" />
+                      <span>Видят: {getContentPrivacyLabel(profile?.privacyFolders)}</span>
+                    </button>
+                  </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowCreateFolderForm(!showCreateFolderForm)}
-                  className="px-3 py-1.5 rounded-[8px] bg-[#E5EBF1] hover:bg-[#DCE5EE] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
-                >
-                  <FolderPlus className="w-3.5 h-3.5" />
-                  <span>+ Создать папку</span>
-                </button>
+
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setAllProfileFoldersModalOpen(true)}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <span>Подробнее</span>
+                    <ChevronRight className="w-3.5 h-3.5 text-[#0077FF]" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCreateFolderForm(!showCreateFolderForm)}
+                    className="px-2.5 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors"
+                  >
+                    <FolderPlus className="w-3.5 h-3.5" />
+                    <span>Создать</span>
+                  </button>
+                </div>
               </div>
 
               {showCreateFolderForm && (
@@ -1379,76 +1446,136 @@ export const SettingsView: React.FC = () => {
                   />
                   <button
                     type="submit"
-                    className="px-3.5 py-2 rounded-[8px] bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
+                    className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer shrink-0"
                   >
                     Создать
                   </button>
                 </form>
               )}
 
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                <button
-                  type="button"
-                  onClick={() => setSelectedFolderId('all')}
-                  className={`px-3 py-1.5 rounded-[8px] text-xs font-semibold shrink-0 flex items-center gap-1.5 cursor-pointer transition-all ${
-                    selectedFolderId === 'all'
-                      ? 'bg-[#0077FF] text-white shadow-xs'
-                      : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7EB] hover:text-[#19191A]'
-                  }`}
-                >
-                  <Folder className="w-3.5 h-3.5" />
-                  <span>Все ({baseProfilePosts.length})</span>
-                </button>
-
-                {myProfileFolders.map(folder => {
-                  const count = baseProfilePosts.filter(p =>
-                    folder.postIds?.includes(p.postId)
-                  ).length;
-                  const isActive = selectedFolderId === folder.folderId;
-                  return (
-                    <div
-                      key={folder.folderId}
-                      className={`flex items-center rounded-[8px] text-xs font-semibold shrink-0 transition-all ${
-                        isActive
-                          ? 'bg-[#0077FF] text-white shadow-xs'
-                          : 'bg-[#F0F2F5] text-[#656565] hover:bg-[#E5E7EB] hover:text-[#19191A]'
+              {myProfileFolders.length === 0 ? (
+                <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#19191A]">
+                      Разложите публикации по темам
+                    </div>
+                    <div className="text-[11px] text-[#818C99] mt-0.5">
+                      Создайте папки, чтобы гостям и вам было проще находить записи. Сейчас показано: Все записи ({baseProfilePosts.length}).
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedFolderId('all')}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
+                        selectedFolderId === 'all'
+                          ? 'bg-[#0077FF] text-white'
+                          : 'bg-white border border-[#E1E3E6] text-[#19191A]'
                       }`}
                     >
-                      <button
-                        type="button"
-                        onClick={() => setSelectedFolderId(folder.folderId)}
-                        className="px-3 py-1.5 flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Folder
-                          className={`w-3.5 h-3.5 ${
-                            isActive ? 'text-white' : 'text-[#0077FF]'
-                          }`}
-                        />
-                        <span>
-                          {folder.name} ({count})
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (selectedFolderId === folder.folderId) {
-                            setSelectedFolderId('all');
-                          }
-                          deleteProfileFolder(folder.folderId);
-                        }}
-                        className={`pr-2 pl-1 py-1.5 cursor-pointer ${
-                          isActive
-                            ? 'text-white/75 hover:text-white'
-                            : 'text-[#818C99] hover:text-[#E64646]'
-                        }`}
-                        title={`Удалить папку «${folder.name}»`}
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
+                      Все ({baseProfilePosts.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowCreateFolderForm(true)}
+                      className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer transition-colors"
+                    >
+                      + Папка
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFolderId('all')}
+                    className={`px-3 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 cursor-pointer transition-all ${
+                      selectedFolderId === 'all'
+                        ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-xs'
+                        : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Folder className="w-4 h-4 shrink-0" />
+                      <span className="text-xs font-semibold truncate">Все записи</span>
                     </div>
-                  );
-                })}
-              </div>
+                    <span
+                      className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                        selectedFolderId === 'all' ? 'text-white/85' : 'text-[#818C99]'
+                      }`}
+                    >
+                      {baseProfilePosts.length}
+                    </span>
+                  </button>
+
+                  {myProfileFolders.slice(0, 5).map(folder => {
+                    const count = baseProfilePosts.filter(p =>
+                      folder.postIds?.includes(p.postId)
+                    ).length;
+                    const isActive = selectedFolderId === folder.folderId;
+                    return (
+                      <div
+                        key={folder.folderId}
+                        className={`rounded-xl border flex items-center gap-0.5 transition-all overflow-hidden ${
+                          isActive
+                            ? 'bg-[#0077FF] border-[#0077FF] text-white shadow-xs'
+                            : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedFolderId(folder.folderId)}
+                          className="flex-1 min-w-0 px-3 py-2.5 flex items-center justify-between gap-1.5 text-left cursor-pointer"
+                        >
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <Folder
+                              className={`w-3.5 h-3.5 shrink-0 ${
+                                isActive ? 'text-white' : 'text-[#0077FF]'
+                              }`}
+                            />
+                            <span className="text-xs font-semibold truncate">{folder.name}</span>
+                          </div>
+                          <span
+                            className={`text-[11px] font-bold tabular-nums shrink-0 ${
+                              isActive ? 'text-white/85' : 'text-[#818C99]'
+                            }`}
+                          >
+                            {count}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (selectedFolderId === folder.folderId) {
+                              setSelectedFolderId('all');
+                            }
+                            deleteProfileFolder(folder.folderId);
+                          }}
+                          className={`pr-2 pl-1 py-2.5 cursor-pointer shrink-0 ${
+                            isActive
+                              ? 'text-white/75 hover:text-white'
+                              : 'text-[#818C99] hover:text-[#E64646]'
+                          }`}
+                          title={`Удалить папку «${folder.name}»`}
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    );
+                  })}
+
+                  {myProfileFolders.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => setAllProfileFoldersModalOpen(true)}
+                      className="px-3 py-2.5 rounded-xl border border-dashed border-[#0077FF]/45 bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      <Search className="w-3.5 h-3.5" />
+                      <span>Ещё {myProfileFolders.length - 5}</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </div>
 
             {/* Переключатель стены в стиле ВК: Мои записи | Понравилось */}
@@ -2247,338 +2374,367 @@ export const SettingsView: React.FC = () => {
                 {/* КАТЕГОРИЯ MENDER+ ⭐ */}
                 {activeDesktopSettingsTab === 'mender_plus' && <MenderPlusSettingsPanel />}
 
-                {/* КАТЕГОРИЯ 1: ПРОФИЛЬ И ДАННЫЕ */}
+                {/* КАТЕГОРИЯ 1: ПРОФИЛЬ И ДАННЫЕ (компактное меню кнопок) */}
                 {activeDesktopSettingsTab === 'profile' && (
-                  <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-5">
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div>
                         <h2 className="text-base font-bold text-[#19191A]">
-                          Основные данные профиля
+                          Профиль и данные
                         </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
-                          Измените аватарку, отображаемое имя, уникальный @username и информацию о себе
+                          Выберите нужный пункт для редактирования
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowMyProfileQrModal(true)}
-                        className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer shadow-xs shrink-0"
-                      >
-                        <QrCode className="w-4 h-4" />
-                        <span>Мой QR-код приглашения</span>
-                      </button>
-                    </div>
 
-                    {!isCloudSession && (
-                      <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <div className="min-w-0">
-                            <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
-                              <Laptop className="w-4 h-4 shrink-0" />
-                              <span>
+                      {!isCloudSession && (
+                        <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
+                                <Laptop className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {isRelayLocalSession
+                                    ? 'Локальный режим (QR-вход без серверного Custom Token)'
+                                    : 'Локальный профиль (ПК / Офлайн)'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
                                 {isRelayLocalSession
-                                  ? 'Локальный режим (QR-вход без серверного Custom Token)'
-                                  : 'Локальный профиль (ПК / Офлайн)'}
-                              </span>
+                                  ? 'QR-вход открыл локальную копию профиля. Для мгновенной облачной синхронизации чатов с телефоном и веб-версией подключите Google или войдите по Email и паролю.'
+                                  : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
-                              {isRelayLocalSession
-                                ? 'QR-вход открыл локальную копию профиля. Для мгновенной облачной синхронизации чатов с телефоном и веб-версией подключите Google или войдите по Email и паролю.'
-                                : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
-                            </p>
-                          </div>
-                          <div className="flex flex-wrap items-center gap-2 shrink-0">
-                            <button
-                              type="button"
-                              disabled={googleConnecting}
-                              onClick={() => {
-                                setGoogleConnectError(null);
-                                setServerOriginNotice(null);
-                                setGoogleConnecting(true);
-                                loginWithGoogle()
-                                  .catch((err: any) => {
-                                    const msg =
-                                      err?.message ||
-                                      'Не удалось открыть окно входа Google. Разрешите всплывающие окна или откройте сайт в отдельной вкладке.';
-                                    setGoogleConnectError(msg);
-                                  })
-                                  .finally(() => {
-                                    setGoogleConnecting(false);
-                                  });
-                              }}
-                              className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                            >
-                              {googleConnecting ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <Shield className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>
-                                {googleConnecting ? 'Открываем Google...' : 'Подключить Google'}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
-                              onClick={async () => {
-                                setGoogleConnectError(null);
-                                setServerOriginBusy(true);
-                                setServerOriginNotice(null);
-                                try {
-                                  const [online, health] = await Promise.all([
-                                    checkNetworkNow(),
-                                    refreshBackendHealth(),
-                                  ]);
-                                  await Promise.all([
-                                    syncOfflineOutboxNow(),
-                                    refreshPageDataNow({ force: true }),
-                                    refreshVideosFeed(),
-                                  ]);
-                                  setServerOriginNotice(
-                                    online
-                                      ? `Сервер подключён (${health.origin || remoteOrigin || 'API'}). Данные синхронизированы в ${new Date().toLocaleTimeString('ru-RU')}.`
-                                      : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
-                                  );
-                                  setSettingsSubTab('sessions');
-                                } catch (err: any) {
-                                  setServerOriginNotice(
-                                    err?.message ||
-                                      'Не удалось выполнить синхронизацию с сервером. Проверьте подключение.'
-                                  );
-                                } finally {
-                                  setServerOriginBusy(false);
-                                }
-                              }}
-                              className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] disabled:opacity-60 border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                            >
-                              {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                              ) : (
-                                <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                              )}
-                              <span>Сервер и синхронизация</span>
-                            </button>
-                          </div>
-                        </div>
-                        {(googleConnectError || authError) && (
-                          <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
-                            {googleConnectError || authError}
-                          </div>
-                        )}
-                        {serverOriginNotice && (
-                          <div className="px-3 py-2 rounded-lg bg-white border border-[#0077FF]/25 text-[11px] text-[#19191A] font-medium">
-                            {serverOriginNotice}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {/* Меню выбора раздела редактирования профиля */}
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {[
-                        { id: 'basic', label: 'Данные профиля', icon: User },
-                        { id: 'banner', label: 'Баннер профиля', icon: ImageIcon },
-                        { id: 'avatar', label: 'Аватар и фото', icon: Camera },
-                        { id: 'relationship', label: 'Друзья / Подписки', icon: SlidersHorizontal },
-                      ].map(tab => {
-                        const Icon = tab.icon;
-                        const active = profileEditMenu === tab.id;
-                        return (
-                          <button
-                            key={tab.id}
-                            type="button"
-                            onClick={() =>
-                              setProfileEditMenu(
-                                tab.id as 'basic' | 'banner' | 'avatar' | 'relationship'
-                              )
-                            }
-                            className={`px-3 py-2.5 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                              active
-                                ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF] shadow-2xs'
-                                : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#5C6470] hover:border-[#0077FF]/40'
-                            }`}
-                          >
-                            <Icon className="w-3.5 h-3.5 shrink-0" />
-                            <span className="truncate">{tab.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {profileEditMenu === 'avatar' && (
-                      <div className="flex items-center gap-4 p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                        <div
-                          onClick={() => {
-                            if (profile?.avatarUrl) {
-                              setPhotoLightbox({
-                                url: profile.avatarUrl,
-                                title: `${profile.displayName} (@${profile.username})`,
-                              });
-                            } else {
-                              avatarInputRef.current?.click();
-                            }
-                          }}
-                          className="relative w-16 h-16 rounded-2xl bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-zoom-in group"
-                          title={profile?.avatarUrl ? 'Открыть фото полностью' : 'Загрузить фото'}
-                        >
-                          {profile?.avatarUrl && (
-                            <img
-                              src={profile.avatarUrl}
-                              alt={profile.displayName}
-                              className="w-full h-full object-cover"
-                            />
-                          )}
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-2">
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <div className="text-sm font-bold text-[#19191A] truncate">
-                              {profile?.displayName || 'Пользователь'}
-                            </div>
-                            {profile?.isPrivateAccount && (
-                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
-                                <Lock className="w-3 h-3" />
-                                <span>Личный аккаунт</span>
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
-                          <div className="flex flex-wrap gap-2">
-                            <button
-                              type="button"
-                              onClick={() => avatarInputRef.current?.click()}
-                              disabled={uploadingAvatar}
-                              className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
-                            >
-                              {uploadingAvatar ? 'Загрузка…' : 'Загрузить / Заменить фото'}
-                            </button>
-                            {profile?.avatarUrl && (
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setPhotoLightbox({
-                                    url: profile.avatarUrl,
-                                    title: `${profile.displayName} (@${profile.username})`,
-                                  })
-                                }
-                                className="px-3 py-1.5 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#19191A] cursor-pointer"
+                                disabled={googleConnecting}
+                                onClick={() => {
+                                  setGoogleConnectError(null);
+                                  setServerOriginNotice(null);
+                                  setGoogleConnecting(true);
+                                  loginWithGoogle()
+                                    .catch((err: any) => {
+                                      const msg =
+                                        err?.message ||
+                                        'Не удалось открыть окно входа Google. Разрешите всплывающие окна или откройте сайт в отдельной вкладке.';
+                                      setGoogleConnectError(msg);
+                                    })
+                                    .finally(() => {
+                                      setGoogleConnecting(false);
+                                    });
+                                }}
+                                className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
                               >
-                                Открыть полностью
+                                {googleConnecting ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {googleConnecting ? 'Открываем Google...' : 'Подключить Google'}
+                                </span>
                               </button>
+                              <button
+                                type="button"
+                                disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
+                                onClick={async () => {
+                                  setGoogleConnectError(null);
+                                  setServerOriginBusy(true);
+                                  setServerOriginNotice(null);
+                                  try {
+                                    const [online, health] = await Promise.all([
+                                      checkNetworkNow(),
+                                      refreshBackendHealth(),
+                                    ]);
+                                    await Promise.all([
+                                      syncOfflineOutboxNow(),
+                                      refreshPageDataNow({ force: true }),
+                                      refreshVideosFeed(),
+                                    ]);
+                                    setServerOriginNotice(
+                                      online
+                                        ? `Сервер подключён (${health.origin || remoteOrigin || 'API'}). Данные синхронизированы в ${new Date().toLocaleTimeString('ru-RU')}.`
+                                        : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
+                                    );
+                                    setSettingsSubTab('sessions');
+                                  } catch (err: any) {
+                                    setServerOriginNotice(
+                                      err?.message ||
+                                        'Не удалось выполнить синхронизацию с сервером. Проверьте подключение.'
+                                    );
+                                  } finally {
+                                    setServerOriginBusy(false);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] disabled:opacity-60 border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                              >
+                                {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>Сервер и синхронизация</span>
+                              </button>
+                            </div>
+                          </div>
+                          {(googleConnectError || authError) && (
+                            <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
+                              {googleConnectError || authError}
+                            </div>
+                          )}
+                          {serverOriginNotice && (
+                            <div className="px-3 py-2 rounded-lg bg-white border border-[#0077FF]/25 text-[11px] text-[#19191A] font-medium">
+                              {serverOriginNotice}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<User className="w-4.5 h-4.5" />}
+                          title="Данные профиля"
+                          subtitle="Имя, уникальный @username и описание о себе"
+                          value={profile?.username ? `@${profile.username}` : undefined}
+                          onClick={() => setProfileSectionModal('basic')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<Camera className="w-4.5 h-4.5" />}
+                          title="Аватар и фото"
+                          subtitle="Загрузить, заменить или открыть фото профиля"
+                          value={profile?.avatarUrl ? 'Установлен' : 'Нет фото'}
+                          onClick={() => setProfileSectionModal('avatar')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<ImageIcon className="w-4.5 h-4.5" />}
+                          title="Баннер профиля"
+                          subtitle="Горизонтальная обложка 16:9 на вашей странице"
+                          value={profile?.bannerUrl ? 'Установлен' : 'Нет'}
+                          onClick={() => setProfileSectionModal('banner')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<SlidersHorizontal className="w-4.5 h-4.5" />}
+                          title="Друзья / Подписки"
+                          subtitle="Основная кнопка взаимодействия в профиле"
+                          value={relationshipMode === 'subscribers' ? 'Подписка' : 'Друзья'}
+                          onClick={() => setProfileSectionModal('relationship')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<QrCode className="w-4.5 h-4.5" />}
+                          title="Мой QR-код приглашения"
+                          subtitle="Поделиться ссылкой на профиль"
+                          onClick={() => setShowMyProfileQrModal(true)}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<ExternalLink className="w-4.5 h-4.5" />}
+                          title="Открыть мою страницу"
+                          subtitle="Перейти к записям, папкам и актуальному"
+                          onClick={() => setSection('profile')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<Trash2 className="w-4.5 h-4.5" />}
+                          title="Удаление аккаунта Mender"
+                          subtitle="Безвозвратное удаление профиля и учётной записи"
+                          tone="danger"
+                          onClick={openDeleteAccountDialog}
+                        />
+                      </div>
+                    </div>
+
+                    {profileSectionModal === 'avatar' && (
+                      <SettingsSubModal
+                        title="Аватар и фото"
+                        subtitle="Фотография вашего профиля в Mender"
+                        size="lg"
+                        onClose={() => setProfileSectionModal(null)}
+                      >
+                        <div className="flex items-center gap-4 p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <div
+                            onClick={() => {
+                              if (profile?.avatarUrl) {
+                                setPhotoLightbox({
+                                  url: profile.avatarUrl,
+                                  title: `${profile.displayName} (@${profile.username})`,
+                                });
+                              } else {
+                                avatarInputRef.current?.click();
+                              }
+                            }}
+                            className="relative w-20 h-20 rounded-2xl bg-[#EDEFEF] border border-[#E1E3E6] overflow-hidden shrink-0 cursor-zoom-in group"
+                            title={profile?.avatarUrl ? 'Открыть фото полностью' : 'Загрузить фото'}
+                          >
+                            {profile?.avatarUrl && (
+                              <img
+                                src={profile.avatarUrl}
+                                alt={profile.displayName}
+                                className="w-full h-full object-cover"
+                              />
                             )}
                           </div>
-                          {avatarUploadError && (
-                            <div className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mt-2">
-                              {avatarUploadError}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    )}
 
-                    {profileEditMenu === 'banner' && (
-                      <div className="rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] overflow-hidden">
-                        {/* Живой предпросмотр баннера с аватаром */}
-                        <div className="relative h-36 sm:h-44 w-full bg-gradient-to-br from-[#0077FF]/20 via-[#DCEBFF] to-[#EDF4FF] flex items-center justify-center overflow-hidden">
-                          {profile?.bannerUrl ? (
-                            <img
-                              src={profile.bannerUrl}
-                              alt="Предпросмотр баннера"
-                              onClick={() =>
-                                setPhotoLightbox({
-                                  url: profile.bannerUrl!,
-                                  title: `Баннер профиля · ${profile.displayName}`,
-                                })
-                              }
-                              className="w-full h-full object-cover cursor-zoom-in"
-                            />
-                          ) : (
-                            <div className="text-center text-xs text-[#5C6470] px-4">
-                              <ImageIcon className="w-7 h-7 mx-auto mb-1 text-[#0077FF]/70" />
-                              <div className="font-semibold">Баннер ещё не установлен</div>
-                              <div className="text-[11px] text-[#818C99]">
-                                Рекомендуемый размер — горизонтальное изображение 16:9
+                          <div className="min-w-0 flex-1 space-y-2">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <div className="text-sm font-bold text-[#19191A] truncate">
+                                {profile?.displayName || 'Пользователь'}
                               </div>
+                              {profile?.isPrivateAccount && (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold shrink-0">
+                                  <Lock className="w-3 h-3" />
+                                  <span>Личный аккаунт</span>
+                                </span>
+                              )}
                             </div>
-                          )}
-                          <div className="absolute bottom-3 left-4 flex items-center gap-2.5 bg-white/90 backdrop-blur-sm px-3 py-1.5 rounded-xl shadow-xs">
-                            <div className="w-8 h-8 rounded-full bg-[#EDEFEF] overflow-hidden shrink-0">
+                            <div className="text-xs text-[#818C99] truncate">{contactSubtitle}</div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => avatarInputRef.current?.click()}
+                                disabled={uploadingAvatar}
+                                className="px-3 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                              >
+                                {uploadingAvatar ? 'Загрузка…' : 'Загрузить / Заменить фото'}
+                              </button>
                               {profile?.avatarUrl && (
-                                <img
-                                  src={profile.avatarUrl}
-                                  alt={profile.displayName}
-                                  className="w-full h-full object-cover"
-                                />
-                              )}
-                            </div>
-                            <span className="text-xs font-bold text-[#19191A]">
-                              {profile?.displayName}
-                            </span>
-                          </div>
-                        </div>
-
-                        <div className="p-4 flex flex-wrap items-center justify-between gap-2.5 bg-white border-t border-[#E1E3E6]">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={uploadingBanner}
-                              onClick={() => bannerInputRef.current?.click()}
-                              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                            >
-                              {uploadingBanner ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                              ) : (
-                                <Upload className="w-3.5 h-3.5" />
-                              )}
-                              <span>
-                                {profile?.bannerUrl ? 'Заменить баннер' : 'Загрузить баннер'}
-                              </span>
-                            </button>
-                            {profile?.bannerUrl && (
-                              <>
                                 <button
                                   type="button"
-                                  disabled={uploadingBanner}
                                   onClick={() =>
                                     setPhotoLightbox({
-                                      url: profile.bannerUrl!,
-                                      title: `Баннер профиля · ${profile.displayName}`,
+                                      url: profile.avatarUrl,
+                                      title: `${profile.displayName} (@${profile.username})`,
                                     })
                                   }
-                                  className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#19191A] cursor-pointer"
+                                  className="px-3 py-1.5 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#19191A] cursor-pointer"
                                 >
-                                  Предпросмотр
+                                  Открыть полностью
                                 </button>
-                                <button
-                                  type="button"
-                                  disabled={uploadingBanner}
-                                  onClick={() => void handleRemoveBanner()}
-                                  className="px-3 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                  <span>Удалить</span>
-                                </button>
-                              </>
+                              )}
+                            </div>
+                            {avatarUploadError && (
+                              <div className="text-[11px] text-rose-600 bg-rose-50 border border-rose-200 px-3 py-1.5 rounded-lg mt-2">
+                                {avatarUploadError}
+                              </div>
                             )}
                           </div>
-                          {bannerError && (
-                            <span className="text-xs font-medium text-[#E64646]">{bannerError}</span>
-                          )}
                         </div>
-                      </div>
+                      </SettingsSubModal>
                     )}
 
-                    {profileEditMenu === 'relationship' && (
-                      <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                        <div>
-                          <div className="text-xs font-bold text-[#19191A]">
-                            Основная кнопка взаимодействия в профиле
+                    {profileSectionModal === 'banner' && (
+                      <SettingsSubModal
+                        title="Баннер профиля"
+                        subtitle="Рекомендуемый размер — горизонтальное изображение 16:9"
+                        size="lg"
+                        onClose={() => setProfileSectionModal(null)}
+                      >
+                        <div className="rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] overflow-hidden">
+                          <div className="relative h-40 sm:h-48 w-full bg-gradient-to-br from-[#0077FF]/20 via-[#DCEBFF] to-[#EDF4FF] flex items-center justify-center overflow-hidden">
+                            {profile?.bannerUrl ? (
+                              <img
+                                src={profile.bannerUrl}
+                                alt="Предпросмотр баннера"
+                                onClick={() =>
+                                  setPhotoLightbox({
+                                    url: profile.bannerUrl!,
+                                    title: `Баннер профиля · ${profile.displayName}`,
+                                  })
+                                }
+                                className="w-full h-full object-cover cursor-zoom-in"
+                              />
+                            ) : (
+                              <div className="text-center text-xs text-[#5C6470] px-4">
+                                <ImageIcon className="w-7 h-7 mx-auto mb-1 text-[#0077FF]/70" />
+                                <div className="font-semibold">Баннер ещё не установлен</div>
+                                <div className="text-[11px] text-[#818C99]">
+                                  Рекомендуемый размер — горизонтальное изображение 16:9
+                                </div>
+                              </div>
+                            )}
+                            <div className="absolute bottom-3 left-4 flex items-center gap-2.5 bg-white px-3 py-1.5 rounded-xl shadow-xs">
+                              <div className="w-8 h-8 rounded-full bg-[#EDEFEF] overflow-hidden shrink-0">
+                                {profile?.avatarUrl && (
+                                  <img
+                                    src={profile.avatarUrl}
+                                    alt={profile.displayName}
+                                    className="w-full h-full object-cover"
+                                  />
+                                )}
+                              </div>
+                              <span className="text-xs font-bold text-[#19191A]">
+                                {profile?.displayName}
+                              </span>
+                            </div>
                           </div>
-                          <p className="text-[11px] text-[#818C99] mt-0.5">
-                            Выберите единый вариант кнопки на вашей странице и в списке людей — без дублирующихся кнопок. Все входящие можно принять в разделе «Подписчики».
-                          </p>
+
+                          <div className="p-4 flex flex-wrap items-center justify-between gap-2.5 bg-white border-t border-[#E1E3E6]">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={uploadingBanner}
+                                onClick={() => bannerInputRef.current?.click()}
+                                className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                              >
+                                {uploadingBanner ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <Upload className="w-3.5 h-3.5" />
+                                )}
+                                <span>
+                                  {profile?.bannerUrl ? 'Заменить баннер' : 'Загрузить баннер'}
+                                </span>
+                              </button>
+                              {profile?.bannerUrl && (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={uploadingBanner}
+                                    onClick={() =>
+                                      setPhotoLightbox({
+                                        url: profile.bannerUrl!,
+                                        title: `Баннер профиля · ${profile.displayName}`,
+                                      })
+                                    }
+                                    className="px-3 py-2 rounded-xl bg-[#F0F2F5] hover:bg-[#E4E6EB] text-xs font-semibold text-[#19191A] cursor-pointer"
+                                  >
+                                    Предпросмотр
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={uploadingBanner}
+                                    onClick={() => void handleRemoveBanner()}
+                                    className="px-3 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                    <span>Удалить</span>
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                            {bannerError && (
+                              <span className="text-xs font-medium text-[#E64646]">{bannerError}</span>
+                            )}
+                          </div>
                         </div>
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      </SettingsSubModal>
+                    )}
+
+                    {profileSectionModal === 'relationship' && (
+                      <SettingsSubModal
+                        title="Друзья / Подписки"
+                        subtitle="Основная кнопка взаимодействия в профиле"
+                        size="md"
+                        onClose={() => setProfileSectionModal(null)}
+                      >
+                        <p className="text-xs text-[#818C99] leading-relaxed">
+                          Выберите единый вариант кнопки на вашей странице и в списке людей — без дублирующихся кнопок. Все входящие можно принять в разделе «Подписчики».
+                        </p>
+                        <div className="space-y-2">
                           {[
                             {
                               id: 'friends' as const,
@@ -2600,10 +2756,10 @@ export const SettingsView: React.FC = () => {
                                   setRelationshipMode(opt.id);
                                   void updatePublicProfile({ relationshipMode: opt.id });
                                 }}
-                                className={`p-3 rounded-xl border text-left cursor-pointer transition-all ${
+                                className={`w-full p-3.5 rounded-xl border text-left cursor-pointer transition-all ${
                                   selected
                                     ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
-                                    : 'bg-white border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/40'
+                                    : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/40'
                                 }`}
                               >
                                 <div className="flex items-center justify-between text-xs font-bold">
@@ -2617,11 +2773,16 @@ export const SettingsView: React.FC = () => {
                             );
                           })}
                         </div>
-                      </div>
+                      </SettingsSubModal>
                     )}
 
-                    {profileEditMenu === 'basic' && (
-                      <>
+                    {profileSectionModal === 'basic' && (
+                      <SettingsSubModal
+                        title="Данные профиля"
+                        subtitle="Отображаемое имя, @username и описание"
+                        size="lg"
+                        onClose={() => setProfileSectionModal(null)}
+                      >
                         <div className="flex items-center gap-4 p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
                           <div
                             onClick={() => avatarInputRef.current?.click()}
@@ -2662,7 +2823,7 @@ export const SettingsView: React.FC = () => {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => setProfileEditMenu('banner')}
+                                onClick={() => setProfileSectionModal('banner')}
                                 className="px-3 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#19191A] cursor-pointer"
                               >
                                 Баннер профиля
@@ -2726,7 +2887,10 @@ export const SettingsView: React.FC = () => {
                             </button>
                             <button
                               type="button"
-                              onClick={() => setSection('profile')}
+                              onClick={() => {
+                                setProfileSectionModal(null);
+                                setSection('profile');
+                              }}
                               className="v7-btn-secondary sm:w-auto px-4"
                             >
                               <User className="w-4 h-4 text-[#0077FF] shrink-0" />
@@ -2734,292 +2898,249 @@ export const SettingsView: React.FC = () => {
                             </button>
                           </div>
                         </form>
-                      </>
+                      </SettingsSubModal>
                     )}
-
-                    {/* Опасная зона: Удаление аккаунта */}
-                    <div className="pt-4 border-t border-[#ECEFF4]">
-                      <div className="p-4 rounded-2xl bg-[#FFF5F5] border border-[#FFD6D6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-bold text-[#D92D20] flex items-center gap-1.5">
-                            <Trash2 className="w-4 h-4 shrink-0" />
-                            <span>Удаление аккаунта Mender</span>
-                          </div>
-                          <p className="text-[11px] text-[#7A271A] leading-relaxed">
-                            Безвозвратно удаляет ваш профиль, приватные настройки, публикации, сеансы и учётную запись входа.
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={openDeleteAccountDialog}
-                          className="px-3.5 py-2 rounded-xl bg-[#E64646] hover:bg-[#D92D20] text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 cursor-pointer transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                          <span>Удалить аккаунт</span>
-                        </button>
-                      </div>
-                    </div>
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 2: ОФОРМЛЕНИЕ, ТЕМЫ И ОБОИ ЧАТОВ */}
+                {/* КАТЕГОРИЯ 2: ОФОРМЛЕНИЕ, ТЕМЫ И ОБОИ ЧАТОВ (компактное меню кнопок) */}
                 {activeDesktopSettingsTab === 'appearance' && (
-                  <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-5">
-                    <div>
-                      <h2 className="text-base font-bold text-[#19191A]">
-                        Оформление, темы и обои
-                      </h2>
-                      <p className="text-xs text-[#818C99] mt-0.5">
-                        Выберите светлую, тёмную тему или свой собственный фон и настройте обои в чатах
-                      </p>
-                    </div>
-
-                    <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                      <ToggleRow
-                        label="Тёмная тема Mender"
-                        description="Мгновенное переключение между светлой и тёмной палитрой интерфейса"
-                        icon={<Moon className="w-4 h-4 text-[#0077FF]" />}
-                        checked={themeMode === 'dark'}
-                        onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
-                      />
-                      <div className="pt-3 border-t border-[#E1E3E6]">
-                        <ToggleRow
-                          label="Эффект Liquid Glass"
-                          description="Полупрозрачные матовые карточки, мягкие блики и эффект жидкого стекла"
-                          icon={<Sparkles className="w-4 h-4 text-[#0077FF]" />}
-                          checked={liquidGlassEnabled}
-                          onChange={enabled => setLiquidGlassEnabled(enabled)}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-3 gap-2.5">
-                      <button
-                        type="button"
-                        onClick={() => setThemeMode('light')}
-                        className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                          themeMode === 'light'
-                            ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
-                            : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
-                        }`}
-                      >
-                        <Sun className="w-5 h-5 shrink-0" />
-                        <span>Светлая</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setThemeMode('dark')}
-                        className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                          themeMode === 'dark'
-                            ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
-                            : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
-                        }`}
-                      >
-                        <Moon className="w-5 h-5 shrink-0" />
-                        <span>Тёмная</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setThemeMode('custom')}
-                        className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
-                          themeMode === 'custom'
-                            ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
-                            : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
-                        }`}
-                      >
-                        <Palette className="w-5 h-5 shrink-0" />
-                        <span>Свой стиль</span>
-                      </button>
-                    </div>
-
-                    {themeMode === 'custom' && (
-                      <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3.5">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className="text-xs font-semibold text-[#19191A]">
-                            Цвет фона приложения:
-                          </span>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            {[
-                              { hex: '#1E293B', label: 'Сапфир' },
-                              { hex: '#0F172A', label: 'Ночь' },
-                              { hex: '#1E1B4B', label: 'Индиго' },
-                              { hex: '#064E3B', label: 'Изумруд' },
-                              { hex: '#3B071E', label: 'Бордо' },
-                              { hex: '#EAE4F7', label: 'Лаванда' },
-                              { hex: '#F5EFE6', label: 'Песочный' },
-                              { hex: '#E0F2FE', label: 'Небо' },
-                            ].map(p => (
-                              <button
-                                key={p.hex}
-                                type="button"
-                                onClick={() => setCustomThemeBgColor(p.hex)}
-                                className={`w-6 h-6 rounded-full border cursor-pointer transition-transform ${
-                                  customThemeBgColor === p.hex
-                                    ? 'scale-110 ring-2 ring-[#0077FF]'
-                                    : 'border-[#E1E3E6]'
-                                }`}
-                                style={{ backgroundColor: p.hex }}
-                                title={p.label}
-                              />
-                            ))}
-                            <input
-                              type="color"
-                              value={customThemeBgColor}
-                              onChange={e => setCustomThemeBgColor(e.target.value)}
-                              className="w-7 h-7 rounded-lg cursor-pointer border border-[#E1E3E6] bg-transparent"
-                              title="Выбрать любой цвет"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#E1E3E6]">
-                          <span className="text-xs font-semibold text-[#19191A]">
-                            Оттенок карточек:
-                          </span>
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => setCustomThemeCardTone('light')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
-                                customThemeCardTone === 'light'
-                                  ? 'bg-[#0077FF] text-white border-[#0077FF]'
-                                  : 'bg-white text-[#19191A] border-[#E1E3E6]'
-                              }`}
-                            >
-                              Светлые
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setCustomThemeCardTone('dark')}
-                              className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
-                                customThemeCardTone === 'dark'
-                                  ? 'bg-[#0077FF] text-white border-[#0077FF]'
-                                  : 'bg-white text-[#19191A] border-[#E1E3E6]'
-                              }`}
-                            >
-                              Тёмные
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#E1E3E6]">
-                          <input
-                            ref={customThemeFileInputRef}
-                            type="file"
-                            accept="image/*"
-                            onChange={handleCustomThemeImageUpload}
-                            className="hidden"
-                          />
-                          <button
-                            type="button"
-                            onClick={() => customThemeFileInputRef.current?.click()}
-                            className="px-3.5 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
-                          >
-                            <Upload className="w-3.5 h-3.5" />
-                            <span>Загрузить своё фото на фон</span>
-                          </button>
-
-                          {customThemeBgImage && (
-                            <button
-                              type="button"
-                              onClick={() => setCustomThemeBgImage('')}
-                              className="px-3 py-2 rounded-lg bg-[#FFEAEA] text-[#E64646] text-xs font-semibold cursor-pointer"
-                            >
-                              Удалить фото фона
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    <div className="pt-2 border-t border-[#E1E3E6] flex items-center justify-between gap-3 flex-wrap">
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div>
-                        <div className="text-sm font-bold text-[#19191A]">
-                          Студия обоев для чатов
-                        </div>
-                        <div className="text-xs text-[#818C99]">
-                          Установите фирменные обои или свою картинку внутри диалогов
-                        </div>
+                        <h2 className="text-base font-bold text-[#19191A]">
+                          Оформление, темы и обои
+                        </h2>
+                        <p className="text-xs text-[#818C99] mt-0.5">
+                          Выберите нужный пункт для настройки внешнего вида
+                        </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setShowWallpaperModal(true)}
-                        className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer"
-                      >
-                        <Sparkles className="w-4 h-4" />
-                        <span>Открыть студию обоев</span>
-                      </button>
+
+                      <div className="space-y-2">
+                        <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Тёмная тема Mender"
+                            description="Мгновенное переключение палитры"
+                            icon={<Moon className="w-4 h-4 text-[#0077FF]" />}
+                            checked={themeMode === 'dark'}
+                            onChange={enabled => setThemeMode(enabled ? 'dark' : 'light')}
+                            className="py-0.5"
+                          />
+                        </div>
+
+                        <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Эффект Liquid Glass"
+                            description="Матовые карточки и мягкие блики"
+                            icon={<Sparkles className="w-4 h-4 text-[#0077FF]" />}
+                            checked={liquidGlassEnabled}
+                            onChange={enabled => setLiquidGlassEnabled(enabled)}
+                            className="py-0.5"
+                          />
+                        </div>
+
+                        <SettingsMenuRow
+                          icon={<Palette className="w-4.5 h-4.5" />}
+                          title="Тема и свой стиль"
+                          subtitle="Светлая, тёмная, свой цвет, оттенок карточек и фото фона"
+                          value={
+                            themeMode === 'dark'
+                              ? 'Тёмная'
+                              : themeMode === 'custom'
+                              ? 'Свой стиль'
+                              : 'Светлая'
+                          }
+                          onClick={() => setAppearanceSectionModal('theme')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<ImageIcon className="w-4.5 h-4.5" />}
+                          title="Студия обоев для чатов"
+                          subtitle="Фирменные обои или своя картинка в диалогах"
+                          onClick={() => setShowWallpaperModal(true)}
+                        />
+
+                        {(() => {
+                          const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
+                          const navAppearance = parseNavAppearance(privateData?.navButtonShape);
+                          return (
+                            <SettingsMenuRow
+                              icon={<LayoutGrid className="w-4.5 h-4.5" />}
+                              title="Кнопки нижней панели"
+                              subtitle={`Порядок и вид${!navAppearance.showLabels ? ' · без подписей' : ''}`}
+                              value={`${activeNavItems.length} кнопок`}
+                              onClick={() => setShowMobileNavMenuModal(true)}
+                            />
+                          );
+                        })()}
+                      </div>
                     </div>
 
-                    {/* КНОПКА МЕНЮ: НАСТРОЙКА НИЖНЕЙ ПАНЕЛИ НАВИГАЦИИ */}
-                    <div className="pt-4 border-t border-[#E1E3E6]">
-                      {(() => {
-                        const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
-                        const navAppearance = parseNavAppearance(privateData?.navButtonShape);
-                        const summaryLabels = activeNavItems
-                          .map(key => NAV_ITEM_META[key]?.label || key)
-                          .join(' · ');
-
-                        return (
+                    {appearanceSectionModal === 'theme' && (
+                      <SettingsSubModal
+                        title="Тема и свой стиль"
+                        subtitle="Настройка цветовой схемы и фона приложения"
+                        size="lg"
+                        onClose={() => setAppearanceSectionModal(null)}
+                      >
+                        <div className="grid grid-cols-3 gap-2.5">
                           <button
                             type="button"
-                            onClick={() => setShowMobileNavMenuModal(true)}
-                            className="w-full p-3.5 rounded-2xl bg-[#F7F8FA] hover:bg-[#EBF3FF]/70 border border-[#E1E3E6] hover:border-[#0077FF]/45 flex items-center justify-between gap-3 text-left transition-all cursor-pointer group"
+                            onClick={() => setThemeMode('light')}
+                            className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                              themeMode === 'light'
+                                ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
+                                : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
+                            }`}
                           >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div className="w-10 h-10 rounded-xl bg-[#8B5CF6]/12 text-[#8B5CF6] flex items-center justify-center shrink-0">
-                                <LayoutGrid className="w-5 h-5" />
-                              </div>
-                              <div className="min-w-0 space-y-0.5">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-sm font-bold text-[#19191A] group-hover:text-[#0077FF] transition-colors">
-                                    Кнопки нижней панели
-                                  </span>
-                                  <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
-                                    {activeNavItems.length} кнопок
-                                  </span>
-                                </div>
-                                <div className="text-xs text-[#818C99]">
-                                  Предпросмотр, порядок кнопок, другие разделы и настройка под себя
-                                </div>
-                                <div className="text-[11px] font-semibold text-[#0077FF] truncate pt-0.5">
-                                  {summaryLabels}
-                                  {!navAppearance.showLabels ? ' · без подписей' : ''}
-                                </div>
+                            <Sun className="w-5 h-5 shrink-0" />
+                            <span>Светлая</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setThemeMode('dark')}
+                            className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                              themeMode === 'dark'
+                                ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
+                                : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
+                            }`}
+                          >
+                            <Moon className="w-5 h-5 shrink-0" />
+                            <span>Тёмная</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => setThemeMode('custom')}
+                            className={`py-3 px-3 rounded-xl border text-xs font-bold flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-all ${
+                              themeMode === 'custom'
+                                ? 'bg-[#0077FF] text-white border-[#0077FF] shadow-xs'
+                                : 'bg-[#F7F8FA] text-[#19191A] border-[#E1E3E6] hover:border-[#0077FF]'
+                            }`}
+                          >
+                            <Palette className="w-5 h-5 shrink-0" />
+                            <span>Свой стиль</span>
+                          </button>
+                        </div>
+
+                        {themeMode === 'custom' && (
+                          <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3.5">
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <span className="text-xs font-semibold text-[#19191A]">
+                                Цвет фона приложения:
+                              </span>
+                              <div className="flex items-center gap-2 flex-wrap">
+                                {[
+                                  { hex: '#1E293B', label: 'Сапфир' },
+                                  { hex: '#0F172A', label: 'Ночь' },
+                                  { hex: '#1E1B4B', label: 'Индиго' },
+                                  { hex: '#064E3B', label: 'Изумруд' },
+                                  { hex: '#3B071E', label: 'Бордо' },
+                                  { hex: '#EAE4F7', label: 'Лаванда' },
+                                  { hex: '#F5EFE6', label: 'Песочный' },
+                                  { hex: '#E0F2FE', label: 'Небо' },
+                                ].map(p => (
+                                  <button
+                                    key={p.hex}
+                                    type="button"
+                                    onClick={() => setCustomThemeBgColor(p.hex)}
+                                    className={`w-6 h-6 rounded-full border cursor-pointer transition-transform ${
+                                      customThemeBgColor === p.hex
+                                        ? 'scale-110 ring-2 ring-[#0077FF]'
+                                        : 'border-[#E1E3E6]'
+                                    }`}
+                                    style={{ backgroundColor: p.hex }}
+                                    title={p.label}
+                                  />
+                                ))}
+                                <input
+                                  type="color"
+                                  value={customThemeBgColor}
+                                  onChange={e => setCustomThemeBgColor(e.target.value)}
+                                  className="w-7 h-7 rounded-lg cursor-pointer border border-[#E1E3E6] bg-transparent"
+                                  title="Выбрать любой цвет"
+                                />
                               </div>
                             </div>
 
-                            <div className="flex items-center gap-1.5 shrink-0 px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] group-hover:border-[#0077FF] text-xs font-bold text-[#0077FF]">
-                              <span>Меню</span>
-                              <ChevronRight className="w-4 h-4" />
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#E1E3E6]">
+                              <span className="text-xs font-semibold text-[#19191A]">
+                                Оттенок карточек:
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomThemeCardTone('light')}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
+                                    customThemeCardTone === 'light'
+                                      ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                      : 'bg-white text-[#19191A] border-[#E1E3E6]'
+                                  }`}
+                                >
+                                  Светлые
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomThemeCardTone('dark')}
+                                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold cursor-pointer border ${
+                                    customThemeCardTone === 'dark'
+                                      ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                      : 'bg-white text-[#19191A] border-[#E1E3E6]'
+                                  }`}
+                                >
+                                  Тёмные
+                                </button>
+                              </div>
                             </div>
-                          </button>
-                        );
-                      })()}
-                    </div>
+
+                            <div className="flex items-center justify-between gap-2 flex-wrap pt-2 border-t border-[#E1E3E6]">
+                              <input
+                                ref={customThemeFileInputRef}
+                                type="file"
+                                accept="image/*"
+                                onChange={handleCustomThemeImageUpload}
+                                className="hidden"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => customThemeFileInputRef.current?.click()}
+                                className="px-3.5 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                              >
+                                <Upload className="w-3.5 h-3.5" />
+                                <span>Загрузить своё фото на фон</span>
+                              </button>
+
+                              {customThemeBgImage && (
+                                <button
+                                  type="button"
+                                  onClick={() => setCustomThemeBgImage('')}
+                                  className="px-3 py-2 rounded-lg bg-[#FFEAEA] text-[#E64646] text-xs font-semibold cursor-pointer"
+                                >
+                                  Удалить фото фона
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </SettingsSubModal>
+                    )}
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 2.3: БЫСТРЫЕ РЕАКЦИИ (ДО 16 ЭМОДЗИ) */}
+                {/* КАТЕГОРИЯ 2.3: БЫСТРЫЕ РЕАКЦИИ (компактное меню кнопок) */}
                 {activeDesktopSettingsTab === 'quick_reactions' && (
-                  <div className="space-y-4">
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+                      <div className="flex items-center justify-between gap-2">
                         <div>
-                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
-                            <Smile className="w-4 h-4 text-[#0077FF]" />
-                            <span>Быстрые реакции</span>
-                            <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[11px] font-bold tabular-nums">
-                              {quickReactions.length} / {MAX_QUICK_REACTIONS}
-                            </span>
+                          <h2 className="text-base font-bold text-[#19191A]">
+                            Быстрые реакции
                           </h2>
                           <p className="text-xs text-[#818C99] mt-0.5">
-                            Настройте панель быстрых реакций (максимум {MAX_QUICK_REACTIONS} эмодзи), которая открывается при нажатии на сообщение
+                            Панель эмодзи при нажатии на сообщение ({quickReactions.length} / {MAX_QUICK_REACTIONS})
                           </p>
                         </div>
-
                         <button
                           type="button"
                           onClick={() =>
@@ -3042,12 +3163,11 @@ export const SettingsView: React.FC = () => {
                         </div>
                       )}
 
-                      {/* Живой предпросмотр панели как на скриншоте */}
-                      <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                      <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
                         <div className="text-[11px] font-semibold text-[#626D7A]">
-                          Предпросмотр панели быстрых реакций
+                          Предпросмотр панели
                         </div>
-                        <div className="inline-flex max-w-full overflow-x-auto items-center gap-1.5 px-3 py-2 rounded-full bg-white border border-[#E1E3E6] shadow-xs">
+                        <div className="inline-flex max-w-full overflow-x-auto items-center gap-1 px-2.5 py-1.5 rounded-full bg-white border border-[#E1E3E6]">
                           {quickReactions.map(emoji => (
                             <span
                               key={`preview_${emoji}`}
@@ -3059,16 +3179,38 @@ export const SettingsView: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Порядок и удаление активных реакций (перетаскивание и компактные плитки) */}
-                      <div className="space-y-3">
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
-                          <span className="text-xs font-bold text-[#19191A]">
-                            Ваши выбранные реакции
-                          </span>
-                          <span className="text-[11px] text-[#818C99]">
-                            Перетащите эмодзи для порядка · 1-я реакция — быстрая по клику
-                          </span>
-                        </div>
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<Smile className="w-4.5 h-4.5" />}
+                          title="Выбранные реакции и порядок"
+                          subtitle="Перетаскивание, выбор главной (#1) и удаление"
+                          value={`${quickReactions.length} / ${MAX_QUICK_REACTIONS}`}
+                          onClick={() => setReactionsSectionModal('selected')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<Plus className="w-4.5 h-4.5" />}
+                          title="Добавить эмодзи из каталога"
+                          subtitle="Каталог эмодзи или свой символ"
+                          value={`Свободно: ${Math.max(0, MAX_QUICK_REACTIONS - quickReactions.length)}`}
+                          onClick={() => setReactionsSectionModal('catalog')}
+                        />
+                      </div>
+                    </div>
+
+                    {reactionsSectionModal === 'selected' && (
+                      <SettingsSubModal
+                        title="Ваши выбранные реакции"
+                        subtitle="Перетащите эмодзи для порядка · 1-я реакция — быстрая"
+                        size="lg"
+                        onClose={() => setReactionsSectionModal(null)}
+                      >
+                        {quickReactionsNotice && (
+                          <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] border border-[#C8E6C9] text-xs font-semibold text-[#2E7D32] flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>{quickReactionsNotice}</span>
+                          </div>
+                        )}
 
                         <div className="flex flex-wrap gap-2.5">
                           {quickReactions.map((emoji, idx) => {
@@ -3125,7 +3267,7 @@ export const SettingsView: React.FC = () => {
                                     : isPicked
                                     ? 'bg-[#EBF3FF] border-[#0077FF] ring-2 ring-[#0077FF]/30'
                                     : isPrimary
-                                    ? 'bg-[#F0F7FF] border-[#0077FF]/55 shadow-2xs'
+                                    ? 'bg-[#EBF3FF] border-[#0077FF]/55 shadow-2xs'
                                     : 'bg-[#F7F8FA] border-[#E1E3E6] hover:border-[#0077FF]/45 hover:bg-white'
                                 } ${draggingReactionEmoji === emoji ? 'opacity-45 scale-95' : ''}`}
                               >
@@ -3206,19 +3348,17 @@ export const SettingsView: React.FC = () => {
                             </div>
                           </div>
                         )}
-                      </div>
+                      </SettingsSubModal>
+                    )}
 
-                      {/* Каталог эмодзи и добавление своих (до 16) */}
-                      <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#19191A]">
-                            Добавить эмодзи в быстрые реакции
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#0077FF]">
-                            Осталось слотов: {Math.max(0, MAX_QUICK_REACTIONS - quickReactions.length)}
-                          </span>
-                        </div>
-
+                    {reactionsSectionModal === 'catalog' && (
+                      <SettingsSubModal
+                        title="Добавить эмодзи"
+                        subtitle={`Осталось слотов: ${Math.max(0, MAX_QUICK_REACTIONS - quickReactions.length)} из ${MAX_QUICK_REACTIONS}`}
+                        size="lg"
+                        fullHeightOnDesktop
+                        onClose={() => setReactionsSectionModal(null)}
+                      >
                         <div className="flex flex-wrap gap-1.5">
                           {REACTION_EMOJI_CATALOG.map(emoji => {
                             const isAdded = quickReactions.includes(emoji);
@@ -3256,14 +3396,14 @@ export const SettingsView: React.FC = () => {
                           })}
                         </div>
 
-                        <div className="flex items-center gap-2 pt-1">
+                        <div className="flex items-center gap-2 pt-3 border-t border-[#E1E3E6]">
                           <input
                             type="text"
                             value={customQuickReactionInput}
                             onChange={e => setCustomQuickReactionInput(e.target.value)}
                             placeholder="Введите любой эмодзи (например 🫶 или 🍓)"
                             maxLength={16}
-                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                            className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
                           />
                           <button
                             type="button"
@@ -3285,372 +3425,341 @@ export const SettingsView: React.FC = () => {
                             <span>Добавить</span>
                           </button>
                         </div>
-                      </div>
-                    </div>
+                      </SettingsSubModal>
+                    )}
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 2.5: РЕДАКТОР КНОПОК (БОКОВАЯ ПАНЕЛЬ ПК + НИЖНЯЯ ПАНЕЛЬ ТЕЛЕФОНА) */}
+                {/* КАТЕГОРИЯ 2.5: РЕДАКТОР КНОПОК (компактное меню кнопок) */}
                 {activeDesktopSettingsTab === 'buttons' && (
-                  <div className="space-y-4">
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
-                            <SlidersHorizontal className="w-4 h-4 text-[#0077FF]" />
-                            <span>Редактор кнопок навигации</span>
-                          </h2>
-                          <p className="text-xs text-[#818C99] mt-0.5">
-                            Настраивайте порядок, видимость и стиль кнопок боковой панели ПК и нижней панели телефона
-                          </p>
-                        </div>
-
-                        <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-[#F3F5F8] dark:bg-[#15171A] shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setButtonEditorScope('desktop')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                              buttonEditorScope === 'desktop'
-                                ? 'bg-white text-[#0077FF] shadow-xs'
-                                : 'text-[#626D7A] hover:text-[#19191A]'
-                            }`}
-                          >
-                            Боковая (ПК)
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setButtonEditorScope('mobile')}
-                            className={`px-3 py-1.5 rounded-lg text-xs font-bold cursor-pointer transition-colors ${
-                              buttonEditorScope === 'mobile'
-                                ? 'bg-white text-[#0077FF] shadow-xs'
-                                : 'text-[#626D7A] hover:text-[#19191A]'
-                            }`}
-                          >
-                            Нижняя (Телефон)
-                          </button>
-                        </div>
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+                      <div>
+                        <h2 className="text-base font-bold text-[#19191A]">
+                          Редактор кнопок навигации
+                        </h2>
+                        <p className="text-xs text-[#818C99] mt-0.5">
+                          Выберите панель для настройки порядка, видимости и стиля
+                        </p>
                       </div>
 
                       {sidebarEditorNotice && (
-                        <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] dark:bg-emerald-500/15 border border-[#C8E6C9] dark:border-emerald-500/30 text-xs font-semibold text-[#2E7D32] dark:text-emerald-300 flex items-center gap-2">
+                        <div className="px-3 py-2 rounded-xl bg-[#E8F9E8] border border-[#C8E6C9] text-xs font-semibold text-[#2E7D32] flex items-center gap-2">
                           <CheckCircle2 className="w-4 h-4 shrink-0" />
                           <span>{sidebarEditorNotice}</span>
                         </div>
                       )}
 
-                      {buttonEditorScope === 'desktop' ? (
-                        <div className="space-y-4">
-                          {/* Живой предпросмотр боковой панели */}
-                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
-                            <div className="flex items-center justify-between text-xs font-bold text-[#19191A]">
-                              <span className="flex items-center gap-1.5">
-                                <Monitor className="w-3.5 h-3.5 text-[#0077FF]" />
-                                <span>Предпросмотр кнопок боковой панели</span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  const defaults = resetSidebarConfig(profile?.uid);
-                                  setSidebarConfig(defaults);
-                                  setSidebarEditorNotice('Кнопки боковой панели сброшены по умолчанию');
-                                }}
-                                className="px-2.5 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-[11px] font-semibold text-[#0077FF] flex items-center gap-1 cursor-pointer"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                <span>Сбросить</span>
-                              </button>
-                            </div>
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<Monitor className="w-4.5 h-4.5" />}
+                          title="Боковая панель (ПК)"
+                          subtitle="Порядок, видимость, форма, акцент и тумблеры"
+                          value={`${
+                            sidebarConfig.order.filter(
+                              id => id === 'chats' || !sidebarConfig.hiddenIds.includes(id)
+                            ).length
+                          } видно`}
+                          onClick={() => setButtonsSectionModal('desktop')}
+                        />
 
-                            <div className="flex flex-wrap gap-1.5 pt-1">
-                              {sidebarConfig.order
-                                .filter(
-                                  id => id === 'chats' || !sidebarConfig.hiddenIds.includes(id)
-                                )
-                                .map((id, i) => {
-                                  const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
-                                  if (!meta) return null;
-                                  const accent = SIDEBAR_ACCENT_STYLES[sidebarConfig.accent];
-                                  const shapeCls = getSidebarShapeClass(sidebarConfig.shape);
-                                  const isSampleActive = i === 0;
-                                  return (
-                                    <span
-                                      key={id}
-                                      className={`px-3 py-1.5 ${shapeCls} text-xs font-semibold transition-all ${
-                                        isSampleActive
-                                          ? accent.activeLight
-                                          : 'bg-white border border-[#E1E3E6] text-[#2C3138]'
-                                      }`}
-                                    >
-                                      {meta.label}
-                                    </span>
-                                  );
-                                })}
-                              {sidebarConfig.showCreateButton && (
-                                <span
-                                  className={`px-3 py-1.5 ${getSidebarShapeClass(
-                                    sidebarConfig.shape
-                                  )} text-xs font-semibold flex items-center gap-1 ${
-                                    SIDEBAR_ACCENT_STYLES[sidebarConfig.accent].createLight
+                        {(() => {
+                          const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
+                          const navAppearance = parseNavAppearance(privateData?.navButtonShape);
+                          return (
+                            <SettingsMenuRow
+                              icon={<Smartphone className="w-4.5 h-4.5" />}
+                              title="Нижняя панель (Телефон)"
+                              subtitle={`Живой редактор · ${
+                                navAppearance.showLabels ? 'с подписями' : 'без подписей'
+                              }`}
+                              value={`${activeNavItems.length} кнопок`}
+                              onClick={() => setShowMobileNavMenuModal(true)}
+                            />
+                          );
+                        })()}
+                      </div>
+                    </div>
+
+                    {buttonsSectionModal === 'desktop' && (
+                      <SettingsSubModal
+                        title="Боковая панель (ПК)"
+                        subtitle="Порядок, отображение и стиль кнопок"
+                        size="xl"
+                        fullHeightOnDesktop
+                        onClose={() => setButtonsSectionModal(null)}
+                      >
+                        <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2">
+                          <div className="flex items-center justify-between text-xs font-bold text-[#19191A]">
+                            <span className="flex items-center gap-1.5">
+                              <Monitor className="w-3.5 h-3.5 text-[#0077FF]" />
+                              <span>Предпросмотр кнопок боковой панели</span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const defaults = resetSidebarConfig(profile?.uid);
+                                setSidebarConfig(defaults);
+                                setSidebarEditorNotice('Кнопки боковой панели сброшены по умолчанию');
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-[11px] font-semibold text-[#0077FF] flex items-center gap-1 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              <span>Сбросить</span>
+                            </button>
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5 pt-1">
+                            {sidebarConfig.order
+                              .filter(
+                                id => id === 'chats' || !sidebarConfig.hiddenIds.includes(id)
+                              )
+                              .map((id, i) => {
+                                const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
+                                if (!meta) return null;
+                                const accent = SIDEBAR_ACCENT_STYLES[sidebarConfig.accent];
+                                const shapeCls = getSidebarShapeClass(sidebarConfig.shape);
+                                const isSampleActive = i === 0;
+                                return (
+                                  <span
+                                    key={id}
+                                    className={`px-3 py-1.5 ${shapeCls} text-xs font-semibold transition-all ${
+                                      isSampleActive
+                                        ? accent.activeLight
+                                        : 'bg-white border border-[#E1E3E6] text-[#2C3138]'
+                                    }`}
+                                  >
+                                    {meta.label}
+                                  </span>
+                                );
+                              })}
+                            {sidebarConfig.showCreateButton && (
+                              <span
+                                className={`px-3 py-1.5 ${getSidebarShapeClass(
+                                  sidebarConfig.shape
+                                )} text-xs font-semibold flex items-center gap-1 ${
+                                  SIDEBAR_ACCENT_STYLES[sidebarConfig.accent].createLight
+                                }`}
+                              >
+                                <Plus className="w-3.5 h-3.5" />
+                                <span>Создать</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="space-y-2">
+                          <div className="text-xs font-bold text-[#19191A]">
+                            Порядок и отображение разделов
+                          </div>
+                          <div className="space-y-1.5">
+                            {sidebarConfig.order.map((id, idx) => {
+                              const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
+                              if (!meta) return null;
+                              const isHidden =
+                                id !== 'chats' && sidebarConfig.hiddenIds.includes(id);
+
+                              const moveItem = (dir: -1 | 1) => {
+                                const targetIdx = idx + dir;
+                                if (targetIdx < 0 || targetIdx >= sidebarConfig.order.length) return;
+                                const nextOrder = [...sidebarConfig.order];
+                                const [moved] = nextOrder.splice(idx, 1);
+                                nextOrder.splice(targetIdx, 0, moved);
+                                updateSidebarConfigState(
+                                  { ...sidebarConfig, order: nextOrder },
+                                  'Порядок кнопок обновлён'
+                                );
+                              };
+
+                              const toggleVisibility = () => {
+                                if (id === 'chats') return;
+                                const nextHidden = isHidden
+                                  ? sidebarConfig.hiddenIds.filter(h => h !== id)
+                                  : [...sidebarConfig.hiddenIds, id];
+                                updateSidebarConfigState(
+                                  { ...sidebarConfig, hiddenIds: nextHidden },
+                                  isHidden
+                                    ? `Кнопка «${meta.label}» включена`
+                                    : `Кнопка «${meta.label}» скрыта`
+                                );
+                              };
+
+                              return (
+                                <div
+                                  key={id}
+                                  className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 ${
+                                    isHidden
+                                      ? 'bg-[#F3F5F8] border-[#E1E3E6] opacity-65'
+                                      : 'bg-[#F7F8FA] border-[#E1E3E6]'
                                   }`}
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
-                                  <span>Создать</span>
-                                </span>
+                                  <div className="min-w-0">
+                                    <div className="text-xs font-bold text-[#19191A] flex items-center gap-2">
+                                      <span>{meta.label}</span>
+                                      {id === 'chats' && (
+                                        <span className="px-1.5 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold">
+                                          Основной
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-[#818C99] truncate">
+                                      {meta.description}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={idx === 0}
+                                      onClick={() => moveItem(-1)}
+                                      className="p-1.5 rounded-lg bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] disabled:opacity-35 text-[#2C3138] cursor-pointer"
+                                      title="Выше"
+                                    >
+                                      <ArrowUp className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={idx === sidebarConfig.order.length - 1}
+                                      onClick={() => moveItem(1)}
+                                      className="p-1.5 rounded-lg bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] disabled:opacity-35 text-[#2C3138] cursor-pointer"
+                                      title="Ниже"
+                                    >
+                                      <ArrowDown className="w-3.5 h-3.5" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={id === 'chats'}
+                                      onClick={toggleVisibility}
+                                      className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
+                                        isHidden
+                                          ? 'bg-white border border-[#E1E3E6] text-[#626D7A]'
+                                          : 'bg-[#EBF3FF] text-[#0077FF]'
+                                      }`}
+                                      title={
+                                        id === 'chats'
+                                          ? 'Раздел «Чаты» всегда отображается'
+                                          : isHidden
+                                          ? 'Показать кнопку'
+                                          : 'Скрыть кнопку'
+                                      }
+                                    >
+                                      {isHidden ? (
+                                        <>
+                                          <EyeOff className="w-3.5 h-3.5" />
+                                          <span>Скрыта</span>
+                                        </>
+                                      ) : (
+                                        <>
+                                          <Eye className="w-3.5 h-3.5" />
+                                          <span>Видна</span>
+                                        </>
+                                      )}
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#E1E3E6]">
+                          <div className="space-y-1.5">
+                            <div className="text-xs font-bold text-[#19191A]">Форма кнопок</div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(
+                                [
+                                  { id: 'rounded', label: 'Округлые' },
+                                  { id: 'pill', label: 'Капсула' },
+                                  { id: 'squircle', label: 'Squircle' },
+                                  { id: 'square', label: 'Строгие' },
+                                  { id: 'soft', label: 'С рамкой' },
+                                ] as { id: SidebarButtonShape; label: string }[]
+                              ).map(s => (
+                                <button
+                                  key={s.id}
+                                  type="button"
+                                  onClick={() =>
+                                    updateSidebarConfigState(
+                                      { ...sidebarConfig, shape: s.id },
+                                      `Форма кнопок: ${s.label}`
+                                    )
+                                  }
+                                  className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                                    sidebarConfig.shape === s.id
+                                      ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                      : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
+                                  }`}
+                                >
+                                  {s.label}
+                                </button>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <div className="text-xs font-bold text-[#19191A]">Акцент кнопок</div>
+                            <div className="flex flex-wrap gap-1.5">
+                              {(Object.keys(SIDEBAR_ACCENT_STYLES) as SidebarAccentColor[]).map(
+                                accKey => {
+                                  const acc = SIDEBAR_ACCENT_STYLES[accKey];
+                                  const active = sidebarConfig.accent === accKey;
+                                  return (
+                                    <button
+                                      key={accKey}
+                                      type="button"
+                                      onClick={() =>
+                                        updateSidebarConfigState(
+                                          { ...sidebarConfig, accent: accKey },
+                                          `Цвет акцента: ${acc.label}`
+                                        )
+                                      }
+                                      className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
+                                        active
+                                          ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                          : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
+                                      }`}
+                                    >
+                                      <span
+                                        className="w-2.5 h-2.5 rounded-full shrink-0"
+                                        style={{ backgroundColor: acc.hex }}
+                                      />
+                                      <span>{acc.label}</span>
+                                    </button>
+                                  );
+                                }
                               )}
                             </div>
                           </div>
-
-                          {/* Порядок и видимость кнопок */}
-                          <div className="space-y-2">
-                            <div className="text-xs font-bold text-[#19191A]">
-                              Порядок и отображение разделов
-                            </div>
-                            <div className="space-y-1.5">
-                              {sidebarConfig.order.map((id, idx) => {
-                                const meta = SIDEBAR_ITEM_CATALOG.find(item => item.id === id);
-                                if (!meta) return null;
-                                const isHidden =
-                                  id !== 'chats' && sidebarConfig.hiddenIds.includes(id);
-
-                                const moveItem = (dir: -1 | 1) => {
-                                  const targetIdx = idx + dir;
-                                  if (targetIdx < 0 || targetIdx >= sidebarConfig.order.length) return;
-                                  const nextOrder = [...sidebarConfig.order];
-                                  const [moved] = nextOrder.splice(idx, 1);
-                                  nextOrder.splice(targetIdx, 0, moved);
-                                  updateSidebarConfigState(
-                                    { ...sidebarConfig, order: nextOrder },
-                                    'Порядок кнопок обновлён'
-                                  );
-                                };
-
-                                const toggleVisibility = () => {
-                                  if (id === 'chats') return;
-                                  const nextHidden = isHidden
-                                    ? sidebarConfig.hiddenIds.filter(h => h !== id)
-                                    : [...sidebarConfig.hiddenIds, id];
-                                  updateSidebarConfigState(
-                                    { ...sidebarConfig, hiddenIds: nextHidden },
-                                    isHidden
-                                      ? `Кнопка «${meta.label}» включена`
-                                      : `Кнопка «${meta.label}» скрыта`
-                                  );
-                                };
-
-                                return (
-                                  <div
-                                    key={id}
-                                    className={`p-2.5 rounded-xl border flex items-center justify-between gap-3 ${
-                                      isHidden
-                                        ? 'bg-[#F3F5F8] dark:bg-[#15171A] border-[#E1E3E6] dark:border-[#262930] opacity-65'
-                                        : 'bg-white border-[#E1E3E6]'
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-bold text-[#19191A] flex items-center gap-2">
-                                        <span>{meta.label}</span>
-                                        {id === 'chats' && (
-                                          <span className="px-1.5 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-semibold">
-                                            Основной
-                                          </span>
-                                        )}
-                                      </div>
-                                      <div className="text-[11px] text-[#818C99] truncate">
-                                        {meta.description}
-                                      </div>
-                                    </div>
-
-                                    <div className="flex items-center gap-1 shrink-0">
-                                      <button
-                                        type="button"
-                                        disabled={idx === 0}
-                                        onClick={() => moveItem(-1)}
-                                        className="p-1.5 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:hover:bg-[#2E333D] disabled:opacity-35 text-[#2C3138] cursor-pointer"
-                                        title="Выше"
-                                      >
-                                        <ArrowUp className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={idx === sidebarConfig.order.length - 1}
-                                        onClick={() => moveItem(1)}
-                                        className="p-1.5 rounded-lg bg-[#F3F5F8] hover:bg-[#E5E9F0] dark:hover:bg-[#2E333D] disabled:opacity-35 text-[#2C3138] cursor-pointer"
-                                        title="Ниже"
-                                      >
-                                        <ArrowDown className="w-3.5 h-3.5" />
-                                      </button>
-                                      <button
-                                        type="button"
-                                        disabled={id === 'chats'}
-                                        onClick={toggleVisibility}
-                                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer disabled:opacity-40 ${
-                                          isHidden
-                                            ? 'bg-[#F3F5F8] text-[#626D7A]'
-                                            : 'bg-[#EBF3FF] text-[#0077FF]'
-                                        }`}
-                                        title={
-                                          id === 'chats'
-                                            ? 'Раздел «Чаты» всегда отображается'
-                                            : isHidden
-                                            ? 'Показать кнопку'
-                                            : 'Скрыть кнопку'
-                                        }
-                                      >
-                                        {isHidden ? (
-                                          <>
-                                            <EyeOff className="w-3.5 h-3.5" />
-                                            <span>Скрыта</span>
-                                          </>
-                                        ) : (
-                                          <>
-                                            <Eye className="w-3.5 h-3.5" />
-                                            <span>Видна</span>
-                                          </>
-                                        )}
-                                      </button>
-                                    </div>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* Форма, акцент и дополнительные элементы */}
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#E1E3E6]">
-                            <div className="space-y-1.5">
-                              <div className="text-xs font-bold text-[#19191A]">Форма кнопок</div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {(
-                                  [
-                                    { id: 'rounded', label: 'Округлые' },
-                                    { id: 'pill', label: 'Капсула' },
-                                    { id: 'squircle', label: 'Squircle' },
-                                    { id: 'square', label: 'Строгие' },
-                                    { id: 'soft', label: 'С рамкой' },
-                                  ] as { id: SidebarButtonShape; label: string }[]
-                                ).map(s => (
-                                  <button
-                                    key={s.id}
-                                    type="button"
-                                    onClick={() =>
-                                      updateSidebarConfigState(
-                                        { ...sidebarConfig, shape: s.id },
-                                        `Форма кнопок: ${s.label}`
-                                      )
-                                    }
-                                    className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                                      sidebarConfig.shape === s.id
-                                        ? 'bg-[#0077FF] text-white border-[#0077FF]'
-                                        : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
-                                    }`}
-                                  >
-                                    {s.label}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <div className="text-xs font-bold text-[#19191A]">Акцент кнопок</div>
-                              <div className="flex flex-wrap gap-1.5">
-                                {(Object.keys(SIDEBAR_ACCENT_STYLES) as SidebarAccentColor[]).map(
-                                  accKey => {
-                                    const acc = SIDEBAR_ACCENT_STYLES[accKey];
-                                    const active = sidebarConfig.accent === accKey;
-                                    return (
-                                      <button
-                                        key={accKey}
-                                        type="button"
-                                        onClick={() =>
-                                          updateSidebarConfigState(
-                                            { ...sidebarConfig, accent: accKey },
-                                            `Цвет акцента: ${acc.label}`
-                                          )
-                                        }
-                                        className={`px-2.5 py-1.5 rounded-lg text-xs font-semibold border flex items-center gap-1.5 cursor-pointer ${
-                                          active
-                                            ? 'bg-[#19191A] dark:bg-[#0077FF] text-white border-[#19191A] dark:border-[#0077FF]'
-                                            : 'bg-[#F7F8FA] text-[#2C3138] border-[#E1E3E6]'
-                                        }`}
-                                      >
-                                        <span
-                                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                                          style={{ backgroundColor: acc.hex }}
-                                        />
-                                        <span>{acc.label}</span>
-                                      </button>
-                                    );
-                                  }
-                                )}
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="space-y-2 pt-2 border-t border-[#E1E3E6]">
-                            <ToggleRow
-                              label="Показывать заголовки групп"
-                              description="Отображать подписи «Общение», «Медиа и сообщества», «Экосистема»"
-                              checked={sidebarConfig.showGroupLabels}
-                              onChange={val =>
-                                updateSidebarConfigState({
-                                  ...sidebarConfig,
-                                  showGroupLabels: val,
-                                })
-                              }
-                              className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
-                            />
-                            <ToggleRow
-                              label="Кнопка быстрого создания «Создать»"
-                              description="Показывать синюю кнопку создания чата, поста и канала в боковой панели"
-                              checked={sidebarConfig.showCreateButton}
-                              onChange={val =>
-                                updateSidebarConfigState({
-                                  ...sidebarConfig,
-                                  showCreateButton: val,
-                                })
-                              }
-                              className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
-                            />
-                          </div>
                         </div>
-                      ) : (
-                        <div className="space-y-4">
-                          {(() => {
-                            const activeNavItems = sanitizeNavOrder(privateData?.navOrder);
-                            const navAppearance = parseNavAppearance(privateData?.navButtonShape);
-                            const summaryLabels = activeNavItems
-                              .map(key => NAV_ITEM_META[key]?.label || key)
-                              .join(' · ');
 
-                            return (
-                              <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                                <div className="flex items-start justify-between gap-3 flex-wrap">
-                                  <div>
-                                    <div className="text-sm font-bold text-[#19191A]">
-                                      Нижняя панель телефона ({activeNavItems.length} кнопок)
-                                    </div>
-                                    <div className="text-xs text-[#626D7A] mt-0.5">
-                                      Текущие разделы: <span className="font-semibold text-[#0077FF]">{summaryLabels}</span>
-                                    </div>
-                                    <div className="text-[11px] text-[#818C99] mt-1">
-                                      Форма: {navAppearance.shape} · Стиль панели: {navAppearance.barStyle} · {navAppearance.showLabels ? 'с подписями' : 'без подписей'}
-                                    </div>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    onClick={() => setShowMobileNavMenuModal(true)}
-                                    className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shrink-0"
-                                  >
-                                    <LayoutGrid className="w-4 h-4" />
-                                    <span>Открыть живой редактор</span>
-                                  </button>
-                                </div>
-                              </div>
-                            );
-                          })()}
+                        <div className="space-y-2 pt-2 border-t border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Показывать заголовки групп"
+                            description="Отображать подписи «Общение», «Медиа и сообщества», «Экосистема»"
+                            checked={sidebarConfig.showGroupLabels}
+                            onChange={val =>
+                              updateSidebarConfigState({
+                                ...sidebarConfig,
+                                showGroupLabels: val,
+                              })
+                            }
+                            className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                          />
+                          <ToggleRow
+                            label="Кнопка быстрого создания «Создать»"
+                            description="Показывать синюю кнопку создания чата, поста и канала в боковой панели"
+                            checked={sidebarConfig.showCreateButton}
+                            onChange={val =>
+                              updateSidebarConfigState({
+                                ...sidebarConfig,
+                                showCreateButton: val,
+                              })
+                            }
+                            className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                          />
                         </div>
-                      )}
-                    </div>
+                      </SettingsSubModal>
+                    )}
                   </div>
                 )}
 
@@ -3828,1417 +3937,1889 @@ export const SettingsView: React.FC = () => {
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 3: ПАРОЛЬ И 2FA PIN-КОД */}
+                {/* КАТЕГОРИЯ 3: ПАРОЛЬ И 2FA PIN-КОД (компактное меню кнопок) */}
                 {activeDesktopSettingsTab === 'password_2fa' && (
-                  <div className="space-y-4">
-                    {/* Пароль аккаунта */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3">
-                      <div className="flex items-center justify-between gap-2">
-                        <div>
-                          <h2 className="text-base font-bold text-[#19191A]">
-                            Пароль аккаунта
-                          </h2>
-                          <p className="text-xs text-[#818C99] mt-0.5">
-                            {!privateData?.passwordHash
-                              ? 'Установите пароль (от 8 символов, буквы + цифры)'
-                              : isPasswordRecoveryMode
-                              ? 'Защищённый сброс после 5 попыток'
-                              : `Смена пароля · Попыток: ${5 - failedPasswordAttempts} из 5`}
-                          </p>
-                        </div>
-                      </div>
-
-                      <form onSubmit={handleSavePassword} className="space-y-3">
-                        {Boolean(privateData?.passwordHash) && !isPasswordRecoveryMode ? (
-                          <>
-                            <input
-                              type="password"
-                              value={currentPassword}
-                              onChange={e => setCurrentPassword(e.target.value)}
-                              placeholder="Введите текущий пароль *"
-                              className="v7-input"
-                            />
-                            <input
-                              type="password"
-                              value={newPassword}
-                              onChange={e => setNewPassword(e.target.value)}
-                              placeholder="Новый пароль (минимум 8 символов, буквы + цифры)"
-                              className="v7-input"
-                            />
-                          </>
-                        ) : (
-                          <>
-                            {Boolean(privateData?.passwordHash) && isPasswordRecoveryMode && (() => {
-                              const hasGoogleLinked = Boolean(
-                                firebaseUser &&
-                                  'providerData' in firebaseUser &&
-                                  Array.isArray(firebaseUser.providerData) &&
-                                  firebaseUser.providerData.some(p => p.providerId === 'google.com')
-                              );
-                              return (
-                                <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
-                                  <div className="text-xs font-semibold text-[#19191A]">
-                                    Подтверждение владельца для сброса пароля:
-                                  </div>
-                                  {privateData?.pinHash ? (
-                                    <input
-                                      type="password"
-                                      inputMode="numeric"
-                                      maxLength={8}
-                                      value={enteredSettingsPin2FA}
-                                      onChange={e =>
-                                        setEnteredSettingsPin2FA(e.target.value.replace(/\D/g, ''))
-                                      }
-                                      placeholder="Введите ваш 2FA PIN-код безопасности *"
-                                      className="v7-input font-mono"
-                                    />
-                                  ) : (
-                                    <div className="space-y-2">
-                                      <input
-                                        type="text"
-                                        value={enteredSettingsRecoveryCode}
-                                        onChange={e =>
-                                          setEnteredSettingsRecoveryCode(
-                                            normalizeRecoveryCodeInput(e.target.value)
-                                          )
-                                        }
-                                        placeholder="Одноразовый код MND-XXXX-XXXX *"
-                                        className="v7-input font-mono uppercase tracking-wider"
-                                      />
-                                      {hasGoogleLinked && (
-                                        <button
-                                          type="button"
-                                          disabled={newPassword.length < 8 || newPassword !== confirmNewPassword}
-                                          onClick={async () => {
-                                            setPasswordErrorMessage(null);
-                                            setPasswordSavedMessage(null);
-                                            try {
-                                              await changeAccountPassword(
-                                                newPassword,
-                                                undefined,
-                                                confirmNewPassword,
-                                                true,
-                                                { useGoogleReauth: true }
-                                              );
-                                              setCurrentPassword('');
-                                              setNewPassword('');
-                                              setConfirmNewPassword('');
-                                              setFailedPasswordAttempts(0);
-                                              setPasswordSavedMessage(
-                                                'Личность подтверждена через Google! Новый пароль сохранён.'
-                                              );
-                                            } catch (err: any) {
-                                              setPasswordErrorMessage(
-                                                err?.message || 'Ошибка подтверждения через Google'
-                                              );
-                                            }
-                                          }}
-                                          className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#F2F3F5] border border-[#E1E3E6] text-xs font-semibold text-[#19191A] cursor-pointer disabled:opacity-50"
-                                        >
-                                          Подтвердить через Google и сохранить новый пароль
-                                        </button>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })()}
-
-                            <input
-                              type="password"
-                              value={newPassword}
-                              onChange={e => setNewPassword(e.target.value)}
-                              placeholder="Новый пароль (от 8 символов, буквы + цифры)"
-                              className="v7-input"
-                            />
-                            <input
-                              type="password"
-                              value={confirmNewPassword}
-                              onChange={e => setConfirmNewPassword(e.target.value)}
-                              placeholder="Подтвердите новый пароль"
-                              className="v7-input"
-                            />
-                          </>
-                        )}
-
-                        {newPassword.length > 0 && (
-                          <div className="space-y-1">
-                            <div className="grid grid-cols-4 gap-1">
-                              {[1, 2, 3, 4].map(level => {
-                                const score = getPasswordStrengthScore(newPassword);
-                                const active = score >= level;
-                                const color =
-                                  score <= 1
-                                    ? 'bg-[#E64646]'
-                                    : score <= 2
-                                    ? 'bg-[#FFA000]'
-                                    : 'bg-[#4BB34B]';
-                                return (
-                                  <div
-                                    key={level}
-                                    className={`h-1 rounded-full transition-colors ${
-                                      active ? color : 'bg-[#DCE1E6]'
-                                    }`}
-                                  />
-                                );
-                              })}
-                            </div>
-                          </div>
-                        )}
-
-                        {passwordErrorMessage && (
-                          <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
-                            {passwordErrorMessage}
-                          </div>
-                        )}
-
-                        {passwordSavedMessage && (
-                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
-                            {passwordSavedMessage}
-                          </div>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={
-                            newPassword.length < 8 ||
-                            (Boolean(privateData?.passwordHash) && !isPasswordRecoveryMode
-                              ? !currentPassword
-                              : !confirmNewPassword)
-                          }
-                          className="v7-btn"
-                        >
-                          <Save className="w-4 h-4 shrink-0" />
-                          <span>Сохранить пароль аккаунта</span>
-                        </button>
-                      </form>
-                    </div>
-
-                    {/* Тумблеры защиты входа и 6-код (2FA PIN-код) */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div>
                         <h2 className="text-base font-bold text-[#19191A]">
-                          Защита входа: тумблеры и защитный 6-код (2FA PIN)
+                          Пароль и 2FA PIN-код
                         </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
-                          {isLoginCodeEnabled
-                            ? 'Запрос защитного 6-кода при входе ВКЛЮЧЁН (PBKDF2-SHA256). При каждом входе в аккаунт запрашивается ваш секретный код.'
-                            : hasPin
-                            ? 'Секретный код сохранён, но тумблер запроса при входе сейчас выключен.'
-                            : 'Задайте секретный 6-код (или PIN 4–8 цифр) и включите тумблер, чтобы при входе всегда запрашивался ваш код.'}
+                          Выберите раздел безопасности для настройки
                         </p>
                       </div>
 
-                      {/* Блок тумблеров защиты */}
-                      <div className="space-y-2.5">
-                        {/* Тумблер 1: Запрашивать защитный 6-код при входе */}
-                        <ToggleRow
-                          label="Запрашивать защитный 6-код при входе в аккаунт"
-                          description="Если тумблер включён, при любом входе в аккаунт (по паролю, Google или QR) потребуется ввести ваш секретный код. Слово «код» в чате больше не выдаёт коды без проверки вашего секретного кода."
-                          icon={<Shield className="w-4 h-4 text-[#0077FF]" />}
-                          checked={isLoginCodeEnabled}
-                          disabled={!privateData}
-                          loading={twoFactorToggleBusy}
-                          className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
-                          title={
-                            isLoginCodeEnabled
-                              ? 'Выключить запрос 6-кода при входе'
-                              : 'Включить запрос 6-кода при входе'
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<Lock className="w-4.5 h-4.5" />}
+                          title="Пароль аккаунта"
+                          subtitle={
+                            !privateData?.passwordHash
+                              ? 'Установить пароль (от 8 символов)'
+                              : isPasswordRecoveryMode
+                              ? 'Защищённый сброс после 5 попыток'
+                              : `Смена пароля · Попыток: ${5 - failedPasswordAttempts} из 5`
                           }
-                          onChange={async nextEnabled => {
-                            if (!privateData) return;
-                            setPinErrorMessage(null);
-                            setPinSavedMessage(null);
-                            if (!hasPin) {
-                              setPinErrorMessage(
-                                'Сначала введите и сохраните новый 6-значный код в поле ниже — тумблер включится автоматически.'
-                              );
-                              return;
-                            }
-                            if (!nextEnabled && currentPin.length < 4) {
-                              setPinErrorMessage(
-                                'Чтобы выключить запрос кода при входе, сначала введите ваш текущий защитный код в поле ниже.'
-                              );
-                              return;
-                            }
-                            setTwoFactorToggleBusy(true);
-                            try {
-                              await toggleTwoFactorPin(nextEnabled, currentPin);
-                              setCurrentPin('');
-                              setPinSavedMessage(
-                                nextEnabled
-                                  ? 'Тумблер включён: теперь при каждом входе запрашивается ваш защитный 6-код!'
-                                  : 'Тумблер выключен: вход выполняется без запроса дополнительного кода.'
-                              );
-                            } catch (err: any) {
-                              setPinErrorMessage(
-                                err?.message || 'Не удалось переключить тумблер защиты входа'
-                              );
-                            } finally {
-                              setTwoFactorToggleBusy(false);
-                            }
-                          }}
+                          value={privateData?.passwordHash ? 'Задан' : 'Не задан'}
+                          onClick={() => setSecuritySectionModal('password')}
                         />
 
-                        {/* Тумблер 2: Запрашивать одноразовый 6-код при входе по QR */}
-                        <ToggleRow
-                          label="Запрашивать одноразовый 6-код при входе по QR"
-                          description="Если тумблер включён, после сканирования QR-кода компьютер дополнительно запросит одноразовый 6-значный код с телефона перед входом."
-                          icon={<QrCode className="w-4 h-4 text-[#0077FF]" />}
-                          checked={Boolean(privateData?.qr6CodeEnabled)}
-                          disabled={!privateData}
-                          loading={qr6CodeBusy}
-                          className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
-                          title={
-                            privateData?.qr6CodeEnabled
-                              ? 'Выключить 6-код для QR'
-                              : 'Включить 6-код для QR'
-                          }
-                          onChange={async nextVal => {
-                            if (!privateData) return;
-                            setPinErrorMessage(null);
-                            setQr6CodeSavedMessage(null);
-                            if (!nextVal && hasPin && currentPin.length < 4) {
-                              setPinErrorMessage(
-                                'Чтобы выключить 6-код для QR, сначала введите ваш текущий защитный код в поле ниже.'
-                              );
-                              return;
-                            }
-                            setQr6CodeBusy(true);
-                            try {
-                              await toggleQr6CodeProtection(nextVal, currentPin);
-                              if (!nextVal && hasPin) {
-                                setCurrentPin('');
-                              }
-                              setQr6CodeSavedMessage(
-                                nextVal
-                                  ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
-                                  : 'Тумблер выключен: 6-код при входе по QR отключён.'
-                              );
-                            } catch (err: any) {
-                              setPinErrorMessage(
-                                err?.message || 'Не удалось переключить 6-код для QR'
-                              );
-                            } finally {
-                              setQr6CodeBusy(false);
-                            }
-                          }}
+                        <SettingsMenuRow
+                          icon={<Shield className="w-4.5 h-4.5" />}
+                          title="Защита входа и 6-код (2FA)"
+                          subtitle="Тумблеры входа, QR 6-код и PIN-код безопасности"
+                          value={isLoginCodeEnabled ? 'Вкл' : hasPin ? 'Код задан' : 'Выкл'}
+                          onClick={() => setSecuritySectionModal('twofa')}
                         />
 
-                        {qr6CodeSavedMessage && (
-                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
-                            {qr6CodeSavedMessage}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Форма установки / смены защитного 6-кода (PIN) */}
-                      <form onSubmit={handleSavePin} className="space-y-3 pt-2 border-t border-[#ECEEF2]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-xs font-bold text-[#19191A]">
-                            {hasPin
-                              ? 'Сменить или отключить защитный 6-код (PIN)'
-                              : 'Установить защитный 6-код для входа'}
-                          </span>
-                          <span className="text-[11px] font-semibold text-[#0077FF]">
-                            {newPin.length > 0 ? `${newPin.length} цифр` : 'Рекомендуется 6 цифр'}
-                          </span>
-                        </div>
-
-                        {hasPin && (
-                          <input
-                            type="password"
-                            inputMode="numeric"
-                            maxLength={8}
-                            value={currentPin}
-                            onChange={e => setCurrentPin(e.target.value.replace(/\D/g, ''))}
-                            placeholder="Введите текущий защитный 6-код для подтверждения *"
-                            className="v7-input font-mono"
-                          />
-                        )}
-
-                        <input
-                          type="password"
-                          inputMode="numeric"
-                          maxLength={8}
-                          value={newPin}
-                          onChange={e => setNewPin(e.target.value.replace(/\D/g, ''))}
-                          placeholder="Введите новый 6-значный защитный код (или 4–8 цифр)"
-                          className="v7-input font-mono"
-                        />
-
-                        {pinErrorMessage && (
-                          <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
-                            {pinErrorMessage}
-                          </div>
-                        )}
-
-                        {pinSavedMessage && (
-                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
-                            {pinSavedMessage}
-                          </div>
-                        )}
-
-                        <div className="v7-btn-list">
-                          <button
-                            type="submit"
-                            disabled={newPin.length < 4 || (hasPin && currentPin.length < 4)}
-                            className="v7-btn"
-                          >
-                            <KeyRound className="w-4 h-4 shrink-0" />
-                            <span>
-                              {hasPin
-                                ? 'Сохранить новый 6-код и включить защиту'
-                                : 'Установить 6-код и включить запрос при входе'}
-                            </span>
-                          </button>
-
-                          {hasPin && (
-                            <button
-                              type="button"
-                              onClick={lockSessionWithPin}
-                              className="v7-btn-secondary"
-                            >
-                              <Lock className="w-4 h-4 shrink-0 text-[#0077FF]" />
-                              <span>Проверить: заблокировать экран кодом сейчас</span>
-                            </button>
-                          )}
-
-                          {hasPin && (
-                            <button
-                              type="button"
-                              disabled={currentPin.length < 4}
-                              onClick={handleDisablePin}
-                              className="v7-btn-danger disabled:opacity-40"
-                            >
-                              <KeyRound className="w-4 h-4 shrink-0" />
-                              <span>Удалить защитный 6-код полностью</span>
-                            </button>
-                          )}
-                        </div>
-                      </form>
-                    </div>
-
-                    {/* Резервные коды восстановления MND-XXXX-XXXX */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
-                            <KeyRound className="w-4 h-4 text-[#0077FF] shrink-0" />
-                            <span>Резервные коды восстановления (MND-XXXX-XXXX)</span>
-                          </h2>
-                          <p className="text-xs text-[#818C99] mt-0.5 leading-relaxed">
-                            Одноразовые индивидуальные коды хранятся только в хешированном виде (PBKDF2-SHA256). Подходят для сброса забытого пароля на экране «Забыли пароль?».
-                          </p>
-                        </div>
                         {(() => {
                           const codes = privateData?.recoveryCodes || [];
-                          const activeCount = codes.filter(c => !c.used && Boolean(c.codeHash)).length;
+                          const activeCount = codes.filter(
+                            c => !c.used && Boolean(c.codeHash)
+                          ).length;
                           return (
-                            <span
-                              className={`text-[11px] font-bold px-2.5 py-1 rounded-xl shrink-0 ${
-                                activeCount > 0
-                                  ? 'bg-[#E8F9E8] text-[#2E7D32] border border-[#C8E6C9]'
-                                  : 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]'
-                              }`}
-                            >
-                              Активных: {activeCount} из {codes.length || 5}
-                            </span>
+                            <SettingsMenuRow
+                              icon={<KeyRound className="w-4.5 h-4.5" />}
+                              title="Резервные коды восстановления"
+                              subtitle="Одноразовые коды MND-XXXX-XXXX для сброса пароля"
+                              value={
+                                codes.length > 0 ? `${activeCount} из ${codes.length}` : 'Не выпущены'
+                              }
+                              onClick={() => setSecuritySectionModal('recovery')}
+                            />
                           );
                         })()}
                       </div>
+                    </div>
 
-                      {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0 ? (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                          {privateData.recoveryCodes.map((rec, idx) => (
-                            <div
-                              key={rec.id || idx}
-                              className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs ${
-                                rec.used
-                                  ? 'bg-[#F7F8FA] border-[#E1E3E6] text-[#99A2AD]'
-                                  : 'bg-[#F0F7FF] border-[#CFE2FF] text-[#19191A]'
-                              }`}
-                            >
-                              <span
-                                className={`font-mono font-bold tracking-wide ${
-                                  rec.used ? 'line-through' : ''
-                                }`}
-                              >
-                                {rec.hint || `MND-****-**#${idx + 1}`}
-                              </span>
-                              <span
-                                className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
-                                  rec.used
-                                    ? 'bg-[#E5EBF1] text-[#818C99]'
-                                    : 'bg-[#0077FF]/10 text-[#0077FF]'
-                                }`}
-                              >
-                                {rec.used ? 'Использован' : 'Активен'}
-                              </span>
+                    {securitySectionModal === 'password' && (
+                      <SettingsSubModal
+                        title="Пароль аккаунта"
+                        subtitle={
+                          !privateData?.passwordHash
+                            ? 'Установите пароль (от 8 символов, буквы + цифры)'
+                            : isPasswordRecoveryMode
+                            ? 'Защищённый сброс после 5 попыток'
+                            : `Смена пароля · Попыток: ${5 - failedPasswordAttempts} из 5`
+                        }
+                        size="lg"
+                        onClose={() => setSecuritySectionModal(null)}
+                      >
+                        <form onSubmit={handleSavePassword} className="space-y-3">
+                          {Boolean(privateData?.passwordHash) && !isPasswordRecoveryMode ? (
+                            <>
+                              <input
+                                type="password"
+                                value={currentPassword}
+                                onChange={e => setCurrentPassword(e.target.value)}
+                                placeholder="Введите текущий пароль *"
+                                className="v7-input"
+                              />
+                              <input
+                                type="password"
+                                value={newPassword}
+                                onChange={e => setNewPassword(e.target.value)}
+                                placeholder="Новый пароль (минимум 8 символов, буквы + цифры)"
+                                className="v7-input"
+                              />
+                            </>
+                          ) : (
+                            <>
+                              {Boolean(privateData?.passwordHash) && isPasswordRecoveryMode && (() => {
+                                const hasGoogleLinked = Boolean(
+                                  firebaseUser &&
+                                    'providerData' in firebaseUser &&
+                                    Array.isArray(firebaseUser.providerData) &&
+                                    firebaseUser.providerData.some(p => p.providerId === 'google.com')
+                                );
+                                return (
+                                  <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                                    <div className="text-xs font-semibold text-[#19191A]">
+                                      Подтверждение владельца для сброса пароля:
+                                    </div>
+                                    {privateData?.pinHash ? (
+                                      <input
+                                        type="password"
+                                        inputMode="numeric"
+                                        maxLength={8}
+                                        value={enteredSettingsPin2FA}
+                                        onChange={e =>
+                                          setEnteredSettingsPin2FA(e.target.value.replace(/\D/g, ''))
+                                        }
+                                        placeholder="Введите ваш 2FA PIN-код безопасности *"
+                                        className="v7-input font-mono"
+                                      />
+                                    ) : (
+                                      <div className="space-y-2">
+                                        <input
+                                          type="text"
+                                          value={enteredSettingsRecoveryCode}
+                                          onChange={e =>
+                                            setEnteredSettingsRecoveryCode(
+                                              normalizeRecoveryCodeInput(e.target.value)
+                                            )
+                                          }
+                                          placeholder="Одноразовый код MND-XXXX-XXXX *"
+                                          className="v7-input font-mono uppercase tracking-wider"
+                                        />
+                                        {hasGoogleLinked && (
+                                          <button
+                                            type="button"
+                                            disabled={newPassword.length < 8 || newPassword !== confirmNewPassword}
+                                            onClick={async () => {
+                                              setPasswordErrorMessage(null);
+                                              setPasswordSavedMessage(null);
+                                              try {
+                                                await changeAccountPassword(
+                                                  newPassword,
+                                                  undefined,
+                                                  confirmNewPassword,
+                                                  true,
+                                                  { useGoogleReauth: true }
+                                                );
+                                                setCurrentPassword('');
+                                                setNewPassword('');
+                                                setConfirmNewPassword('');
+                                                setFailedPasswordAttempts(0);
+                                                setPasswordSavedMessage(
+                                                  'Личность подтверждена через Google! Новый пароль сохранён.'
+                                                );
+                                              } catch (err: any) {
+                                                setPasswordErrorMessage(
+                                                  err?.message || 'Ошибка подтверждения через Google'
+                                                );
+                                              }
+                                            }}
+                                            className="w-full py-2 px-3 rounded-xl bg-white hover:bg-[#F2F3F5] border border-[#E1E3E6] text-xs font-semibold text-[#19191A] cursor-pointer disabled:opacity-50"
+                                          >
+                                            Подтвердить через Google и сохранить новый пароль
+                                          </button>
+                                        )}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })()}
+
+                              <input
+                                type="password"
+                                value={newPassword}
+                                onChange={e => setNewPassword(e.target.value)}
+                                placeholder="Новый пароль (от 8 символов, буквы + цифры)"
+                                className="v7-input"
+                              />
+                              <input
+                                type="password"
+                                value={confirmNewPassword}
+                                onChange={e => setConfirmNewPassword(e.target.value)}
+                                placeholder="Подтвердите новый пароль"
+                                className="v7-input"
+                              />
+                            </>
+                          )}
+
+                          {newPassword.length > 0 && (
+                            <div className="space-y-1">
+                              <div className="grid grid-cols-4 gap-1">
+                                {[1, 2, 3, 4].map(level => {
+                                  const score = getPasswordStrengthScore(newPassword);
+                                  const active = score >= level;
+                                  const color =
+                                    score <= 1
+                                      ? 'bg-[#E64646]'
+                                      : score <= 2
+                                      ? 'bg-[#FFA000]'
+                                      : 'bg-[#4BB34B]';
+                                  return (
+                                    <div
+                                      key={level}
+                                      className={`h-1 rounded-full transition-colors ${
+                                        active ? color : 'bg-[#DCE1E6]'
+                                      }`}
+                                    />
+                                  );
+                                })}
+                              </div>
                             </div>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="p-3 rounded-xl bg-[#FFF8E1] border border-[#FFE082] text-xs text-[#6D4C00]">
-                          Для этого аккаунта резервные коды ещё не выпущены. Выпустите набор из 5 одноразовых кодов ниже и сохраните их в надёжном месте.
-                        </div>
-                      )}
+                          )}
 
-                      <form onSubmit={handleRegenerateRecoveryCodes} className="space-y-2.5 pt-2 border-t border-[#ECEEF2]">
-                        {privateData?.passwordHash ? (
-                          <input
-                            type="password"
-                            value={recoveryCodesPwdInput}
-                            onChange={e => setRecoveryCodesPwdInput(e.target.value)}
-                            placeholder="Текущий пароль для подтверждения выпуска кодов *"
-                            className="v7-input"
+                          {passwordErrorMessage && (
+                            <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                              {passwordErrorMessage}
+                            </div>
+                          )}
+
+                          {passwordSavedMessage && (
+                            <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                              {passwordSavedMessage}
+                            </div>
+                          )}
+
+                          <button
+                            type="submit"
+                            disabled={
+                              newPassword.length < 8 ||
+                              (Boolean(privateData?.passwordHash) && !isPasswordRecoveryMode
+                                ? !currentPassword
+                                : !confirmNewPassword)
+                            }
+                            className="v7-btn"
+                          >
+                            <Save className="w-4 h-4 shrink-0" />
+                            <span>Сохранить пароль аккаунта</span>
+                          </button>
+                        </form>
+                      </SettingsSubModal>
+                    )}
+
+                    {securitySectionModal === 'twofa' && (
+                      <SettingsSubModal
+                        title="Защита входа и 6-код (2FA)"
+                        subtitle={
+                          isLoginCodeEnabled
+                            ? 'Запрос защитного 6-кода при входе включён'
+                            : hasPin
+                            ? 'Секретный код сохранён, запрос при входе выключен'
+                            : 'Задайте секретный 6-код (или PIN 4–8 цифр)'
+                        }
+                        size="xl"
+                        fullHeightOnDesktop
+                        onClose={() => setSecuritySectionModal(null)}
+                      >
+                        <div className="space-y-2.5">
+                          <ToggleRow
+                            label="Запрашивать защитный 6-код при входе в аккаунт"
+                            description="Если тумблер включён, при любом входе в аккаунт (по паролю, Google или QR) потребуется ввести ваш секретный код. Слово «код» в чате больше не выдаёт коды без проверки вашего секретного кода."
+                            icon={<Shield className="w-4 h-4 text-[#0077FF]" />}
+                            checked={isLoginCodeEnabled}
+                            disabled={!privateData}
+                            loading={twoFactorToggleBusy}
+                            className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                            title={
+                              isLoginCodeEnabled
+                                ? 'Выключить запрос 6-кода при входе'
+                                : 'Включить запрос 6-кода при входе'
+                            }
+                            onChange={async nextEnabled => {
+                              if (!privateData) return;
+                              setPinErrorMessage(null);
+                              setPinSavedMessage(null);
+                              if (!hasPin) {
+                                setPinErrorMessage(
+                                  'Сначала введите и сохраните новый 6-значный код в поле ниже — тумблер включится автоматически.'
+                                );
+                                return;
+                              }
+                              if (!nextEnabled && currentPin.length < 4) {
+                                setPinErrorMessage(
+                                  'Чтобы выключить запрос кода при входе, сначала введите ваш текущий защитный код в поле ниже.'
+                                );
+                                return;
+                              }
+                              setTwoFactorToggleBusy(true);
+                              try {
+                                await toggleTwoFactorPin(nextEnabled, currentPin);
+                                setCurrentPin('');
+                                setPinSavedMessage(
+                                  nextEnabled
+                                    ? 'Тумблер включён: теперь при каждом входе запрашивается ваш защитный 6-код!'
+                                    : 'Тумблер выключен: вход выполняется без запроса дополнительного кода.'
+                                );
+                              } catch (err: any) {
+                                setPinErrorMessage(
+                                  err?.message || 'Не удалось переключить тумблер защиты входа'
+                                );
+                              } finally {
+                                setTwoFactorToggleBusy(false);
+                              }
+                            }}
                           />
-                        ) : privateData?.pinHash ? (
+
+                          <ToggleRow
+                            label="Запрашивать одноразовый 6-код при входе по QR"
+                            description="Если тумблер включён, после сканирования QR-кода компьютер дополнительно запросит одноразовый 6-значный код с телефона перед входом."
+                            icon={<QrCode className="w-4 h-4 text-[#0077FF]" />}
+                            checked={Boolean(privateData?.qr6CodeEnabled)}
+                            disabled={!privateData}
+                            loading={qr6CodeBusy}
+                            className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                            title={
+                              privateData?.qr6CodeEnabled
+                                ? 'Выключить 6-код для QR'
+                                : 'Включить 6-код для QR'
+                            }
+                            onChange={async nextVal => {
+                              if (!privateData) return;
+                              setPinErrorMessage(null);
+                              setQr6CodeSavedMessage(null);
+                              if (!nextVal && hasPin && currentPin.length < 4) {
+                                setPinErrorMessage(
+                                  'Чтобы выключить 6-код для QR, сначала введите ваш текущий защитный код в поле ниже.'
+                                );
+                                return;
+                              }
+                              setQr6CodeBusy(true);
+                              try {
+                                await toggleQr6CodeProtection(nextVal, currentPin);
+                                if (!nextVal && hasPin) {
+                                  setCurrentPin('');
+                                }
+                                setQr6CodeSavedMessage(
+                                  nextVal
+                                    ? 'Тумблер включён: 6-код подтверждения при входе по QR активен.'
+                                    : 'Тумблер выключен: 6-код при входе по QR отключён.'
+                                );
+                              } catch (err: any) {
+                                setPinErrorMessage(
+                                  err?.message || 'Не удалось переключить 6-код для QR'
+                                );
+                              } finally {
+                                setQr6CodeBusy(false);
+                              }
+                            }}
+                          />
+
+                          {qr6CodeSavedMessage && (
+                            <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                              {qr6CodeSavedMessage}
+                            </div>
+                          )}
+                        </div>
+
+                        <form onSubmit={handleSavePin} className="space-y-3 pt-3 border-t border-[#ECEEF2]">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-xs font-bold text-[#19191A]">
+                              {hasPin
+                                ? 'Сменить или отключить защитный 6-код (PIN)'
+                                : 'Установить защитный 6-код для входа'}
+                            </span>
+                            <span className="text-[11px] font-semibold text-[#0077FF]">
+                              {newPin.length > 0 ? `${newPin.length} цифр` : 'Рекомендуется 6 цифр'}
+                            </span>
+                          </div>
+
+                          {hasPin && (
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={8}
+                              value={currentPin}
+                              onChange={e => setCurrentPin(e.target.value.replace(/\D/g, ''))}
+                              placeholder="Введите текущий защитный 6-код для подтверждения *"
+                              className="v7-input font-mono"
+                            />
+                          )}
+
                           <input
                             type="password"
                             inputMode="numeric"
                             maxLength={8}
-                            value={recoveryCodesPinInput}
-                            onChange={e => setRecoveryCodesPinInput(e.target.value.replace(/\D/g, ''))}
-                            placeholder="Текущий 2FA PIN-код для подтверждения *"
+                            value={newPin}
+                            onChange={e => setNewPin(e.target.value.replace(/\D/g, ''))}
+                            placeholder="Введите новый 6-значный защитный код (или 4–8 цифр)"
                             className="v7-input font-mono"
                           />
-                        ) : null}
 
-                        {recoveryCodesError && (
-                          <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
-                            {recoveryCodesError}
-                          </div>
-                        )}
-                        {recoveryCodesSuccess && (
-                          <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
-                            {recoveryCodesSuccess}
-                          </div>
-                        )}
-
-                        <button
-                          type="submit"
-                          disabled={recoveryCodesBusy}
-                          className="v7-btn-secondary w-full justify-center"
-                        >
-                          {recoveryCodesBusy ? (
-                            <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
-                          ) : (
-                            <Copy className="w-4 h-4 text-[#0077FF]" />
+                          {pinErrorMessage && (
+                            <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                              {pinErrorMessage}
+                            </div>
                           )}
-                          <span>
-                            {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0
-                              ? 'Сгенерировать новые 5 кодов (старые станут недействительны)'
-                              : 'Выпустить 5 резервных кодов восстановления'}
-                          </span>
-                        </button>
-                      </form>
-                    </div>
-                  </div>
-                )}
 
-                {/* КАТЕГОРИЯ 4: АКТИВНЫЕ СЕАНСЫ, ЕДИНЫЙ СЕРВЕР И УСТРОЙСТВА */}
-                {activeDesktopSettingsTab === 'sessions' && (
-                  <div className="space-y-4">
-                    {/* Единая система Web + Desktop: Сервер API и База Данных */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3.5">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div>
-                          <h2 className="text-base font-bold text-[#19191A] flex items-center gap-2">
-                            <Globe className="w-4 h-4 text-[#0077FF] shrink-0" />
-                            <span>Единое подключение Web + Desktop и синхронизация</span>
-                          </h2>
-                          <p className="text-xs text-[#818C99] mt-0.5">
-                            Общий backend Mender, единая база Firestore и статус очереди сообщений
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setServerOriginBusy(true);
-                              setServerOriginNotice(null);
-                              try {
-                                const [online] = await Promise.all([
-                                  checkNetworkNow(),
-                                  refreshBackendHealth(),
-                                ]);
-                                await Promise.all([
-                                  syncOfflineOutboxNow(),
-                                  refreshPageDataNow({ force: true }),
-                                  refreshVideosFeed(),
-                                ]);
-                                setServerOriginNotice(
-                                  online
-                                    ? `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}). Чаты, папки, лента, видео и музыка обновлены.`
-                                    : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
-                                );
-                              } finally {
-                                setServerOriginBusy(false);
-                              }
-                            }}
-                            disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
-                            className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                          >
-                            {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
-                              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            ) : (
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                            )}
-                            <span>Проверить и синхронизировать</span>
-                          </button>
-                        </div>
-                      </div>
+                          {pinSavedMessage && (
+                            <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                              {pinSavedMessage}
+                            </div>
+                          )}
 
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
-                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
-                          <div className="text-[11px] font-semibold text-[#626D7A]">
-                            Текущая среда и авторизация
-                          </div>
-                          <div className="font-bold text-[#19191A]">
-                            {isTauriApp()
-                              ? 'Windows Desktop (Tauri / Rust)'
-                              : isElectronApp()
-                              ? 'Windows Desktop (Electron)'
-                              : 'Web-версия / PWA'} ·{' '}
-                            {isCloudSession ? (
-                              <span className="text-[#2E7D32]">Облачная сессия активна</span>
-                            ) : isRelayLocalSession ? (
-                              <span className="text-amber-600">Локальный режим (QR без токена)</span>
-                            ) : (
-                              <span className="text-amber-600">Локальный профиль ПК</span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#626D7A] truncate">
-                            API-сервер: <span className="font-mono">{remoteOrigin || backendHealth.origin}</span>
-                          </div>
-                        </div>
-
-                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
-                          <div className="text-[11px] font-semibold text-[#626D7A]">
-                            База данных и очередь сообщений
-                          </div>
-                          <div className="font-bold text-[#19191A]">
-                            {backendHealth.databaseMatch ? (
-                              <span className="text-[#2E7D32]">
-                                База совпадает ({backendHealth.expectedProjectId})
+                          <div className="v7-btn-list">
+                            <button
+                              type="submit"
+                              disabled={newPin.length < 4 || (hasPin && currentPin.length < 4)}
+                              className="v7-btn"
+                            >
+                              <KeyRound className="w-4 h-4 shrink-0" />
+                              <span>
+                                {hasPin
+                                  ? 'Сохранить новый 6-код и включить защиту'
+                                  : 'Установить 6-код и включить запрос при входе'}
                               </span>
-                            ) : (
-                              <span className="text-[#E64646]">
-                                Несовпадение проекта: {backendHealth.firebaseProjectId} ≠{' '}
-                                {backendHealth.expectedProjectId}
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-[11px] text-[#626D7A] truncate">
-                            Сеть: {isOnline ? (serverReachable ? 'Онлайн · API доступен' : 'Онлайн · прямая БД') : 'Офлайн'} · В очереди: {pendingOutboxCount}
-                            {lastSyncedAt
-                              ? ` · Синхр.: ${new Date(lastSyncedAt).toLocaleTimeString()}`
-                              : ''}
-                          </div>
-                        </div>
-                      </div>
+                            </button>
 
-                      <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
-                        <ToggleRow
-                          label="Автоматическая синхронизация"
-                          description="Автоматически синхронизирует чаты, сообщения, папки, ленту, видео и музыку при входе, возврате в приложение, восстановлении сети и каждые 45 сек."
-                          icon={<RefreshCw className={`w-4 h-4 text-[#0077FF] ${isAutoSyncing ? 'animate-spin' : ''}`} />}
-                          checked={autoSyncEnabled}
-                          onChange={setAutoSyncEnabled}
-                        />
-                      </div>
-
-                      {(() => {
-                        const activeOpt = getNetworkOptionById(networkSelection.selectedId);
-                        const activeAddr = resolveNetworkOptionAddress(
-                          activeOpt,
-                          networkSelection.customValues
-                        );
-                        return (
-                          <div className="space-y-2 pt-1">
-                            <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                              <div className="min-w-0 space-y-1">
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="text-xs font-bold text-[#19191A]">
-                                    Сервер, прокси или DNS
-                                  </span>
-                                  <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
-                                    {getCategoryLabelRu(activeOpt.category)}
-                                  </span>
-                                </div>
-                                <div className="text-xs font-semibold text-[#19191A] truncate">
-                                  {activeOpt.title}
-                                </div>
-                                <div className="text-[11px] font-mono text-[#626D7A] truncate">
-                                  {activeAddr}
-                                </div>
-                              </div>
+                            {hasPin && (
                               <button
                                 type="button"
-                                onClick={() => setShowNetworkMenuModal(true)}
-                                className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
+                                onClick={lockSessionWithPin}
+                                className="v7-btn-secondary"
                               >
-                                <Menu className="w-4 h-4" />
-                                <span>Меню</span>
+                                <Lock className="w-4 h-4 shrink-0 text-[#0077FF]" />
+                                <span>Проверить: заблокировать экран кодом сейчас</span>
                               </button>
-                            </div>
-                            {serverOriginNotice && (
-                              <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
-                                {serverOriginNotice}
-                              </div>
+                            )}
+
+                            {hasPin && (
+                              <button
+                                type="button"
+                                disabled={currentPin.length < 4}
+                                onClick={handleDisablePin}
+                                className="v7-btn-danger disabled:opacity-40"
+                              >
+                                <KeyRound className="w-4 h-4 shrink-0" />
+                                <span>Удалить защитный 6-код полностью</span>
+                              </button>
                             )}
                           </div>
-                        );
-                      })()}
-                    </div>
-
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div>
-                          <h2 className="text-base font-bold text-[#19191A]">
-                            Активные сеансы и устройства ({Math.max(1, userSessions.length)})
-                          </h2>
-                        <p className="text-xs text-[#818C99] mt-0.5">
-                          Все подключённые устройства, браузеры и IP-адреса вашего аккаунта
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => setShowQrScannerModal(true)}
-                          className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                          <QrCode className="w-3.5 h-3.5" />
-                          <span>Подключить устройство по QR-коду</span>
-                        </button>
-                        {userSessions.length > 1 && (
-                          <button
-                            type="button"
-                            onClick={() => terminateAllOtherSessions()}
-                            className="px-3.5 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
-                          >
-                            <LogOut className="w-3.5 h-3.5" />
-                            <span>Завершить остальные сеансы</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {qrLinkSuccessToast && (
-                      <div className="p-3 rounded-xl bg-[#E8F8E8] border border-[#4BB34B]/30 text-[#2E7D32] text-xs font-medium flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2">
-                          <CheckCircle2 className="w-4 h-4 shrink-0" />
-                          <span>{qrLinkSuccessToast}</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setQrLinkSuccessToast(null)}
-                          className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                        </form>
+                      </SettingsSubModal>
                     )}
 
-                    <div className="space-y-2.5">
-                      {(userSessions.length > 0
-                        ? userSessions
-                        : [
-                            {
-                              sessionId: currentSessionId,
-                              userId: profile?.uid || '',
-                              device: getDeviceDetailsString(),
-                              ip: '178.154.201.55',
-                              status: 'active' as const,
-                            },
-                          ]
-                      ).map(session => {
-                        const isCurrent = session.sessionId === currentSessionId;
-                        const resolvedDeviceName = session.device || getDeviceDetailsString();
-                        const isMobile =
-                          resolvedDeviceName.includes('Android') ||
-                          resolvedDeviceName.includes('iOS') ||
-                          resolvedDeviceName.includes('iPhone') ||
-                          resolvedDeviceName.includes('Mobile');
-
-                        return (
-                          <div
-                            key={session.sessionId}
-                            className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors bg-[#F7F8FA] ${
-                              isCurrent
-                                ? 'border-[#0077FF] ring-1 ring-[#0077FF]/30'
-                                : 'border-[#E1E3E6]'
-                            }`}
-                          >
-                            <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                                  isCurrent
-                                    ? 'bg-[#0077FF] text-white shadow-xs'
-                                    : 'bg-[#EDEFEF] text-[#626D7A]'
+                    {securitySectionModal === 'recovery' && (
+                      <SettingsSubModal
+                        title="Резервные коды восстановления"
+                        subtitle="Одноразовые коды MND-XXXX-XXXX (PBKDF2-SHA256)"
+                        size="lg"
+                        fullHeightOnDesktop
+                        onClose={() => setSecuritySectionModal(null)}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <p className="text-xs text-[#818C99] leading-relaxed">
+                            Одноразовые индивидуальные коды хранятся только в хешированном виде. Подходят для сброса забытого пароля на экране «Забыли пароль?».
+                          </p>
+                          {(() => {
+                            const codes = privateData?.recoveryCodes || [];
+                            const activeCount = codes.filter(c => !c.used && Boolean(c.codeHash)).length;
+                            return (
+                              <span
+                                className={`text-[11px] font-bold px-2.5 py-1 rounded-xl shrink-0 ${
+                                  activeCount > 0
+                                    ? 'bg-[#E8F9E8] text-[#2E7D32] border border-[#C8E6C9]'
+                                    : 'bg-[#FFF3E0] text-[#E65100] border border-[#FFE0B2]'
                                 }`}
                               >
-                                {isMobile ? (
-                                  <Smartphone className="w-5 h-5" />
-                                ) : (
-                                  <Laptop className="w-5 h-5" />
-                                )}
-                              </div>
+                                {activeCount} из {codes.length || 5}
+                              </span>
+                            );
+                          })()}
+                        </div>
 
-                              <div className="min-w-0">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="text-sm font-bold text-[#19191A] break-words">
-                                    Устройство: {resolvedDeviceName}
-                                  </span>
-                                  {isCurrent && (
-                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#0077FF] text-white shrink-0">
-                                      Текущий сеанс
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex flex-wrap items-center gap-3 text-xs text-[#626D7A] mt-1">
-                                  <span className="font-mono text-[#0077FF] flex items-center gap-1 font-semibold">
-                                    <Globe className="w-3.5 h-3.5" />
-                                    IP: {session.ip || '178.154.201.55'}
-                                  </span>
-                                  <span className="flex items-center gap-1 text-[#19191A] font-medium">
-                                    <Clock className="w-3.5 h-3.5 text-[#4BB34B]" />
-                                    {isCurrent ? 'В сети сейчас' : 'Активен недавно'}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-
-                            {!isCurrent && (
-                              <button
-                                type="button"
-                                onClick={() => terminateSession(session.sessionId)}
-                                className="px-3 py-1.5 rounded-lg bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                        {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0 ? (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {privateData.recoveryCodes.map((rec, idx) => (
+                              <div
+                                key={rec.id || idx}
+                                className={`flex items-center justify-between px-3 py-2 rounded-xl border text-xs ${
+                                  rec.used
+                                    ? 'bg-[#F7F8FA] border-[#E1E3E6] text-[#99A2AD]'
+                                    : 'bg-[#F0F7FF] border-[#CFE2FF] text-[#19191A]'
+                                }`}
                               >
-                                <XCircle className="w-3.5 h-3.5" />
-                                <span>Завершить</span>
-                              </button>
-                            )}
+                                <span
+                                  className={`font-mono font-bold tracking-wide ${
+                                    rec.used ? 'line-through' : ''
+                                  }`}
+                                >
+                                  {rec.hint || `MND-****-**#${idx + 1}`}
+                                </span>
+                                <span
+                                  className={`text-[10px] font-bold px-2 py-0.5 rounded-lg ${
+                                    rec.used
+                                      ? 'bg-[#E5EBF1] text-[#818C99]'
+                                      : 'bg-[#EBF3FF] text-[#0077FF]'
+                                  }`}
+                                >
+                                  {rec.used ? 'Использован' : 'Активен'}
+                                </span>
+                              </div>
+                            ))}
                           </div>
-                        );
-                      })}
-                    </div>
+                        ) : (
+                          <div className="p-3 rounded-xl bg-[#FFF8E1] border border-[#FFE082] text-xs text-[#6D4C00]">
+                            Для этого аккаунта резервные коды ещё не выпущены. Выпустите набор из 5 одноразовых кодов ниже и сохраните их в надёжном месте.
+                          </div>
+                        )}
+
+                        <form onSubmit={handleRegenerateRecoveryCodes} className="space-y-2.5 pt-3 border-t border-[#ECEEF2]">
+                          {privateData?.passwordHash ? (
+                            <input
+                              type="password"
+                              value={recoveryCodesPwdInput}
+                              onChange={e => setRecoveryCodesPwdInput(e.target.value)}
+                              placeholder="Текущий пароль для подтверждения выпуска кодов *"
+                              className="v7-input"
+                            />
+                          ) : privateData?.pinHash ? (
+                            <input
+                              type="password"
+                              inputMode="numeric"
+                              maxLength={8}
+                              value={recoveryCodesPinInput}
+                              onChange={e => setRecoveryCodesPinInput(e.target.value.replace(/\D/g, ''))}
+                              placeholder="Текущий 2FA PIN-код для подтверждения *"
+                              className="v7-input font-mono"
+                            />
+                          ) : null}
+
+                          {recoveryCodesError && (
+                            <div className="text-xs font-semibold text-[#E64646] bg-[#FFEAEA] border border-[#FFCCCC] rounded-xl px-3 py-2">
+                              {recoveryCodesError}
+                            </div>
+                          )}
+                          {recoveryCodesSuccess && (
+                            <div className="text-xs font-semibold text-[#2E7D32] bg-[#E8F9E8] border border-[#C8E6C9] rounded-xl px-3 py-2">
+                              {recoveryCodesSuccess}
+                            </div>
+                          )}
+
+                          <button
+                            type="submit"
+                            disabled={recoveryCodesBusy}
+                            className="v7-btn-secondary w-full justify-center"
+                          >
+                            {recoveryCodesBusy ? (
+                              <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
+                            ) : (
+                              <Copy className="w-4 h-4 text-[#0077FF]" />
+                            )}
+                            <span>
+                              {privateData?.recoveryCodes && privateData.recoveryCodes.length > 0
+                                ? 'Сгенерировать новые 5 кодов (старые станут недействительны)'
+                                : 'Выпустить 5 резервных кодов восстановления'}
+                            </span>
+                          </button>
+                        </form>
+                      </SettingsSubModal>
+                    )}
                   </div>
-                </div>
                 )}
 
-                {/* КАТЕГОРИЯ 5: ПРИВАТНОСТЬ, УВЕДОМЛЕНИЯ И ЧЁРНЫЙ СПИСОК */}
-                {activeDesktopSettingsTab === 'privacy' && (
-                  <div className="space-y-4">
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-4">
+                {/* КАТЕГОРИЯ 4: АКТИВНЫЕ СЕАНСЫ, ЕДИНЫЙ СЕРВЕР И УСТРОЙСТВА (компактное меню кнопок) */}
+                {activeDesktopSettingsTab === 'sessions' && (
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div>
                         <h2 className="text-base font-bold text-[#19191A]">
-                          Приватность и уведомления
+                          Активные сеансы и устройства
                         </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
-                          Настройте видимость статуса «В сети», входящие звонки и уведомления
+                          Управление синхронизацией, сервером и подключёнными устройствами
                         </p>
                       </div>
 
-                      <div className="divide-y divide-[#E1E3E6]">
-                        <ToggleRow
-                          label="Приватный (личный) аккаунт"
-                          description="Ваши записи, папки и личная стена будут видны только вам и подтверждённым друзьям"
-                          icon={<Lock className="w-4 h-4 text-[#0077FF]" />}
-                          checked={Boolean(profile?.isPrivateAccount)}
-                          onChange={enabled =>
-                            updatePublicProfile({
-                              isPrivateAccount: enabled,
-                            })
-                          }
-                          className="py-3"
+                      {qrLinkSuccessToast && (
+                        <div className="p-3 rounded-xl bg-[#E8F8E8] border border-[#4BB34B]/30 text-[#2E7D32] text-xs font-medium flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" />
+                            <span>{qrLinkSuccessToast}</span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setQrLinkSuccessToast(null)}
+                            className="p-1 rounded-lg hover:bg-black/5 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<Globe className="w-4.5 h-4.5" />}
+                          title="Синхронизация и сервер"
+                          subtitle="API-сервер, прокси/DNS, база данных и очередь сообщений"
+                          value={isOnline ? (serverReachable ? 'Онлайн' : 'Прямая БД') : 'Офлайн'}
+                          onClick={() => setSessionsSectionModal('sync')}
                         />
 
-                        <ToggleRow
-                          label="Уведомления о сообщениях и звонках"
-                          description="Всплывающие оповещения о новых сообщениях и входящих звонках"
-                          icon={<Bell className="w-4 h-4 text-[#0077FF]" />}
-                          checked={privateData?.notificationsEnabled ?? true}
-                          onChange={enabled => {
-                            void updatePrivatePreferences({
-                              notificationsEnabled: enabled,
-                            });
-                            if (enabled && !isElectronApp() && getBrowserNotificationPermission() === 'default') {
-                              void requestBrowserNotificationPermission().then(perm => {
-                                setBrowserNotifPerm(perm);
-                                window.dispatchEvent(new CustomEvent('mender:notif-permission-changed'));
-                              });
+                        <SettingsMenuRow
+                          icon={<Laptop className="w-4.5 h-4.5" />}
+                          title="Активные устройства и сеансы"
+                          subtitle="Подключённые браузеры, IP-адреса и завершение сеансов"
+                          value={Math.max(1, userSessions.length)}
+                          onClick={() => setSessionsSectionModal('devices')}
+                        />
+
+                        <SettingsMenuRow
+                          icon={<QrCode className="w-4.5 h-4.5" />}
+                          title="Подключить устройство по QR-коду"
+                          subtitle="Быстрый вход на другом компьютере или браузере"
+                          tone="accent"
+                          onClick={() => setShowQrScannerModal(true)}
+                        />
+                      </div>
+                    </div>
+
+                    {sessionsSectionModal === 'sync' && (
+                      <SettingsSubModal
+                        title="Синхронизация и сервер"
+                        subtitle="Единое подключение Web + Desktop и Firestore"
+                        size="xl"
+                        fullHeightOnDesktop
+                        onClose={() => setSessionsSectionModal(null)}
+                      >
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            setServerOriginBusy(true);
+                            setServerOriginNotice(null);
+                            try {
+                              const [online] = await Promise.all([
+                                checkNetworkNow(),
+                                refreshBackendHealth(),
+                              ]);
+                              await Promise.all([
+                                syncOfflineOutboxNow(),
+                                refreshPageDataNow({ force: true }),
+                                refreshVideosFeed(),
+                              ]);
+                              setServerOriginNotice(
+                                online
+                                  ? `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}). Чаты, папки, лента, видео и музыка обновлены.`
+                                  : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
+                              );
+                            } finally {
+                              setServerOriginBusy(false);
                             }
                           }}
-                          className="py-3"
-                        />
+                          disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
+                          className="w-full px-3.5 py-2.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        >
+                          {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          )}
+                          <span>Проверить и синхронизировать</span>
+                        </button>
 
-                        {!isElectronApp() && (
-                          <div className="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="min-w-0">
-                              <div className="font-semibold text-xs sm:text-sm text-[#19191A] flex items-center gap-2 flex-wrap">
-                                <span>Доступ браузера к уведомлениям</span>
-                                <span
-                                  className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                                    browserNotifPerm === 'granted'
-                                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                                      : browserNotifPerm === 'denied'
-                                      ? 'bg-[#FFEAEA] text-[#E64646] border border-[#FFCCCC]'
-                                      : 'bg-[#EBF3FF] text-[#0077FF] border border-[#CFE2FF]'
-                                  }`}
-                                >
-                                  {browserNotifPerm === 'granted'
-                                    ? 'Разрешено'
-                                    : browserNotifPerm === 'denied'
-                                    ? 'Заблокировано в браузере'
-                                    : browserNotifPerm === 'unsupported'
-                                    ? 'Не поддерживается'
-                                    : 'Требуется разрешение'}
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                          <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                            <div className="text-[11px] font-semibold text-[#626D7A]">
+                              Текущая среда и авторизация
+                            </div>
+                            <div className="font-bold text-[#19191A]">
+                              {isTauriApp()
+                                ? 'Windows Desktop (Tauri / Rust)'
+                                : isElectronApp()
+                                ? 'Windows Desktop (Electron)'
+                                : 'Web-версия / PWA'} ·{' '}
+                              {isCloudSession ? (
+                                <span className="text-[#2E7D32]">Облачная сессия активна</span>
+                              ) : isRelayLocalSession ? (
+                                <span className="text-amber-600">Локальный режим (QR без токена)</span>
+                              ) : (
+                                <span className="text-amber-600">Локальный профиль ПК</span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#626D7A] truncate">
+                              API-сервер: <span className="font-mono">{remoteOrigin || backendHealth.origin}</span>
+                            </div>
+                          </div>
+
+                          <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                            <div className="text-[11px] font-semibold text-[#626D7A]">
+                              База данных и очередь сообщений
+                            </div>
+                            <div className="font-bold text-[#19191A]">
+                              {backendHealth.databaseMatch ? (
+                                <span className="text-[#2E7D32]">
+                                  База совпадает ({backendHealth.expectedProjectId})
                                 </span>
+                              ) : (
+                                <span className="text-[#E64646]">
+                                  Несовпадение проекта: {backendHealth.firebaseProjectId} ≠{' '}
+                                  {backendHealth.expectedProjectId}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#626D7A] truncate">
+                              Сеть: {isOnline ? (serverReachable ? 'Онлайн · API доступен' : 'Онлайн · прямая БД') : 'Офлайн'} · В очереди: {pendingOutboxCount}
+                              {lastSyncedAt
+                                ? ` · Синхр.: ${new Date(lastSyncedAt).toLocaleTimeString()}`
+                                : ''}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Автоматическая синхронизация"
+                            description="Автоматически синхронизирует чаты, сообщения, папки, ленту, видео и музыку при входе, возврате в приложение, восстановлении сети и каждые 45 сек."
+                            icon={<RefreshCw className={`w-4 h-4 text-[#0077FF] ${isAutoSyncing ? 'animate-spin' : ''}`} />}
+                            checked={autoSyncEnabled}
+                            onChange={setAutoSyncEnabled}
+                          />
+                        </div>
+
+                        {(() => {
+                          const activeOpt = getNetworkOptionById(networkSelection.selectedId);
+                          const activeAddr = resolveNetworkOptionAddress(
+                            activeOpt,
+                            networkSelection.customValues
+                          );
+                          return (
+                            <div className="space-y-2 pt-1">
+                              <div className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                <div className="min-w-0 space-y-1">
+                                  <div className="flex items-center gap-2 flex-wrap">
+                                    <span className="text-xs font-bold text-[#19191A]">
+                                      Сервер, прокси или DNS
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-md bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
+                                      {getCategoryLabelRu(activeOpt.category)}
+                                    </span>
+                                  </div>
+                                  <div className="text-xs font-semibold text-[#19191A] truncate">
+                                    {activeOpt.title}
+                                  </div>
+                                  <div className="text-[11px] font-mono text-[#626D7A] truncate">
+                                    {activeAddr}
+                                  </div>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowNetworkMenuModal(true)}
+                                  className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-2 shrink-0 cursor-pointer shadow-xs"
+                                >
+                                  <Menu className="w-4 h-4" />
+                                  <span>Меню</span>
+                                </button>
                               </div>
-                              <div className="text-[11px] text-[#818C99] mt-0.5">
-                                {browserNotifPerm === 'denied'
-                                  ? 'Нажмите на значок замка/настроек сайта слева от адресной строки браузера и разрешите уведомления.'
-                                  : browserNotifPerm === 'granted'
-                                  ? 'Браузер может показывать уведомления о сообщениях и запросах прав.'
-                                  : 'Нажмите кнопку справа, чтобы браузер запросил разрешение на уведомления.'}
-                              </div>
-                              {browserNotifNotice && (
-                                <div className="text-[11px] font-medium text-[#0077FF] mt-1">
-                                  {browserNotifNotice}
+                              {serverOriginNotice && (
+                                <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
+                                  {serverOriginNotice}
                                 </div>
                               )}
                             </div>
-                            {browserNotifPerm !== 'unsupported' && (
-                              <div className="flex items-center gap-2 shrink-0">
-                                {browserNotifPerm === 'granted' ? (
-                                  <button
-                                    type="button"
-                                    onClick={async () => {
-                                      const sent = await showBrowserOrNativeNotification({
-                                        title: 'Mender · Проверка уведомлений',
-                                        body: 'Уведомления в браузере работают корректно!',
-                                        silent: privateData?.soundEnabled === false,
-                                      });
-                                      setBrowserNotifNotice(
-                                        sent
-                                          ? 'Тестовое уведомление отправлено'
-                                          : 'Не удалось показать уведомление'
-                                      );
-                                    }}
-                                    className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer"
-                                  >
-                                    Проверить уведомление
-                                  </button>
-                                ) : browserNotifPerm === 'denied' ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const current = getBrowserNotificationPermission();
-                                      setBrowserNotifPerm(current);
-                                      window.dispatchEvent(new CustomEvent('mender:notif-permission-changed'));
-                                      setBrowserNotifNotice(
-                                        current === 'granted'
-                                          ? 'Доступ к уведомлениям разрешён!'
-                                          : 'Уведомления всё ещё заблокированы в настройках сайта в браузере'
-                                      );
-                                    }}
-                                    className="px-3 py-1.5 rounded-xl bg-[#F2F3F5] hover:bg-[#E5E8EC] text-[#19191A] text-xs font-semibold cursor-pointer"
-                                  >
-                                    Обновить статус
-                                  </button>
-                                ) : (
-                                  <button
-                                    type="button"
-                                    disabled={browserNotifBusy}
-                                    onClick={async () => {
-                                      setBrowserNotifBusy(true);
-                                      setBrowserNotifNotice(null);
-                                      try {
-                                        const perm = await requestBrowserNotificationPermission();
-                                        setBrowserNotifPerm(perm);
-                                        window.dispatchEvent(
-                                          new CustomEvent('mender:notif-permission-changed')
-                                        );
-                                        if (perm === 'granted') {
-                                          void updatePrivatePreferences({ notificationsEnabled: true });
-                                          await showBrowserOrNativeNotification({
-                                            title: 'Mender уведомления включены',
-                                            body: 'Теперь вы будете получать оповещения о новых сообщениях и передаче прав.',
-                                            silent: privateData?.soundEnabled === false,
-                                          });
-                                          setBrowserNotifNotice('Доступ к уведомлениям разрешён!');
-                                        } else if (perm === 'denied') {
-                                          setBrowserNotifNotice(
-                                            'Доступ отклонён. Разрешите уведомления в настройках сайта в браузере.'
-                                          );
-                                        }
-                                      } finally {
-                                        setBrowserNotifBusy(false);
-                                      }
-                                    }}
-                                    className="px-3.5 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
-                                  >
-                                    {browserNotifBusy ? 'Запрос…' : 'Разрешить браузеру'}
-                                  </button>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
+                          );
+                        })()}
+                      </SettingsSubModal>
+                    )}
 
-                        <ToggleRow
-                          label="Звуковые эффекты и сигналы"
-                          description="Звук отправки/получения сообщений и рингтонов внутри приложения"
-                          icon={<Volume2 className="w-4 h-4 text-[#0077FF]" />}
-                          checked={privateData?.soundEnabled ?? true}
-                          onChange={enabled =>
-                            updatePrivatePreferences({
-                              soundEnabled: enabled,
-                            })
-                          }
-                          className="py-3"
-                        />
-
-                        {/* Независимый выбор: 3 мелодии звонка + 3 сигнала уведомлений */}
-                        <div className="py-3 space-y-4">
-                          {/* 1. Мелодии звонка */}
-                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
-                            <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
-                              <Phone className="w-4 h-4 text-[#0077FF]" />
-                              <span>Мелодия входящего звонка</span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                              {CALL_RINGTONES.map(opt => {
-                                const currentRingtone =
-                                  (privateData?.callRingtoneId as CallRingtoneId | undefined) ||
-                                  getSavedCallRingtone(profile?.uid);
-                                const selected = currentRingtone === opt.id;
-                                return (
-                                  <div
-                                    key={opt.id}
-                                    onClick={() =>
-                                      void updatePrivatePreferences({ callRingtoneId: opt.id })
-                                    }
-                                    role="button"
-                                    tabIndex={0}
-                                    onKeyDown={e => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        void updatePrivatePreferences({ callRingtoneId: opt.id });
-                                      }
-                                    }}
-                                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
-                                      selected
-                                        ? 'bg-[#EBF3FF] border-[#0077FF]'
-                                        : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
-                                    }`}
-                                  >
-                                    <div>
-                                      <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
-                                        <span className="truncate">{opt.name}</span>
-                                        {selected && <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
-                                      </div>
-                                      <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
-                                        {opt.description}
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        previewCallRingtone(opt.id);
-                                      }}
-                                      className="w-full py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                                    >
-                                      <Play className="w-3 h-3" />
-                                      <span>Прослушать</span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {/* 2. Сигналы уведомлений */}
-                          <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
-                            <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
-                              <Music className="w-4 h-4 text-[#0077FF]" />
-                              <span>Сигнал уведомлений и сообщений</span>
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                              {NOTIFICATION_TONES.map(opt => {
-                                const currentNotifTone =
-                                  (privateData?.notificationToneId as NotificationToneId | undefined) ||
-                                  getSavedNotificationTone(profile?.uid);
-                                const selected = currentNotifTone === opt.id;
-                                return (
-                                  <div
-                                    key={opt.id}
-                                    onClick={() =>
-                                      void updatePrivatePreferences({ notificationToneId: opt.id })
-                                    }
-                                    role="button"
-                                    tabIndex={0}
-                                    onKeyDown={e => {
-                                      if (e.key === 'Enter' || e.key === ' ') {
-                                        e.preventDefault();
-                                        void updatePrivatePreferences({ notificationToneId: opt.id });
-                                      }
-                                    }}
-                                    className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
-                                      selected
-                                        ? 'bg-[#EBF3FF] border-[#0077FF]'
-                                        : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
-                                    }`}
-                                  >
-                                    <div>
-                                      <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
-                                        <span className="truncate">{opt.name}</span>
-                                        {selected && <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />}
-                                      </div>
-                                      <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
-                                        {opt.description}
-                                      </div>
-                                    </div>
-                                    <button
-                                      type="button"
-                                      onClick={e => {
-                                        e.stopPropagation();
-                                        playNotificationTone(opt.id, profile?.uid);
-                                      }}
-                                      className="w-full py-1 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
-                                    >
-                                      <Play className="w-3 h-3" />
-                                      <span>Прослушать</span>
-                                    </button>
-                                  </div>
-                                );
-                              })}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between py-3 gap-3">
-                          <div>
-                            <div className="font-semibold text-xs sm:text-sm text-[#19191A]">
-                              Кто видит мой статус «В сети»
-                            </div>
-                            <div className="text-[11px] text-[#818C99]">
-                              Отображение времени последнего визита
-                            </div>
-                          </div>
-                          <select
-                            value={profile?.privacyLastSeen || 'everyone'}
-                            onChange={e =>
-                              updatePublicProfile({
-                                privacyLastSeen: e.target.value as PrivacyLevel,
-                              })
-                            }
-                            className="bg-[#F2F3F5] border border-[#DCE1E6] rounded-xl text-xs font-semibold text-[#19191A] px-3 py-2 focus:outline-none focus:border-[#0077FF]"
+                    {sessionsSectionModal === 'devices' && (
+                      <SettingsSubModal
+                        title={`Активные устройства (${Math.max(1, userSessions.length)})`}
+                        subtitle="Подключённые устройства, браузеры и IP-адреса"
+                        size="xl"
+                        fullHeightOnDesktop
+                        onClose={() => setSessionsSectionModal(null)}
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowQrScannerModal(true)}
+                            className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
                           >
-                            <option value="everyone">Все</option>
-                            <option value="contacts">Только контакты</option>
-                            <option value="nobody">Никто</option>
-                          </select>
+                            <QrCode className="w-3.5 h-3.5" />
+                            <span>Подключить устройство по QR-коду</span>
+                          </button>
+                          {userSessions.length > 1 && (
+                            <button
+                              type="button"
+                              onClick={() => terminateAllOtherSessions()}
+                              className="px-3.5 py-2 rounded-xl bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                              <LogOut className="w-3.5 h-3.5" />
+                              <span>Завершить остальные сеансы</span>
+                            </button>
+                          )}
                         </div>
 
-                        <div className="flex items-center justify-between py-3 gap-3">
-                          <div>
-                            <div className="font-semibold text-xs sm:text-sm text-[#19191A]">
-                              Кто может звонить мне
-                            </div>
-                            <div className="text-[11px] text-[#818C99]">
-                              Разрешение на входящие аудио- и видеозвонки
-                            </div>
-                          </div>
-                          <select
-                            value={profile?.privacyCalls || 'everyone'}
-                            onChange={e =>
-                              updatePublicProfile({
-                                privacyCalls: e.target.value as PrivacyLevel,
-                              })
-                            }
-                            className="bg-[#F2F3F5] border border-[#DCE1E6] rounded-xl text-xs font-semibold text-[#19191A] px-3 py-2 focus:outline-none focus:border-[#0077FF]"
-                          >
-                            <option value="everyone">Все</option>
-                            <option value="contacts">Только контакты</option>
-                            <option value="nobody">Никто</option>
-                          </select>
-                        </div>
+                        <div className="space-y-2.5">
+                          {(userSessions.length > 0
+                            ? userSessions
+                            : [
+                                {
+                                  sessionId: currentSessionId,
+                                  userId: profile?.uid || '',
+                                  device: getDeviceDetailsString(),
+                                  ip: '178.154.201.55',
+                                  status: 'active' as const,
+                                },
+                              ]
+                          ).map(session => {
+                            const isCurrent = session.sessionId === currentSessionId;
+                            const resolvedDeviceName = session.device || getDeviceDetailsString();
+                            const isMobile =
+                              resolvedDeviceName.includes('Android') ||
+                              resolvedDeviceName.includes('iOS') ||
+                              resolvedDeviceName.includes('iPhone') ||
+                              resolvedDeviceName.includes('Mobile');
 
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between py-3 gap-3">
-                          <div>
-                            <div className="font-semibold text-xs sm:text-sm text-[#19191A]">
-                              Кто видит моих друзей и подписчиков
-                            </div>
-                            <div className="text-[11px] text-[#818C99]">
-                              Вы можете скрыть список друзей и подписчиков от посторонних
-                            </div>
-                          </div>
-                          <select
-                            value={profile?.privacyFriends || 'everyone'}
-                            onChange={e =>
-                              updatePublicProfile({
-                                privacyFriends: e.target.value as FriendsPrivacyLevel,
-                              })
-                            }
-                            className="bg-[#F2F3F5] border border-[#DCE1E6] rounded-xl text-xs font-semibold text-[#19191A] px-3 py-2 focus:outline-none focus:border-[#0077FF]"
-                          >
-                            <option value="everyone">Все</option>
-                            <option value="friends">Только друзья</option>
-                            <option value="friends_and_followers">Друзья и подписчики</option>
-                            <option value="nobody">Никто (скрыть от всех)</option>
-                          </select>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Чёрный список */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3">
-                      <div>
-                        <h2 className="text-base font-bold text-[#19191A]">
-                          Чёрный список ({blocks.length})
-                        </h2>
-                        <p className="text-xs text-[#818C99] mt-0.5">
-                          Заблокированные пользователи не могут писать и звонить вам
-                        </p>
-                      </div>
-
-                      {blocks.length === 0 ? (
-                        <div className="p-4 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#818C99]">
-                          В вашем чёрном списке нет заблокированных пользователей.
-                        </div>
-                      ) : (
-                        <div className="space-y-2">
-                          {blocks.map(block => {
-                            const blockedUser = usersDirectory.find(
-                              u => u.uid === block.blockedUserId
-                            );
                             return (
                               <div
-                                key={block.blockedUserId}
-                                className="flex items-center justify-between gap-3 p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                                key={session.sessionId}
+                                className={`p-3.5 rounded-xl border flex items-center justify-between gap-3 transition-colors bg-[#F7F8FA] ${
+                                  isCurrent
+                                    ? 'border-[#0077FF] ring-1 ring-[#0077FF]/30'
+                                    : 'border-[#E1E3E6]'
+                                }`}
                               >
-                                <span className="text-xs font-bold text-[#19191A] truncate">
-                                  {blockedUser
-                                    ? `${blockedUser.displayName} (@${blockedUser.username})`
-                                    : block.blockedUserId}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => unblockUser(block.blockedUserId)}
-                                  className="px-3 py-1.5 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#0077FF] cursor-pointer shrink-0"
-                                >
-                                  Разблокировать
-                                </button>
+                                <div className="flex items-center gap-3 min-w-0">
+                                  <div
+                                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                                      isCurrent
+                                        ? 'bg-[#0077FF] text-white shadow-xs'
+                                        : 'bg-[#EDEFEF] text-[#626D7A]'
+                                    }`}
+                                  >
+                                    {isMobile ? (
+                                      <Smartphone className="w-5 h-5" />
+                                    ) : (
+                                      <Laptop className="w-5 h-5" />
+                                    )}
+                                  </div>
+
+                                  <div className="min-w-0">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-sm font-bold text-[#19191A] break-words">
+                                        Устройство: {resolvedDeviceName}
+                                      </span>
+                                      {isCurrent && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#0077FF] text-white shrink-0">
+                                          Текущий сеанс
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex flex-wrap items-center gap-3 text-xs text-[#626D7A] mt-1">
+                                      <span className="font-mono text-[#0077FF] flex items-center gap-1 font-semibold">
+                                        <Globe className="w-3.5 h-3.5" />
+                                        IP: {session.ip || '178.154.201.55'}
+                                      </span>
+                                      <span className="flex items-center gap-1 text-[#19191A] font-medium">
+                                        <Clock className="w-3.5 h-3.5 text-[#4BB34B]" />
+                                        {isCurrent ? 'В сети сейчас' : 'Активен недавно'}
+                                      </span>
+                                    </div>
+                                  </div>
+                                </div>
+
+                                {!isCurrent && (
+                                  <button
+                                    type="button"
+                                    onClick={() => terminateSession(session.sessionId)}
+                                    className="px-3 py-1.5 rounded-lg bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1 cursor-pointer transition-colors shrink-0"
+                                  >
+                                    <XCircle className="w-3.5 h-3.5" />
+                                    <span>Завершить</span>
+                                  </button>
+                                )}
                               </div>
                             );
                           })}
                         </div>
-                      )}
-                    </div>
+                      </SettingsSubModal>
+                    )}
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 6: УСТАНОВКА ПРИЛОЖЕНИЯ, APK И ИСТОРИЯ ВЕРСИЙ */}
-                {activeDesktopSettingsTab === 'install_app' && (
-                  <div className="space-y-4">
-                    <div className="bg-[#EBF3FF] border border-[#0077FF]/30 rounded-2xl p-5 shadow-xs space-y-4">
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          <div className="w-11 h-11 rounded-2xl bg-[#0077FF] text-white flex items-center justify-center shrink-0 shadow-xs">
-                            <Download className="w-5 h-5" />
-                          </div>
-                          <div>
-                            <h2 className="text-sm sm:text-base font-bold text-[#0B1E36]">
-                              Установить приложение Mender ({APP_VERSION_FULL} · Build #{APP_BUILD_NUMBER})
-                            </h2>
-                            <p className="text-xs text-[#1E3A8A] mt-0.5">
-                              Релиз от {APP_RELEASE_DATE} · Размер APK: {APK_SIZE_LABEL} · Полная поддержка офлайн-режима
-                            </p>
-                          </div>
-                        </div>
+                {/* КАТЕГОРИЯ 5: ПРИВАТНОСТЬ, УВЕДОМЛЕНИЯ И ЧЁРНЫЙ СПИСОК (компактное меню кнопок) */}
+                {activeDesktopSettingsTab === 'privacy' && (
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+                      <div>
+                        <h2 className="text-base font-bold text-[#19191A]">
+                          Приватность и ЧС
+                        </h2>
+                        <p className="text-xs text-[#818C99] mt-0.5">
+                          Выберите нужный пункт для настройки
+                        </p>
                       </div>
 
-                      <div className="flex flex-wrap items-center gap-2">
-                        {isInstallable && !isElectronApp() && (
-                          <button
-                            type="button"
-                            onClick={() => void installApp()}
-                            className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                      <div className="space-y-2">
+                        {/* 1. Приватный аккаунт (быстрый переключатель) */}
+                        <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Приватный аккаунт"
+                            description={
+                              profile?.isPrivateAccount
+                                ? 'Виден только друзьям'
+                                : 'Открыт для всех'
+                            }
+                            icon={<Lock className="w-4 h-4 text-[#0077FF]" />}
+                            checked={Boolean(profile?.isPrivateAccount)}
+                            onChange={enabled =>
+                              updatePublicProfile({
+                                isPrivateAccount: enabled,
+                              })
+                            }
+                            className="py-0.5"
+                          />
+                        </div>
+
+                        {/* 2. Уведомления и звуки */}
+                        <button
+                          type="button"
+                          onClick={() => setPrivacySectionModal('notifications')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                              <Bell className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Уведомления и звуки
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Оповещения, браузер, рингтоны и сигналы
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {privateData?.notificationsEnabled === false ? 'Выкл' : 'Вкл'}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 3. Статус «В сети» */}
+                        <button
+                          type="button"
+                          onClick={() => setPrivacySectionModal('last_seen')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                              <Eye className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Статус «В сети»
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Кто видит время последнего визита
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {profile?.privacyLastSeen === 'contacts'
+                                ? 'Контакты'
+                                : profile?.privacyLastSeen === 'nobody'
+                                ? 'Никто'
+                                : 'Все'}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 4. Кто может звонить */}
+                        <button
+                          type="button"
+                          onClick={() => setPrivacySectionModal('calls')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                              <Phone className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Входящие звонки
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Кто может звонить вам
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {profile?.privacyCalls === 'contacts'
+                                ? 'Контакты'
+                                : profile?.privacyCalls === 'nobody'
+                                ? 'Никто'
+                                : 'Все'}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 5. Друзья и подписчики */}
+                        <button
+                          type="button"
+                          onClick={() => setPrivacySectionModal('friends')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                              <Users className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Друзья и подписчики
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Кто видит ваш список связей
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {profile?.privacyFriends === 'friends'
+                                ? 'Друзья'
+                                : profile?.privacyFriends === 'friends_and_followers'
+                                ? 'Подписчики'
+                                : profile?.privacyFriends === 'nobody'
+                                ? 'Никто'
+                                : 'Все'}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 6. Кто может смотреть «Актуальное» */}
+                        <button
+                          type="button"
+                          onClick={() => setContentPrivacyModalTarget('highlights')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-amber-50 text-amber-500 flex items-center justify-center shrink-0">
+                              <Bookmark className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Кто может смотреть «Актуальное»
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Подборки историй в вашем профиле
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {getContentPrivacyLabel(profile?.privacyHighlights)}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 7. Кто может смотреть мои папки */}
+                        <button
+                          type="button"
+                          onClick={() => setContentPrivacyModalTarget('folders')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                              <Folder className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Кто может смотреть мои папки
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Папки публикаций на вашей странице
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="text-xs font-semibold text-[#818C99]">
+                              {getContentPrivacyLabel(profile?.privacyFolders)}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+
+                        {/* 8. Чёрный список */}
+                        <button
+                          type="button"
+                          onClick={() => setPrivacySectionModal('blacklist')}
+                          className="w-full px-3.5 py-3 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] flex items-center justify-between gap-3 text-left cursor-pointer transition-colors"
+                        >
+                          <div className="flex items-center gap-3 min-w-0">
+                            <div className="w-9 h-9 rounded-xl bg-[#FFEAEA] text-[#E64646] flex items-center justify-center shrink-0">
+                              <Ban className="w-4.5 h-4.5" />
+                            </div>
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A] truncate">
+                                Чёрный список
+                              </div>
+                              <div className="text-[11px] text-[#818C99] truncate">
+                                Заблокированные пользователи
+                              </div>
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <span className="px-2 py-0.5 rounded-full bg-white border border-[#E1E3E6] text-[11px] font-bold text-[#19191A] tabular-nums">
+                              {blocks.length}
+                            </span>
+                            <ChevronRight className="w-4 h-4 text-[#0077FF]" />
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Полноэкранные под-окна раздела «Приватность и ЧС» */}
+                    {privacySectionModal &&
+                      createPortal(
+                        <div
+                          className="fixed inset-0 z-[245] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
+                          onClick={e => {
+                            e.stopPropagation();
+                            setPrivacySectionModal(null);
+                          }}
+                        >
+                          <div
+                            onClick={e => e.stopPropagation()}
+                            className={`w-full h-full ${
+                              privacySectionModal === 'notifications'
+                                ? 'sm:max-w-2xl sm:h-[calc(100dvh-3rem)]'
+                                : 'sm:max-w-md sm:h-auto sm:max-h-[calc(100dvh-3rem)]'
+                            } bg-white sm:border sm:border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden`}
                           >
-                            <Download className="w-4 h-4" />
-                            <span>Установить на Windows (1 клик)</span>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleInstallWindowsDesktop}
-                          disabled={installingWindows}
-                          className="px-4 py-2.5 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-                        >
-                          {installingWindows ? (
-                            <Loader2 className="w-4 h-4 animate-spin" />
-                          ) : (
-                            <Monitor className="w-4 h-4" />
-                          )}
-                          <span>
-                            {installingWindows
-                              ? windowsDownloadProgress?.phase === 'verifying'
-                                ? 'Проверка SHA-256...'
-                                : windowsDownloadProgress && windowsDownloadProgress.total > 0
-                                ? `Скачивание ${windowsDownloadProgress.percent}%...`
-                                : 'Подготовка .exe...'
-                              : 'Установщик Windows 10/11 (.exe)'}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleDownloadWindowsLauncher}
-                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#0077FF]/45 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Laptop className="w-4 h-4" />
-                          <span>Установить окном Windows (.bat)</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={handleCreateDesktopShortcut}
-                          className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#DCE1E6] text-[#19191A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-                        >
-                          <Download className="w-4 h-4 text-[#0077FF]" />
-                          <span>{isElectronApp() ? 'Mender Desktop активен' : 'Ярлык на рабочий стол (.url)'}</span>
-                        </button>
-                        <a
-                          href="/Mender-Lite-Android.apk"
-                          download={`Mender-${APP_VERSION_FULL}-Android.apk`}
-                          className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
-                        >
-                          <Smartphone className="w-4 h-4" />
-                          <span>Скачать Android APK ({APK_SIZE_LABEL})</span>
-                        </a>
-                        <button
-                          type="button"
-                          onClick={() => setShowInstallGuideModal(true)}
-                          className="px-3.5 py-2.5 rounded-xl bg-white hover:bg-[#F5F6F8] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                        >
-                          <HelpCircle className="w-4 h-4 text-[#0077FF] shrink-0" />
-                          <span>Все способы установки</span>
-                        </button>
+                            {/* Шапка под-окна */}
+                            <div className="px-4 sm:px-5 py-3.5 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2 shrink-0">
+                              <div className="flex items-center gap-2.5 min-w-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setPrivacySectionModal(null)}
+                                  className="min-h-[38px] px-2.5 rounded-xl bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                                >
+                                  <ArrowLeft className="w-4 h-4 text-[#0077FF]" />
+                                  <span>Назад</span>
+                                </button>
+                                <h4 className="text-sm font-bold text-[#19191A] truncate">
+                                  {privacySectionModal === 'notifications'
+                                    ? 'Уведомления и звуки'
+                                    : privacySectionModal === 'last_seen'
+                                    ? 'Статус «В сети»'
+                                    : privacySectionModal === 'calls'
+                                    ? 'Входящие звонки'
+                                    : privacySectionModal === 'friends'
+                                    ? 'Друзья и подписчики'
+                                    : `Чёрный список (${blocks.length})`}
+                                </h4>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => setPrivacySectionModal(null)}
+                                className="p-2 rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] cursor-pointer shrink-0"
+                                title="Закрыть"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            </div>
+
+                            {/* Содержимое под-окна */}
+                            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-5 space-y-3">
+                              {privacySectionModal === 'notifications' && (
+                                <>
+                                  <div className="px-3.5 py-2.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] divide-y divide-[#E1E3E6]">
+                                    <ToggleRow
+                                      label="Уведомления о сообщениях и звонках"
+                                      description="Всплывающие оповещения о новых сообщениях и входящих звонках"
+                                      icon={<Bell className="w-4 h-4 text-[#0077FF]" />}
+                                      checked={privateData?.notificationsEnabled ?? true}
+                                      onChange={enabled => {
+                                        void updatePrivatePreferences({
+                                          notificationsEnabled: enabled,
+                                        });
+                                        if (
+                                          enabled &&
+                                          !isElectronApp() &&
+                                          getBrowserNotificationPermission() === 'default'
+                                        ) {
+                                          void requestBrowserNotificationPermission().then(perm => {
+                                            setBrowserNotifPerm(perm);
+                                            window.dispatchEvent(
+                                              new CustomEvent('mender:notif-permission-changed')
+                                            );
+                                          });
+                                        }
+                                      }}
+                                      className="py-2.5"
+                                    />
+
+                                    <ToggleRow
+                                      label="Звуковые эффекты и сигналы"
+                                      description="Звук отправки/получения сообщений и рингтонов внутри приложения"
+                                      icon={<Volume2 className="w-4 h-4 text-[#0077FF]" />}
+                                      checked={privateData?.soundEnabled ?? true}
+                                      onChange={enabled =>
+                                        updatePrivatePreferences({
+                                          soundEnabled: enabled,
+                                        })
+                                      }
+                                      className="py-2.5"
+                                    />
+                                  </div>
+
+                                  {!isElectronApp() && (
+                                    <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                                      <div className="min-w-0">
+                                        <div className="font-semibold text-xs sm:text-sm text-[#19191A] flex items-center gap-2 flex-wrap">
+                                          <span>Доступ браузера к уведомлениям</span>
+                                          <span
+                                            className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                                              browserNotifPerm === 'granted'
+                                                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                                                : browserNotifPerm === 'denied'
+                                                ? 'bg-[#FFEAEA] text-[#E64646] border border-[#FFCCCC]'
+                                                : 'bg-[#EBF3FF] text-[#0077FF] border border-[#CFE2FF]'
+                                            }`}
+                                          >
+                                            {browserNotifPerm === 'granted'
+                                              ? 'Разрешено'
+                                              : browserNotifPerm === 'denied'
+                                              ? 'Заблокировано в браузере'
+                                              : browserNotifPerm === 'unsupported'
+                                              ? 'Не поддерживается'
+                                              : 'Требуется разрешение'}
+                                          </span>
+                                        </div>
+                                        <div className="text-[11px] text-[#818C99] mt-0.5">
+                                          {browserNotifPerm === 'denied'
+                                            ? 'Нажмите на значок замка/настроек сайта слева от адресной строки браузера и разрешите уведомления.'
+                                            : browserNotifPerm === 'granted'
+                                            ? 'Браузер может показывать уведомления о сообщениях и запросах прав.'
+                                            : 'Нажмите кнопку справа, чтобы браузер запросил разрешение на уведомления.'}
+                                        </div>
+                                        {browserNotifNotice && (
+                                          <div className="text-[11px] font-medium text-[#0077FF] mt-1">
+                                            {browserNotifNotice}
+                                          </div>
+                                        )}
+                                      </div>
+                                      {browserNotifPerm !== 'unsupported' && (
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          {browserNotifPerm === 'granted' ? (
+                                            <button
+                                              type="button"
+                                              onClick={async () => {
+                                                const sent = await showBrowserOrNativeNotification({
+                                                  title: 'Mender · Проверка уведомлений',
+                                                  body: 'Уведомления в браузере работают корректно!',
+                                                  silent: privateData?.soundEnabled === false,
+                                                });
+                                                setBrowserNotifNotice(
+                                                  sent
+                                                    ? 'Тестовое уведомление отправлено'
+                                                    : 'Не удалось показать уведомление'
+                                                );
+                                              }}
+                                              className="px-3 py-1.5 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer"
+                                            >
+                                              Проверить уведомление
+                                            </button>
+                                          ) : browserNotifPerm === 'denied' ? (
+                                            <button
+                                              type="button"
+                                              onClick={() => {
+                                                const current = getBrowserNotificationPermission();
+                                                setBrowserNotifPerm(current);
+                                                window.dispatchEvent(
+                                                  new CustomEvent('mender:notif-permission-changed')
+                                                );
+                                                setBrowserNotifNotice(
+                                                  current === 'granted'
+                                                    ? 'Доступ к уведомлениям разрешён!'
+                                                    : 'Уведомления всё ещё заблокированы в настройках сайта в браузере'
+                                                );
+                                              }}
+                                              className="px-3 py-1.5 rounded-xl bg-white border border-[#E1E3E6] hover:bg-[#EDEFEF] text-[#19191A] text-xs font-semibold cursor-pointer"
+                                            >
+                                              Обновить статус
+                                            </button>
+                                          ) : (
+                                            <button
+                                              type="button"
+                                              disabled={browserNotifBusy}
+                                              onClick={async () => {
+                                                setBrowserNotifBusy(true);
+                                                setBrowserNotifNotice(null);
+                                                try {
+                                                  const perm =
+                                                    await requestBrowserNotificationPermission();
+                                                  setBrowserNotifPerm(perm);
+                                                  window.dispatchEvent(
+                                                    new CustomEvent(
+                                                      'mender:notif-permission-changed'
+                                                    )
+                                                  );
+                                                  if (perm === 'granted') {
+                                                    void updatePrivatePreferences({
+                                                      notificationsEnabled: true,
+                                                    });
+                                                    await showBrowserOrNativeNotification({
+                                                      title: 'Mender уведомления включены',
+                                                      body: 'Теперь вы будете получать оповещения о новых сообщениях и передаче прав.',
+                                                      silent: privateData?.soundEnabled === false,
+                                                    });
+                                                    setBrowserNotifNotice(
+                                                      'Доступ к уведомлениям разрешён!'
+                                                    );
+                                                  } else if (perm === 'denied') {
+                                                    setBrowserNotifNotice(
+                                                      'Доступ отклонён. Разрешите уведомления в настройках сайта в браузере.'
+                                                    );
+                                                  }
+                                                } finally {
+                                                  setBrowserNotifBusy(false);
+                                                }
+                                              }}
+                                              className="px-3.5 py-1.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-semibold cursor-pointer"
+                                            >
+                                              {browserNotifBusy ? 'Запрос…' : 'Разрешить браузеру'}
+                                            </button>
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  )}
+
+                                  <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                                    <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
+                                      <Phone className="w-4 h-4 text-[#0077FF]" />
+                                      <span>Мелодия входящего звонка</span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                      {CALL_RINGTONES.map(opt => {
+                                        const currentRingtone =
+                                          (privateData?.callRingtoneId as
+                                            | CallRingtoneId
+                                            | undefined) || getSavedCallRingtone(profile?.uid);
+                                        const selected = currentRingtone === opt.id;
+                                        return (
+                                          <div
+                                            key={opt.id}
+                                            onClick={() =>
+                                              void updatePrivatePreferences({
+                                                callRingtoneId: opt.id,
+                                              })
+                                            }
+                                            role="button"
+                                            tabIndex={0}
+                                            onKeyDown={e => {
+                                              if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                void updatePrivatePreferences({
+                                                  callRingtoneId: opt.id,
+                                                });
+                                              }
+                                            }}
+                                            className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
+                                              selected
+                                                ? 'bg-[#EBF3FF] border-[#0077FF]'
+                                                : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
+                                            }`}
+                                          >
+                                            <div>
+                                              <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
+                                                <span className="truncate">{opt.name}</span>
+                                                {selected && (
+                                                  <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                                                )}
+                                              </div>
+                                              <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
+                                                {opt.description}
+                                              </div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={e => {
+                                                e.stopPropagation();
+                                                previewCallRingtone(opt.id);
+                                              }}
+                                              className="w-full py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                                            >
+                                              <Play className="w-3 h-3" />
+                                              <span>Прослушать</span>
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div className="p-3.5 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                                    <div className="flex items-center gap-2 text-xs font-bold text-[#19191A]">
+                                      <Music className="w-4 h-4 text-[#0077FF]" />
+                                      <span>Сигнал уведомлений и сообщений</span>
+                                    </div>
+                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                      {NOTIFICATION_TONES.map(opt => {
+                                        const currentNotifTone =
+                                          (privateData?.notificationToneId as
+                                            | NotificationToneId
+                                            | undefined) || getSavedNotificationTone(profile?.uid);
+                                        const selected = currentNotifTone === opt.id;
+                                        return (
+                                          <div
+                                            key={opt.id}
+                                            onClick={() =>
+                                              void updatePrivatePreferences({
+                                                notificationToneId: opt.id,
+                                              })
+                                            }
+                                            role="button"
+                                            tabIndex={0}
+                                            onKeyDown={e => {
+                                              if (e.key === 'Enter' || e.key === ' ') {
+                                                e.preventDefault();
+                                                void updatePrivatePreferences({
+                                                  notificationToneId: opt.id,
+                                                });
+                                              }
+                                            }}
+                                            className={`p-2.5 rounded-xl border text-left cursor-pointer transition-all flex flex-col justify-between gap-2 ${
+                                              selected
+                                                ? 'bg-[#EBF3FF] border-[#0077FF]'
+                                                : 'bg-white border-[#E1E3E6] hover:border-[#0077FF]/40'
+                                            }`}
+                                          >
+                                            <div>
+                                              <div className="flex items-center justify-between gap-1 text-xs font-bold text-[#19191A]">
+                                                <span className="truncate">{opt.name}</span>
+                                                {selected && (
+                                                  <Check className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
+                                                )}
+                                              </div>
+                                              <div className="text-[10.5px] text-[#818C99] mt-0.5 leading-snug">
+                                                {opt.description}
+                                              </div>
+                                            </div>
+                                            <button
+                                              type="button"
+                                              onClick={e => {
+                                                e.stopPropagation();
+                                                playNotificationTone(opt.id, profile?.uid);
+                                              }}
+                                              className="w-full py-1.5 rounded-lg bg-[#F0F2F5] hover:bg-[#DCEBFF] text-[#0077FF] text-[11px] font-semibold flex items-center justify-center gap-1 cursor-pointer"
+                                            >
+                                              <Play className="w-3 h-3" />
+                                              <span>Прослушать</span>
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </>
+                              )}
+
+                              {(privacySectionModal === 'last_seen' ||
+                                privacySectionModal === 'calls') && (
+                                <div className="space-y-2">
+                                  {(
+                                    [
+                                      {
+                                        id: 'everyone' as PrivacyLevel,
+                                        label: 'Все',
+                                        desc:
+                                          privacySectionModal === 'last_seen'
+                                            ? 'Все пользователи видят ваш статус «В сети»'
+                                            : 'Любой пользователь может позвонить вам',
+                                      },
+                                      {
+                                        id: 'contacts' as PrivacyLevel,
+                                        label: 'Только контакты',
+                                        desc:
+                                          privacySectionModal === 'last_seen'
+                                            ? 'Видят только ваши контакты и друзья'
+                                            : 'Звонить могут только контакты и друзья',
+                                      },
+                                      {
+                                        id: 'nobody' as PrivacyLevel,
+                                        label: 'Никто',
+                                        desc:
+                                          privacySectionModal === 'last_seen'
+                                            ? 'Время последнего визита скрыто от всех'
+                                            : 'Входящие звонки полностью отключены',
+                                      },
+                                    ]
+                                  ).map(opt => {
+                                    const current =
+                                      privacySectionModal === 'last_seen'
+                                        ? profile?.privacyLastSeen || 'everyone'
+                                        : profile?.privacyCalls || 'everyone';
+                                    const active = current === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          if (privacySectionModal === 'last_seen') {
+                                            void updatePublicProfile({ privacyLastSeen: opt.id });
+                                          } else {
+                                            void updatePublicProfile({ privacyCalls: opt.id });
+                                          }
+                                          setPrivacySectionModal(null);
+                                        }}
+                                        className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                          active
+                                            ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                                            : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-sm font-bold">{opt.label}</div>
+                                          <div className="text-[11px] text-[#818C99] mt-0.5">
+                                            {opt.desc}
+                                          </div>
+                                        </div>
+                                        <div
+                                          className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border ${
+                                            active
+                                              ? 'bg-[#0077FF] border-[#0077FF] text-white'
+                                              : 'bg-white border-[#DCE1E6] text-transparent'
+                                          }`}
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {privacySectionModal === 'friends' && (
+                                <div className="space-y-2">
+                                  {(
+                                    [
+                                      {
+                                        id: 'everyone' as FriendsPrivacyLevel,
+                                        label: 'Все',
+                                        desc: 'Список друзей и подписчиков открыт всем',
+                                      },
+                                      {
+                                        id: 'friends' as FriendsPrivacyLevel,
+                                        label: 'Только друзья',
+                                        desc: 'Видят только взаимные друзья',
+                                      },
+                                      {
+                                        id: 'friends_and_followers' as FriendsPrivacyLevel,
+                                        label: 'Друзья и подписчики',
+                                        desc: 'Видят друзья и ваши подписчики',
+                                      },
+                                      {
+                                        id: 'nobody' as FriendsPrivacyLevel,
+                                        label: 'Никто',
+                                        desc: 'Список полностью скрыт от других',
+                                      },
+                                    ]
+                                  ).map(opt => {
+                                    const active = (profile?.privacyFriends || 'everyone') === opt.id;
+                                    return (
+                                      <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => {
+                                          void updatePublicProfile({ privacyFriends: opt.id });
+                                          setPrivacySectionModal(null);
+                                        }}
+                                        className={`w-full p-3.5 rounded-2xl border text-left flex items-center justify-between gap-3 cursor-pointer transition-colors ${
+                                          active
+                                            ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                                            : 'bg-[#F7F8FA] border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                                        }`}
+                                      >
+                                        <div className="min-w-0">
+                                          <div className="text-sm font-bold">{opt.label}</div>
+                                          <div className="text-[11px] text-[#818C99] mt-0.5">
+                                            {opt.desc}
+                                          </div>
+                                        </div>
+                                        <div
+                                          className={`w-6 h-6 rounded-full flex items-center justify-center shrink-0 border ${
+                                            active
+                                              ? 'bg-[#0077FF] border-[#0077FF] text-white'
+                                              : 'bg-white border-[#DCE1E6] text-transparent'
+                                          }`}
+                                        >
+                                          <Check className="w-3.5 h-3.5" />
+                                        </div>
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              )}
+
+                              {privacySectionModal === 'blacklist' && (
+                                <div className="space-y-3">
+                                  <p className="text-xs text-[#818C99]">
+                                    Заблокированные пользователи не могут писать и звонить вам.
+                                  </p>
+                                  {blocks.length === 0 ? (
+                                    <div className="p-6 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] text-center space-y-2">
+                                      <Ban className="w-8 h-8 text-[#818C99] mx-auto opacity-70" />
+                                      <div className="text-xs font-bold text-[#19191A]">
+                                        Чёрный список пуст
+                                      </div>
+                                      <p className="text-[11px] text-[#818C99]">
+                                        Здесь появятся пользователи, которых вы заблокируете.
+                                      </p>
+                                    </div>
+                                  ) : (
+                                    <div className="space-y-2">
+                                      {blocks.map(block => {
+                                        const blockedUser = usersDirectory.find(
+                                          u => u.uid === block.blockedUserId
+                                        );
+                                        return (
+                                          <div
+                                            key={block.blockedUserId}
+                                            className="flex items-center justify-between gap-3 p-3 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6]"
+                                          >
+                                            <span className="text-xs font-bold text-[#19191A] truncate">
+                                              {blockedUser
+                                                ? `${blockedUser.displayName} (@${blockedUser.username})`
+                                                : block.blockedUserId}
+                                            </span>
+                                            <button
+                                              type="button"
+                                              onClick={() => unblockUser(block.blockedUserId)}
+                                              className="px-3 py-1.5 rounded-xl bg-white border border-[#E1E3E6] hover:border-[#0077FF] text-xs font-semibold text-[#0077FF] cursor-pointer shrink-0"
+                                            >
+                                              Разблокировать
+                                            </button>
+                                          </div>
+                                        );
+                                      })}
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        </div>,
+                        document.body
+                      )}
+                  </div>
+                )}
+
+                {/* КАТЕГОРИЯ 6: УСТАНОВКА ПРИЛОЖЕНИЯ, APK И ИСТОРИЯ ВЕРСИЙ (компактное меню кнопок) */}
+                {activeDesktopSettingsTab === 'install_app' && (
+                  <div className="space-y-3">
+                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
+                      <div>
+                        <h2 className="text-base font-bold text-[#19191A]">
+                          Установка приложения
+                        </h2>
+                        <p className="text-xs text-[#818C99] mt-0.5">
+                          Mender {APP_VERSION_FULL} · Build #{APP_BUILD_NUMBER} · APK {APK_SIZE_LABEL}
+                        </p>
                       </div>
 
-                      {installingWindows && windowsDownloadProgress && (
-                        <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 space-y-2">
-                          <div className="flex items-center justify-between text-xs font-semibold text-[#19191A]">
-                            <span>
-                              {windowsDownloadProgress.phase === 'verifying'
-                                ? 'Проверка целостности файла (SHA-256)...'
-                                : windowsDownloadProgress.total > 0
-                                ? `Загрузка ${WINDOWS_EXE_DOWNLOAD_NAME} (${(
-                                    windowsDownloadProgress.loaded / 1048576
-                                  ).toFixed(1)} / ${(windowsDownloadProgress.total / 1048576).toFixed(
-                                    1
-                                  )} МБ)`
-                                : 'Подготовка защищённой загрузки установщика...'}
-                            </span>
-                            <span className="font-mono text-[#0077FF]">
-                              {windowsDownloadProgress.percent}%
-                            </span>
-                          </div>
-                          <div className="w-full h-2 rounded-full bg-[#E5EBF1] overflow-hidden">
-                            <div
-                              className="h-full bg-[#0077FF] transition-all duration-150"
-                              style={{ width: `${windowsDownloadProgress.percent}%` }}
-                            />
-                          </div>
-                        </div>
-                      )}
+                      <div className="space-y-2">
+                        <SettingsMenuRow
+                          icon={<Download className="w-4.5 h-4.5" />}
+                          title="Установить Mender"
+                          subtitle="Windows (.exe / .bat / ярлык), Android APK и PWA"
+                          value={isElectronApp() ? 'Активен' : APP_VERSION_FULL}
+                          onClick={() => setInstallSectionModal('install')}
+                        />
 
-                      {isElectronApp() && (
-                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2 font-medium">
-                          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                          <span>
-                            Запущено как программа Mender Desktop (Windows) — локальный кэш чатов, фото, скачанной музыки и видео активен, синхронизация с Web и телефоном через сервер включена.
-                          </span>
-                        </div>
-                      )}
+                        <SettingsMenuRow
+                          icon={<Clock className="w-4.5 h-4.5" />}
+                          title="История обновлений"
+                          subtitle="Полный журнал релизов и изменений платформы"
+                          value={`${APP_VERSION_HISTORY.length} версий`}
+                          onClick={() => setInstallSectionModal('history')}
+                        />
 
-                      {shortcutCreatedMessage && (
-                        <div className="p-3 rounded-xl bg-white border border-[#0077FF]/30 text-xs text-[#19191A] space-y-2">
-                          <div>{shortcutCreatedMessage}</div>
-                          <div className="flex flex-wrap gap-2">
+                        <SettingsMenuRow
+                          icon={<HelpCircle className="w-4.5 h-4.5" />}
+                          title="Все способы установки"
+                          subtitle="Пошаговая инструкция для Windows и Android"
+                          onClick={() => setShowInstallGuideModal(true)}
+                        />
+                      </div>
+                    </div>
+
+                    {installSectionModal === 'install' && (
+                      <SettingsSubModal
+                        title={`Установить Mender (${APP_VERSION_FULL})`}
+                        subtitle={`Build #${APP_BUILD_NUMBER} · Релиз от ${APP_RELEASE_DATE}`}
+                        size="xl"
+                        onClose={() => setInstallSectionModal(null)}
+                      >
+                        <div className="p-4 rounded-2xl bg-[#EBF3FF] border border-[#0077FF]/30 space-y-3">
+                          <div className="flex items-center gap-3">
+                            <div className="w-11 h-11 rounded-2xl bg-[#0077FF] text-white flex items-center justify-center shrink-0 shadow-xs">
+                              <Download className="w-5 h-5" />
+                            </div>
+                            <div>
+                              <div className="text-sm font-bold text-[#0B1E36]">
+                                Mender для Windows и Android
+                              </div>
+                              <p className="text-xs text-[#1E3A8A] mt-0.5">
+                                Размер APK: {APK_SIZE_LABEL} · Полная поддержка офлайн-режима
+                              </p>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {isInstallable && !isElectronApp() && (
+                              <button
+                                type="button"
+                                onClick={() => void installApp()}
+                                className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                              >
+                                <Download className="w-4 h-4" />
+                                <span>Установить на Windows (1 клик)</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={handleInstallWindowsDesktop}
+                              disabled={installingWindows}
+                              className="px-4 py-2.5 rounded-xl bg-[#19191A] hover:bg-[#2C3138] disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
+                            >
+                              {installingWindows ? (
+                                <Loader2 className="w-4 h-4 animate-spin" />
+                              ) : (
+                                <Monitor className="w-4 h-4" />
+                              )}
+                              <span>
+                                {installingWindows
+                                  ? windowsDownloadProgress?.phase === 'verifying'
+                                    ? 'Проверка SHA-256...'
+                                    : windowsDownloadProgress && windowsDownloadProgress.total > 0
+                                    ? `Скачивание ${windowsDownloadProgress.percent}%...`
+                                    : 'Подготовка .exe...'
+                                  : 'Установщик Windows 10/11 (.exe)'}
+                              </span>
+                            </button>
                             <button
                               type="button"
                               onClick={handleDownloadWindowsLauncher}
-                              className="px-3 py-1.5 rounded-lg bg-[#0077FF] text-white font-semibold cursor-pointer"
+                              className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#0077FF]/45 text-[#0077FF] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                             >
-                              Скачать окно Windows (.bat)
+                              <Laptop className="w-4 h-4" />
+                              <span>Установить окном Windows (.bat)</span>
                             </button>
                             <button
                               type="button"
                               onClick={handleCreateDesktopShortcut}
-                              className="px-3 py-1.5 rounded-lg bg-[#EBF3FF] text-[#0077FF] font-semibold cursor-pointer"
+                              className="px-4 py-2.5 rounded-xl bg-white hover:bg-[#F4F8FF] border border-[#DCE1E6] text-[#19191A] text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                             >
-                              Ярлык (.url)
+                              <Download className="w-4 h-4 text-[#0077FF]" />
+                              <span>{isElectronApp() ? 'Mender Desktop активен' : 'Ярлык на рабочий стол (.url)'}</span>
                             </button>
                             <a
-                              href={GITHUB_RELEASES_URL}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="px-3 py-1.5 rounded-lg bg-[#F5F6F8] text-[#19191A] font-semibold border border-[#DCE1E6]"
+                              href="/Mender-Lite-Android.apk"
+                              download={`Mender-${APP_VERSION_FULL}-Android.apk`}
+                              className="px-4 py-2.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-2 cursor-pointer shadow-xs"
                             >
-                              GitHub Releases (.exe)
+                              <Smartphone className="w-4 h-4" />
+                              <span>Скачать Android APK ({APK_SIZE_LABEL})</span>
                             </a>
                           </div>
                         </div>
-                      )}
-                    </div>
 
-                    {/* История версий и обновлений Mender */}
-                    <div className="bg-white border border-[#E1E3E6] rounded-2xl p-5 shadow-xs space-y-3.5">
-                      <div>
-                        <h3 className="text-base font-bold text-[#19191A]">
-                          Новые версии и история обновлений
-                        </h3>
-                        <p className="text-xs text-[#818C99] mt-0.5">
-                          Полный журнал релизов и изменений платформы Mender
-                        </p>
-                      </div>
-
-                      <div className="space-y-3">
-                        {APP_VERSION_HISTORY.map((rel, idx) => (
-                          <div
-                            key={rel.version}
-                            className={`p-4 rounded-xl border space-y-2 ${
-                              idx === 0
-                                ? 'bg-[#EBF3FF]/50 border-[#0077FF]/40'
-                                : 'bg-[#F7F8FA] border-[#E1E3E6]'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <span className="text-xs font-extrabold text-[#0077FF] font-mono">
-                                {rel.version} · Build #{rel.buildNumber}
+                        {installingWindows && windowsDownloadProgress && (
+                          <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#0077FF]/30 space-y-2">
+                            <div className="flex items-center justify-between text-xs font-semibold text-[#19191A]">
+                              <span>
+                                {windowsDownloadProgress.phase === 'verifying'
+                                  ? 'Проверка целостности файла (SHA-256)...'
+                                  : windowsDownloadProgress.total > 0
+                                  ? `Загрузка ${WINDOWS_EXE_DOWNLOAD_NAME} (${(
+                                      windowsDownloadProgress.loaded / 1048576
+                                    ).toFixed(1)} / ${(windowsDownloadProgress.total / 1048576).toFixed(
+                                      1
+                                    )} МБ)`
+                                  : 'Подготовка защищённой загрузки установщика...'}
                               </span>
-                              <span className="text-[11px] font-semibold text-[#626D7A]">
-                                {rel.date} · {rel.badge} ({rel.apkSize})
+                              <span className="font-mono text-[#0077FF]">
+                                {windowsDownloadProgress.percent}%
                               </span>
                             </div>
-                            <div className="text-xs sm:text-sm font-bold text-[#19191A]">
-                              {rel.title}
+                            <div className="w-full h-2 rounded-full bg-[#E5EBF1] overflow-hidden">
+                              <div
+                                className="h-full bg-[#0077FF] transition-all duration-150"
+                                style={{ width: `${windowsDownloadProgress.percent}%` }}
+                              />
                             </div>
-                            <ul className="space-y-1 text-xs text-[#3B4E66]">
-                              {rel.highlights.map((h, i) => (
-                                <li key={i} className="flex items-start gap-2">
-                                  <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0 mt-0.5" />
-                                  <span>{h}</span>
-                                </li>
-                              ))}
-                            </ul>
                           </div>
-                        ))}
-                      </div>
-                    </div>
+                        )}
+
+                        {isElectronApp() && (
+                          <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 flex items-center gap-2 font-medium">
+                            <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                            <span>
+                              Запущено как программа Mender Desktop (Windows) — локальный кэш чатов, фото, скачанной музыки и видео активен, синхронизация с Web и телефоном через сервер включена.
+                            </span>
+                          </div>
+                        )}
+
+                        {shortcutCreatedMessage && (
+                          <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#0077FF]/30 text-xs text-[#19191A] space-y-2">
+                            <div>{shortcutCreatedMessage}</div>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={handleDownloadWindowsLauncher}
+                                className="px-3 py-1.5 rounded-lg bg-[#0077FF] text-white font-semibold cursor-pointer"
+                              >
+                                Скачать окно Windows (.bat)
+                              </button>
+                              <button
+                                type="button"
+                                onClick={handleCreateDesktopShortcut}
+                                className="px-3 py-1.5 rounded-lg bg-[#EBF3FF] text-[#0077FF] font-semibold cursor-pointer"
+                              >
+                                Ярлык (.url)
+                              </button>
+                              <a
+                                href={GITHUB_RELEASES_URL}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="px-3 py-1.5 rounded-lg bg-white text-[#19191A] font-semibold border border-[#DCE1E6]"
+                              >
+                                GitHub Releases (.exe)
+                              </a>
+                            </div>
+                          </div>
+                        )}
+                      </SettingsSubModal>
+                    )}
+
+                    {installSectionModal === 'history' && (
+                      <SettingsSubModal
+                        title="История обновлений"
+                        subtitle="Полный журнал релизов и изменений платформы Mender"
+                        size="xl"
+                        fullHeightOnDesktop
+                        onClose={() => setInstallSectionModal(null)}
+                      >
+                        <div className="space-y-3">
+                          {APP_VERSION_HISTORY.map((rel, idx) => (
+                            <div
+                              key={rel.version}
+                              className={`p-4 rounded-xl border space-y-2 ${
+                                idx === 0
+                                  ? 'bg-[#EBF3FF] border-[#0077FF]/40'
+                                  : 'bg-[#F7F8FA] border-[#E1E3E6]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="text-xs font-extrabold text-[#0077FF] font-mono">
+                                  {rel.version} · Build #{rel.buildNumber}
+                                </span>
+                                <span className="text-[11px] font-semibold text-[#626D7A]">
+                                  {rel.date} · {rel.badge} ({rel.apkSize})
+                                </span>
+                              </div>
+                              <div className="text-xs sm:text-sm font-bold text-[#19191A]">
+                                {rel.title}
+                              </div>
+                              <ul className="space-y-1 text-xs text-[#3B4E66]">
+                                {rel.highlights.map((h, i) => (
+                                  <li key={i} className="flex items-start gap-2">
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0 mt-0.5" />
+                                    <span>{h}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          ))}
+                        </div>
+                      </SettingsSubModal>
+                    )}
                   </div>
                 )}
               </div>
@@ -5559,6 +6140,54 @@ export const SettingsView: React.FC = () => {
           setChatFolderNotice('Папка удалена');
           window.setTimeout(() => setChatFolderNotice(null), 2200);
         }}
+      />
+
+      <ProfileFoldersModal
+        open={allProfileFoldersModalOpen}
+        title="Папки публикаций"
+        folders={myProfileFolders}
+        posts={baseProfilePosts}
+        activeFolderId={selectedFolderId}
+        canEdit={true}
+        privacyLabel={getContentPrivacyLabel(profile?.privacyFolders)}
+        onOpenPrivacy={() => {
+          setSection('settings');
+          setSettingsSubTab('privacy');
+        }}
+        onSelectFolder={id => setSelectedFolderId(id)}
+        onCreateFolder={async name => createProfileFolder(name)}
+        onDeleteFolder={id => {
+          if (selectedFolderId === id) setSelectedFolderId('all');
+          deleteProfileFolder(id);
+        }}
+        onClose={() => setAllProfileFoldersModalOpen(false)}
+      />
+
+      <ContentPrivacyModal
+        open={contentPrivacyModalTarget !== null}
+        title={
+          contentPrivacyModalTarget === 'highlights'
+            ? 'Кто может смотреть «Актуальное»'
+            : 'Кто может смотреть мои папки'
+        }
+        subtitle={
+          contentPrivacyModalTarget === 'highlights'
+            ? 'Выберите, кому видны подборки историй в профиле'
+            : 'Выберите, кому видны папки публикаций в профиле'
+        }
+        value={
+          (contentPrivacyModalTarget === 'highlights'
+            ? profile?.privacyHighlights
+            : profile?.privacyFolders) || 'everyone'
+        }
+        onSelect={(next: ContentPrivacyLevel) => {
+          if (contentPrivacyModalTarget === 'highlights') {
+            void updatePublicProfile({ privacyHighlights: next });
+          } else if (contentPrivacyModalTarget === 'folders') {
+            void updatePublicProfile({ privacyFolders: next });
+          }
+        }}
+        onClose={() => setContentPrivacyModalTarget(null)}
       />
 
       {selfConnectionsModalTab !== null && (

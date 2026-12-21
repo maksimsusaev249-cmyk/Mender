@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
   X,
@@ -212,6 +213,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
   } | null>(null);
 
   const [managementTab, setManagementTab] = useState<'access' | 'reactions' | 'tags'>('access');
+  const [showManagementWindow, setShowManagementWindow] = useState(false);
   const [chatTags, setChatTags] = useState<string[]>(() =>
     Array.isArray(activeChat.tags)
       ? activeChat.tags.map(t => String(t).trim()).filter(Boolean).slice(0, 10)
@@ -256,6 +258,10 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
     activeChat.allowedReactions,
     activeChat.maxReactionsPerMessage,
   ]);
+
+  useEffect(() => {
+    setShowManagementWindow(false);
+  }, [activeChat.chatId]);
 
   useEffect(() => {
     setChatTags(
@@ -383,15 +389,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         saved.allowedReactions.length > 0 ? saved.allowedReactions : [...DEFAULT_QUICK_REACTIONS]
       );
       setMaxReactionsPerMessage(saved.maxReactionsPerMessage);
-      setReactionSettingsFeedback({
-        type: 'ok',
-        text:
-          saved.reactionsMode === 'off'
-            ? 'Реакции в чате выключены'
-            : saved.reactionsMode === 'selected'
-            ? `Выбрано реакций: ${saved.allowedReactions.length}/16 · до ${saved.maxReactionsPerMessage} на сообщение`
-            : `Включены все реакции · до ${saved.maxReactionsPerMessage} на сообщение`,
-      });
+      setReactionSettingsFeedback(null);
     } catch (err: any) {
       setReactionSettingsFeedback({
         type: 'err',
@@ -539,11 +537,15 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         e.preventDefault();
         e.stopPropagation();
         setShowRequestsModal(false);
+      } else if (showManagementWindow) {
+        e.preventDefault();
+        e.stopPropagation();
+        setShowManagementWindow(false);
       }
     };
     window.addEventListener('keydown', onSubModalEsc, true);
     return () => window.removeEventListener('keydown', onSubModalEsc, true);
-  }, [showMembersModal, showQrModal, showRequestsModal]);
+  }, [showMembersModal, showQrModal, showRequestsModal, showManagementWindow]);
 
   const loadInviteAndRequests = async () => {
     if (activeChat.type === 'direct' || isSystemChat) return;
@@ -1076,7 +1078,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                   : 'text-[#626D7A] hover:text-[#19191A]'
               }`}
             >
-              Управление
+              Обзор
             </button>
             <button
               type="button"
@@ -1210,864 +1212,106 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                     ownerType="channel"
                     ownerId={activeChat.chatId}
                     ownerName={activeChat.name}
-                    canPublish={Boolean(myUid && activeChat.ownerId === myUid && menderPlus.isActive)}
-                    publishBlockedReason={
-                      myUid && activeChat.ownerId === myUid && !menderPlus.isActive
-                        ? 'Публикация историй от имени канала доступна владельцу с Mender+'
-                        : undefined
-                    }
+                    canPublish={Boolean(myUid && activeChat.ownerId === myUid)}
                     title="Истории канала"
                   />
                   <HighlightsStrip
                     ownerType="channel"
                     ownerId={activeChat.chatId}
                     ownerName={activeChat.name}
-                    canEdit={Boolean(myUid && activeChat.ownerId === myUid && menderPlus.isActive)}
+                    canEdit={Boolean(myUid && activeChat.ownerId === myUid)}
                   />
                 </div>
               )}
 
-              {/* Unified Management Card for Groups & Channels (Owner, Admin, Moderator) */}
+              {/* Management Entry Button (opens full-screen window) / Compact Read-only Card for Members */}
               {activeChat.type !== 'direct' && !isSystemChat && (
-                <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-[#0077FF] min-w-0">
-                      <SlidersHorizontal className="w-4 h-4 text-[#0077FF] shrink-0" />
-                      <span className="truncate">
-                        {isChannelChat ? 'Управление каналом' : 'Управление группой'}
-                      </span>
+                canManageGroupChannel ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowManagementWindow(true)}
+                    className="w-full p-4 rounded-2xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#E1E3E6] hover:border-[#0077FF]/40 flex items-center justify-between gap-3 transition-colors cursor-pointer text-left"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[#EBF3FF] text-[#0077FF] flex items-center justify-center shrink-0">
+                        <SlidersHorizontal className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-bold text-[#19191A] truncate">
+                            Управление
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
+                            {activeChatMembers.find(m => m.userId === myUid)?.role === 'owner' ||
+                            activeChat.ownerId === myUid
+                              ? 'Владелец'
+                              : activeChatMembers.find(m => m.userId === myUid)?.role === 'admin'
+                              ? 'Админ'
+                              : 'Модер'}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[#818C99] truncate mt-0.5">
+                          Доступ · Реакции · Теги
+                        </div>
+                      </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      {(savingAccessSettings ||
-                        savingReactionSettings ||
-                        savingCallChatSetting ||
-                        savingTags) && <Loader2 className="w-3.5 h-3.5 text-[#0077FF] animate-spin" />}
-                      {canManageGroupChannel && (
-                        <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold">
-                          {activeChatMembers.find(m => m.userId === myUid)?.role === 'owner' ||
-                          activeChat.ownerId === myUid
-                            ? 'Владелец'
-                            : activeChatMembers.find(m => m.userId === myUid)?.role === 'admin'
-                            ? 'Админ'
-                            : 'Модер'}
+                      {joinRequests.length > 0 && (
+                        <span className="px-2 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold tabular-nums">
+                          {joinRequests.length}
                         </span>
                       )}
+                      <ChevronRight className="w-4.5 h-4.5 text-[#818C99]" />
                     </div>
+                  </button>
+                ) : (
+                  <div className="p-4 rounded-2xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-2.5">
+                    <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-1.5 text-xs text-[#626D7A]">
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Доступ:</span>
+                        <span className="font-semibold text-[#19191A]">
+                          {currentVisibility === 'private' ? 'Закрытый' : 'Открытый'}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Реакции:</span>
+                        <span className="font-semibold text-[#19191A]">
+                          {reactionsMode === 'off'
+                            ? 'Выключены'
+                            : reactionsMode === 'selected'
+                            ? `Выбрано (${allowedReactions.length}) · до ${maxReactionsPerMessage}`
+                            : `Все · до ${maxReactionsPerMessage}`}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <span>Чат в звонке:</span>
+                        <span className="font-semibold text-[#19191A]">
+                          {isCallChatEnabled ? 'Включён' : 'Выключен'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {(isChannelChat || currentHideMembersList) && !canViewMembersList && (
+                      <div className="text-[11px] text-[#626D7A] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2 flex items-center gap-2">
+                        <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                        <span>
+                          {isChannelChat
+                            ? 'Список подписчиков канала скрыт — его видят только владелец, админы и модераторы.'
+                            : 'Администрация скрыла список участников группы.'}
+                        </span>
+                      </div>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => setShowQrModal(true)}
+                      className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                    >
+                      <QrCode className="w-4 h-4 shrink-0" />
+                      <span>QR-код и ссылка</span>
+                    </button>
                   </div>
-
-                  {canManageGroupChannel ? (
-                    <>
-                      {/* 3 compact unified tabs: Доступ | Реакции и звонок | Теги */}
-                      <div className="grid grid-cols-3 gap-1 bg-[#EDEFEF] p-1 rounded-xl">
-                        <button
-                          type="button"
-                          onClick={() => setManagementTab('access')}
-                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1 truncate ${
-                            managementTab === 'access'
-                              ? 'bg-white text-[#0077FF] shadow-2xs'
-                              : 'text-[#626D7A] hover:text-[#19191A]'
-                          }`}
-                        >
-                          {currentVisibility === 'private' ? (
-                            <Lock className="w-3 h-3 shrink-0" />
-                          ) : (
-                            <Globe className="w-3 h-3 shrink-0" />
-                          )}
-                          <span>Доступ</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setManagementTab('reactions')}
-                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1 truncate ${
-                            managementTab === 'reactions'
-                              ? 'bg-white text-[#0077FF] shadow-2xs'
-                              : 'text-[#626D7A] hover:text-[#19191A]'
-                          }`}
-                        >
-                          <Sparkles className="w-3 h-3 shrink-0" />
-                          <span>Реакции</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setManagementTab('tags')}
-                          className={`py-1.5 px-2 rounded-lg text-[11px] font-bold transition-colors cursor-pointer flex items-center justify-center gap-1 truncate ${
-                            managementTab === 'tags'
-                              ? 'bg-white text-[#0077FF] shadow-2xs'
-                              : 'text-[#626D7A] hover:text-[#19191A]'
-                          }`}
-                        >
-                          <Tag className="w-3 h-3 shrink-0" />
-                          <span>Теги</span>
-                          {chatTags.length > 0 && (
-                            <span className="px-1 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[9px] tabular-nums">
-                              {chatTags.length}
-                            </span>
-                          )}
-                        </button>
-                      </div>
-
-                      {managementTab === 'access' && (
-                        <div className="space-y-2.5">
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              disabled={savingAccessSettings}
-                              onClick={() => handleSaveAccessSettings('public', false)}
-                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
-                                currentVisibility === 'public'
-                                  ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
-                                  : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
-                              }`}
-                            >
-                              <Globe className="w-4 h-4 text-[#0077FF] shrink-0" />
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold truncate">Открытый</div>
-                                <div className="text-[10px] text-[#818C99] truncate">
-                                  Виден в поиске
-                                </div>
-                              </div>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={savingAccessSettings}
-                              onClick={() => handleSaveAccessSettings('private', true)}
-                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
-                                currentVisibility === 'private'
-                                  ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
-                                  : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
-                              }`}
-                            >
-                              <Lock className="w-4 h-4 text-amber-500 shrink-0" />
-                              <div className="min-w-0">
-                                <div className="text-xs font-bold truncate">Закрытый</div>
-                                <div className="text-[10px] text-[#818C99] truncate">
-                                  По QR и ссылке
-                                </div>
-                              </div>
-                            </button>
-                          </div>
-
-                          {currentVisibility === 'private' && (
-                            <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
-                              <div className="flex items-start gap-2 min-w-0">
-                                <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
-                                <div className="min-w-0">
-                                  <div className="text-xs font-bold text-[#19191A]">
-                                    Принимать по заявкам
-                                  </div>
-                                  <div className="text-[10px] text-[#818C99] leading-snug">
-                                    {currentJoinByRequest
-                                      ? 'Новые участники ждут вашего подтверждения'
-                                      : 'Вход сразу по QR-коду или ссылке'}
-                                  </div>
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={currentJoinByRequest}
-                                disabled={savingAccessSettings}
-                                onClick={() =>
-                                  handleSaveAccessSettings('private', !currentJoinByRequest)
-                                }
-                                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
-                                  currentJoinByRequest ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
-                                }`}
-                              >
-                                <div
-                                  className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                                    currentJoinByRequest ? 'translate-x-5' : 'translate-x-0'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                          )}
-
-                          {isGroupChat ? (
-                            <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
-                              <div className="flex items-start gap-2 min-w-0">
-                                <EyeOff className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 flex-wrap">
-                                    <span className="text-xs font-bold text-[#19191A]">
-                                      Скрыть список участников
-                                    </span>
-                                    {totalMembersCount >= 100 && (
-                                      <span className="px-1.5 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[10px] font-bold tabular-nums">
-                                        100+ чел.
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="text-[10px] text-[#818C99] leading-snug">
-                                    {currentHideMembersList
-                                      ? 'Список видят только владелец, админы и модеры'
-                                      : 'Обычные участники видят кто в группе'}
-                                  </div>
-                                </div>
-                              </div>
-                              <button
-                                type="button"
-                                role="switch"
-                                aria-checked={currentHideMembersList}
-                                disabled={savingAccessSettings}
-                                onClick={() =>
-                                  handleSaveAccessSettings(
-                                    currentVisibility,
-                                    currentJoinByRequest,
-                                    !currentHideMembersList
-                                  )
-                                }
-                                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
-                                  currentHideMembersList ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
-                                }`}
-                              >
-                                <div
-                                  className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                                    currentHideMembersList ? 'translate-x-5' : 'translate-x-0'
-                                  }`}
-                                />
-                              </button>
-                            </div>
-                          ) : (
-                            <div className="px-3 py-2 rounded-xl bg-white border border-[#E1E3E6] text-[11px] text-[#626D7A] flex items-center gap-2">
-                              <Lock className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
-                              <span>
-                                Подписчики канала скрыты от посторонних — список видят владелец, админы и модеры.
-                              </span>
-                            </div>
-                          )}
-
-                          {/* QR & Join Requests inside unified card */}
-                          <div className="grid grid-cols-2 gap-2 pt-0.5">
-                            <button
-                              type="button"
-                              onClick={() => setShowQrModal(true)}
-                              className="py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                            >
-                              <QrCode className="w-4 h-4 shrink-0" />
-                              <span>QR-код</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setShowRequestsModal(true);
-                                void loadInviteAndRequests();
-                              }}
-                              className="py-2.5 px-3 rounded-xl bg-white hover:bg-[#EDEFEF] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
-                            >
-                              <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0" />
-                              <span>По заявкам</span>
-                              <span
-                                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
-                                  joinRequests.length > 0
-                                    ? 'bg-[#0077FF] text-white'
-                                    : 'bg-[#E5EBF1] text-[#0077FF]'
-                                }`}
-                              >
-                                {joinRequests.length}
-                              </span>
-                            </button>
-                          </div>
-
-                          {accessFeedback && (
-                            <div
-                              className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
-                                accessFeedback.type === 'ok'
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
-                                  : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
-                              }`}
-                            >
-                              {accessFeedback.text}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {managementTab === 'reactions' && (
-                        <div className="space-y-2.5">
-                          {/* Compact In-Call Chat Switch */}
-                          <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
-                            <div className="flex items-start gap-2 min-w-0">
-                              {isCallChatEnabled ? (
-                                <MessageSquare className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
-                              ) : (
-                                <MessageSquareOff className="w-4 h-4 text-[#818C99] shrink-0 mt-0.5" />
-                              )}
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="text-xs font-bold text-[#19191A]">
-                                    Чат внутри звонка
-                                  </span>
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
-                                      isCallChatEnabled
-                                        ? 'bg-emerald-50 text-emerald-600'
-                                        : 'bg-zinc-100 text-zinc-500'
-                                    }`}
-                                  >
-                                    {isCallChatEnabled ? 'Активен' : 'Выкл'}
-                                  </span>
-                                </div>
-                                <div className="text-[10px] text-[#818C99] leading-snug">
-                                  {isChannelChat
-                                    ? 'Переписка участников во время звонка/эфира канала'
-                                    : 'Переписка параллельно групповому звонку'}
-                                </div>
-                              </div>
-                            </div>
-                            <button
-                              type="button"
-                              role="switch"
-                              aria-checked={isCallChatEnabled}
-                              disabled={savingCallChatSetting}
-                              onClick={() => handleToggleCallChat(!isCallChatEnabled)}
-                              className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
-                                isCallChatEnabled ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
-                              }`}
-                            >
-                              <div
-                                className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
-                                  isCallChatEnabled ? 'translate-x-5' : 'translate-x-0'
-                                }`}
-                              />
-                            </button>
-                          </div>
-
-                          {callChatFeedback && (
-                            <div
-                              className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
-                                callChatFeedback.type === 'ok'
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
-                                  : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
-                              }`}
-                            >
-                              {callChatFeedback.text}
-                            </div>
-                          )}
-
-                          {/* Режим реакций */}
-                          <div className="space-y-1.5">
-                            <div className="text-[11px] font-semibold text-[#626D7A]">
-                              Доступные реакции (список)
-                            </div>
-                            <div className="space-y-1.5">
-                              {(
-                                [
-                                  {
-                                    id: 'all' as const,
-                                    title: 'Все реакции',
-                                    desc: 'Участники могут ставить любые свои быстрые реакции (до 16 шт.)',
-                                  },
-                                  {
-                                    id: 'selected' as const,
-                                    title: 'Только выбранные',
-                                    desc: `Разрешены только выбранные реакции (${allowedReactions.length} / ${MAX_ALLOWED_CHAT_REACTIONS})`,
-                                  },
-                                  {
-                                    id: 'off' as const,
-                                    title: 'Выкл',
-                                    desc: 'Новые реакции под сообщениями отключены',
-                                  },
-                                ] as const
-                              ).map(item => {
-                                const selected = reactionsMode === item.id;
-                                return (
-                                  <button
-                                    key={item.id}
-                                    type="button"
-                                    disabled={savingReactionSettings}
-                                    onClick={() => {
-                                      setReactionsMode(item.id);
-                                      void handleSaveReactionSettings(
-                                        item.id,
-                                        allowedReactions,
-                                        maxReactionsPerMessage
-                                      );
-                                    }}
-                                    className={`w-full p-2.5 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-60 ${
-                                      selected
-                                        ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
-                                        : 'bg-white border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
-                                    }`}
-                                  >
-                                    <div className="min-w-0">
-                                      <div className="text-xs font-bold leading-snug">
-                                        {item.title}
-                                      </div>
-                                      <div className="text-[10px] text-[#818C99] leading-snug mt-0.5">
-                                        {item.desc}
-                                      </div>
-                                    </div>
-                                    <div
-                                      className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
-                                        selected
-                                          ? 'border-[#0077FF] bg-[#0077FF] text-white'
-                                          : 'border-[#C5CCD6] bg-white'
-                                      }`}
-                                    >
-                                      {selected && <Check className="w-2.5 h-2.5" />}
-                                    </div>
-                                  </button>
-                                );
-                              })}
-                            </div>
-                          </div>
-
-                          {reactionsMode === 'selected' && (
-                            <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold text-[#19191A]">
-                                  Выберите реакции
-                                </span>
-                                <span className="text-[10px] font-bold text-[#0077FF] tabular-nums">
-                                  {allowedReactions.length} / {MAX_ALLOWED_CHAT_REACTIONS}
-                                </span>
-                              </div>
-
-                              <div className="flex flex-wrap gap-1.5">
-                                {Array.from(
-                                  new Set([...REACTION_EMOJI_CATALOG, ...allowedReactions])
-                                ).map(emoji => {
-                                  const active = allowedReactions.includes(emoji);
-                                  return (
-                                    <button
-                                      key={emoji}
-                                      type="button"
-                                      disabled={
-                                        savingReactionSettings ||
-                                        (!active && allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS)
-                                      }
-                                      onClick={() => {
-                                        const next = active
-                                          ? allowedReactions.length > 1
-                                            ? allowedReactions.filter(e => e !== emoji)
-                                            : allowedReactions
-                                          : [...allowedReactions, emoji].slice(
-                                              0,
-                                              MAX_ALLOWED_CHAT_REACTIONS
-                                            );
-                                        setAllowedReactions(next);
-                                        void handleSaveReactionSettings(
-                                          'selected',
-                                          next,
-                                          maxReactionsPerMessage
-                                        );
-                                      }}
-                                      className={`w-8 h-8 rounded-lg border text-base flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 ${
-                                        active
-                                          ? 'bg-[#EBF3FF] border-[#0077FF] ring-1 ring-[#0077FF] scale-105'
-                                          : 'bg-[#F7F8FA] border-[#E1E3E6] hover:border-[#0077FF]/50'
-                                      }`}
-                                    >
-                                      {emoji}
-                                    </button>
-                                  );
-                                })}
-                              </div>
-
-                              <div className="flex items-center gap-1.5 pt-1">
-                                <input
-                                  type="text"
-                                  value={customChatReactionInput}
-                                  onChange={e => setCustomChatReactionInput(e.target.value)}
-                                  placeholder="Свой эмодзи (напр. 🫶)"
-                                  maxLength={16}
-                                  className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
-                                />
-                                <button
-                                  type="button"
-                                  disabled={
-                                    savingReactionSettings ||
-                                    allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS
-                                  }
-                                  onClick={() => {
-                                    const token = extractSingleEmojiToken(customChatReactionInput);
-                                    if (!token) return;
-                                    const next = sanitizeReactionsList(
-                                      [...allowedReactions, token],
-                                      MAX_ALLOWED_CHAT_REACTIONS,
-                                      false
-                                    );
-                                    setAllowedReactions(next);
-                                    setCustomChatReactionInput('');
-                                    void handleSaveReactionSettings(
-                                      'selected',
-                                      next,
-                                      maxReactionsPerMessage
-                                    );
-                                  }}
-                                  className="px-2.5 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                                >
-                                  Добавить
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          {reactionsMode !== 'off' && (
-                            <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="text-[11px] font-bold text-[#19191A]">
-                                  Макс. реакций на сообщении
-                                </span>
-                                <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[11px] font-bold tabular-nums">
-                                  {maxReactionsPerMessage} / {MAX_CHAT_MAX_REACTIONS}
-                                </span>
-                              </div>
-                              <input
-                                type="range"
-                                min={MIN_CHAT_MAX_REACTIONS}
-                                max={MAX_CHAT_MAX_REACTIONS}
-                                step={1}
-                                value={maxReactionsPerMessage}
-                                onChange={e =>
-                                  setMaxReactionsPerMessage(
-                                    clampMaxReactionsPerMessage(e.target.value, DEFAULT_CHAT_MAX_REACTIONS)
-                                  )
-                                }
-                                onMouseUp={() =>
-                                  void handleSaveReactionSettings(
-                                    reactionsMode,
-                                    allowedReactions,
-                                    maxReactionsPerMessage
-                                  )
-                                }
-                                onTouchEnd={() =>
-                                  void handleSaveReactionSettings(
-                                    reactionsMode,
-                                    allowedReactions,
-                                    maxReactionsPerMessage
-                                  )
-                                }
-                                className="w-full accent-[#0077FF] cursor-pointer"
-                              />
-                              <div className="flex flex-wrap items-center gap-1">
-                                {[1, 3, 5, 6, 7, 8, 9, 10].map(limitVal => (
-                                  <button
-                                    key={limitVal}
-                                    type="button"
-                                    disabled={savingReactionSettings}
-                                    onClick={() => {
-                                      setMaxReactionsPerMessage(limitVal);
-                                      void handleSaveReactionSettings(
-                                        reactionsMode,
-                                        allowedReactions,
-                                        limitVal
-                                      );
-                                    }}
-                                    className={`px-2 py-1 rounded-lg text-[11px] font-bold tabular-nums cursor-pointer border transition-colors ${
-                                      maxReactionsPerMessage === limitVal
-                                        ? 'bg-[#0077FF] text-white border-[#0077FF]'
-                                        : 'bg-[#F7F8FA] text-[#626D7A] border-[#E1E3E6] hover:border-[#0077FF]/50'
-                                    }`}
-                                  >
-                                    {limitVal}
-                                  </button>
-                                ))}
-                              </div>
-                              <div className="text-[10px] text-[#818C99]">
-                                Ограничивает количество разных реакций под одним сообщением (максимум от 5 до 10, доступно 1–10).
-                              </div>
-                            </div>
-                          )}
-
-                          {reactionSettingsFeedback && (
-                            <div
-                              className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
-                                reactionSettingsFeedback.type === 'ok'
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
-                                  : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
-                              }`}
-                            >
-                              {reactionSettingsFeedback.text}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {managementTab === 'tags' && (
-                        <div className="space-y-3">
-                          {/* Теги группы / канала */}
-                          <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#19191A]">
-                                <Hash className="w-3.5 h-3.5 text-[#0077FF]" />
-                                <span>
-                                  {isChannelChat ? 'Теги канала' : 'Теги группы'}
-                                </span>
-                              </div>
-                              <span className="text-[10px] font-bold text-[#0077FF] tabular-nums">
-                                {chatTags.length} / 10
-                              </span>
-                            </div>
-
-                            {chatTags.length > 0 ? (
-                              <div className="flex flex-wrap gap-1.5">
-                                {chatTags.map(tag => (
-                                  <span
-                                    key={tag}
-                                    className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[11px] font-semibold"
-                                  >
-                                    <span>#{tag}</span>
-                                    <button
-                                      type="button"
-                                      disabled={savingTags}
-                                      onClick={() => handleRemoveChatTag(tag)}
-                                      className="p-0.5 rounded-full hover:bg-[#0077FF]/15 text-[#0077FF] cursor-pointer"
-                                      title="Удалить тег"
-                                    >
-                                      <X className="w-3 h-3" />
-                                    </button>
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <div className="text-[11px] text-[#818C99]">
-                                Пока нет тегов — добавьте темы, чтобы участники быстрее ориентировались.
-                              </div>
-                            )}
-
-                            <div className="flex items-center gap-1.5">
-                              <input
-                                type="text"
-                                value={tagInput}
-                                onChange={e => setTagInput(e.target.value)}
-                                onKeyDown={e => {
-                                  if (e.key === 'Enter') {
-                                    e.preventDefault();
-                                    handleAddChatTag(tagInput);
-                                  }
-                                }}
-                                placeholder="Новый тег (напр. новости)"
-                                maxLength={24}
-                                className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
-                              />
-                              <button
-                                type="button"
-                                disabled={savingTags || chatTags.length >= 10 || !tagInput.trim()}
-                                onClick={() => handleAddChatTag(tagInput)}
-                                className="px-2.5 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                <span>Добавить</span>
-                              </button>
-                            </div>
-
-                            <div className="flex flex-wrap gap-1 pt-0.5">
-                              {['Общение', 'Новости', 'Игры', 'IT', 'Работа', 'Музыка']
-                                .filter(preset => !chatTags.some(t => t.toLowerCase() === preset.toLowerCase()))
-                                .slice(0, 5)
-                                .map(preset => (
-                                  <button
-                                    key={preset}
-                                    type="button"
-                                    disabled={savingTags || chatTags.length >= 10}
-                                    onClick={() => handleAddChatTag(preset)}
-                                    className="px-2 py-0.5 rounded-full bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[10px] font-semibold text-[#626D7A] hover:text-[#0077FF] cursor-pointer disabled:opacity-40 transition-colors"
-                                  >
-                                    + #{preset}
-                                  </button>
-                                ))}
-                            </div>
-                          </div>
-
-                          {/* Индивидуальные теги участников и модераторов */}
-                          <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[#19191A]">
-                                <Tag className="w-3.5 h-3.5 text-[#0077FF]" />
-                                <span>Теги участников и модераторов</span>
-                              </div>
-                              <span className="text-[10px] font-bold text-[#818C99] tabular-nums">
-                                {Object.keys(memberTagsMap).length}
-                              </span>
-                            </div>
-
-                            {activeChatMembers.length === 0 ? (
-                              <div className="text-[11px] text-[#818C99]">
-                                Участники появятся после загрузки списка.
-                              </div>
-                            ) : (
-                              <>
-                                <select
-                                  value={selectedTagMemberUid}
-                                  onChange={e => {
-                                    const nextUid = e.target.value;
-                                    setSelectedTagMemberUid(nextUid);
-                                    setMemberTagInput(memberTagsMap[nextUid] || '');
-                                  }}
-                                  className="w-full px-2.5 py-2 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs font-medium text-[#19191A] outline-none focus:border-[#0077FF]"
-                                >
-                                  {activeChatMembers.map(member => (
-                                    <option key={member.userId} value={member.userId}>
-                                      {member.displayName} ({ROLE_LABELS[member.role] || member.role})
-                                      {memberTagsMap[member.userId] ? ` · ${memberTagsMap[member.userId]}` : ''}
-                                    </option>
-                                  ))}
-                                </select>
-
-                                <div className="flex items-center gap-1.5">
-                                  <input
-                                    type="text"
-                                    value={memberTagInput}
-                                    onChange={e => setMemberTagInput(e.target.value)}
-                                    onKeyDown={e => {
-                                      if (e.key === 'Enter' && selectedTagMemberUid) {
-                                        e.preventDefault();
-                                        handleSaveMemberTag(selectedTagMemberUid, memberTagInput);
-                                      }
-                                    }}
-                                    placeholder="Тег участника (напр. Модер, VIP)"
-                                    maxLength={24}
-                                    className="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
-                                  />
-                                  <button
-                                    type="button"
-                                    disabled={savingTags || !selectedTagMemberUid}
-                                    onClick={() =>
-                                      handleSaveMemberTag(selectedTagMemberUid, memberTagInput)
-                                    }
-                                    className="px-2.5 py-1.5 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-[11px] font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                                  >
-                                    Сохранить
-                                  </button>
-                                  {selectedTagMemberUid && memberTagsMap[selectedTagMemberUid] && (
-                                    <button
-                                      type="button"
-                                      disabled={savingTags}
-                                      onClick={() => handleSaveMemberTag(selectedTagMemberUid, '')}
-                                      className="p-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer disabled:opacity-50 shrink-0"
-                                      title="Снять тег"
-                                    >
-                                      <X className="w-3.5 h-3.5" />
-                                    </button>
-                                  )}
-                                </div>
-
-                                <div className="flex flex-wrap gap-1">
-                                  {['Главный модер', 'Админ', 'Поддержка', 'Редактор', 'VIP'].map(
-                                    presetLabel => (
-                                      <button
-                                        key={presetLabel}
-                                        type="button"
-                                        disabled={savingTags || !selectedTagMemberUid}
-                                        onClick={() =>
-                                          handleSaveMemberTag(selectedTagMemberUid, presetLabel)
-                                        }
-                                        className="px-2 py-0.5 rounded-full bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[10px] font-semibold text-[#626D7A] hover:text-[#0077FF] cursor-pointer disabled:opacity-40 transition-colors"
-                                      >
-                                        {presetLabel}
-                                      </button>
-                                    )
-                                  )}
-                                </div>
-
-                                {Object.keys(memberTagsMap).length > 0 && (
-                                  <div className="pt-1 border-t border-[#E1E3E6] space-y-1">
-                                    {Object.entries(memberTagsMap).map(([uidKey, label]) => {
-                                      const mem = activeChatMembers.find(m => m.userId === uidKey);
-                                      return (
-                                        <div
-                                          key={uidKey}
-                                          className="flex items-center justify-between gap-2 text-[11px] py-1"
-                                        >
-                                          <button
-                                            type="button"
-                                            onClick={() => {
-                                              setSelectedTagMemberUid(uidKey);
-                                              setMemberTagInput(label);
-                                            }}
-                                            className="truncate text-[#19191A] font-medium hover:text-[#0077FF] cursor-pointer text-left"
-                                          >
-                                            {mem?.displayName || uidKey}
-                                          </button>
-                                          <div className="flex items-center gap-1 shrink-0">
-                                            <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] font-semibold text-[10px]">
-                                              {label}
-                                            </span>
-                                            <button
-                                              type="button"
-                                              disabled={savingTags}
-                                              onClick={() => handleSaveMemberTag(uidKey, '')}
-                                              className="p-0.5 rounded text-[#818C99] hover:text-rose-600 cursor-pointer"
-                                              title="Снять тег"
-                                            >
-                                              <X className="w-3 h-3" />
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                )}
-                              </>
-                            )}
-                          </div>
-
-                          {tagsFeedback && (
-                            <div
-                              className={`text-[11px] font-medium px-3 py-2 rounded-lg border ${
-                                tagsFeedback.type === 'ok'
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
-                                  : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
-                              }`}
-                            >
-                              {tagsFeedback.text}
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    /* Compact read-only summary for regular members */
-                    <div className="space-y-2.5">
-                      <div className="p-3 rounded-xl bg-white border border-[#E1E3E6] space-y-1.5 text-xs text-[#626D7A]">
-                        <div className="flex items-center justify-between gap-2">
-                          <span>Доступ:</span>
-                          <span className="font-semibold text-[#19191A]">
-                            {currentVisibility === 'private' ? 'Закрытый' : 'Открытый'}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span>Реакции:</span>
-                          <span className="font-semibold text-[#19191A]">
-                            {reactionsMode === 'off'
-                              ? 'Выключены'
-                              : reactionsMode === 'selected'
-                              ? `Выбрано (${allowedReactions.length}) · до ${maxReactionsPerMessage}`
-                              : `Все · до ${maxReactionsPerMessage}`}
-                          </span>
-                        </div>
-                        <div className="flex items-center justify-between gap-2">
-                          <span>Чат в звонке:</span>
-                          <span className="font-semibold text-[#19191A]">
-                            {isCallChatEnabled ? 'Включён' : 'Выключен'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {(isChannelChat || currentHideMembersList) && !canViewMembersList && (
-                        <div className="text-[11px] text-[#626D7A] bg-white border border-[#E1E3E6] rounded-xl px-3 py-2 flex items-center gap-2">
-                          <Lock className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                          <span>
-                            {isChannelChat
-                              ? 'Список подписчиков канала скрыт — его видят только владелец, админы и модераторы.'
-                              : 'Администрация скрыла список участников группы.'}
-                          </span>
-                        </div>
-                      )}
-
-                      <button
-                        type="button"
-                        onClick={() => setShowQrModal(true)}
-                        className="w-full py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
-                      >
-                        <QrCode className="w-4 h-4 shrink-0" />
-                        <span>QR-код и ссылка</span>
-                      </button>
-                    </div>
-                  )}
-                </div>
+                )
               )}
 
               {/* Direct Chat Controls: In-Call Chat & Personal QR-Code */}
@@ -2327,9 +1571,9 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         </div>
       </div>
 
-      {showQrModal && !isSystemChat && (
+      {showQrModal && !isSystemChat && createPortal(
         <div
-          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[240] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
           onClick={e => {
             e.stopPropagation();
             setShowQrModal(false);
@@ -2337,7 +1581,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+            className="w-full h-full sm:max-w-lg sm:h-[calc(100dvh-3rem)] bg-white sm:border sm:border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2480,12 +1724,13 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
               )}
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {showRequestsModal && !isDirectChat && !isSystemChat && canManageGroupChannel && (
+      {showRequestsModal && !isDirectChat && !isSystemChat && canManageGroupChannel && createPortal(
         <div
-          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[240] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
           onClick={e => {
             e.stopPropagation();
             setShowRequestsModal(false);
@@ -2493,7 +1738,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+            className="w-full h-full sm:max-w-lg sm:h-[calc(100dvh-3rem)] bg-white sm:border sm:border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2668,12 +1913,13 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
-      {showMembersModal && activeChat.type !== 'direct' && !isSystemChat && (
+      {showMembersModal && activeChat.type !== 'direct' && !isSystemChat && createPortal(
         <div
-          className="fixed inset-0 z-[60] bg-black/55 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+          className="fixed inset-0 z-[240] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
           onClick={e => {
             e.stopPropagation();
             setShowMembersModal(false);
@@ -2681,7 +1927,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
         >
           <div
             onClick={e => e.stopPropagation()}
-            className="w-full max-w-md bg-white border border-[#E1E3E6] rounded-t-3xl sm:rounded-2xl shadow-2xl text-[#19191A] max-h-[88dvh] flex flex-col overflow-hidden"
+            className="w-full h-full sm:max-w-lg sm:h-[calc(100dvh-3rem)] bg-white sm:border sm:border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden"
           >
             <div className="px-5 py-4 border-b border-[#E1E3E6] flex items-center justify-between gap-2 bg-[#F7F8FA] shrink-0">
               <div className="flex items-center gap-2.5 min-w-0">
@@ -2859,6 +2105,7 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
                                   setMemberTagInput(memberTagsMap[member.userId] || '');
                                   setDrawerTab('overview');
                                   setManagementTab('tags');
+                                  setShowManagementWindow(true);
                                   setShowMembersModal(false);
                                 }}
                                 className="px-2 py-1 rounded-lg bg-white border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[10px] font-semibold text-[#0077FF] cursor-pointer flex items-center gap-1"
@@ -2918,8 +2165,827 @@ export const ChatInfoDrawer: React.FC<ChatInfoDrawerProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
+
+      {showManagementWindow &&
+        canManageGroupChannel &&
+        activeChat.type !== 'direct' &&
+        !isSystemChat &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[230] bg-black/55 backdrop-blur-xs flex items-stretch sm:items-center justify-center p-0 sm:p-6"
+            onClick={e => {
+              e.stopPropagation();
+              setShowManagementWindow(false);
+            }}
+          >
+            <div
+              onClick={e => e.stopPropagation()}
+              className="w-full h-full sm:max-w-3xl sm:h-[calc(100dvh-3rem)] bg-white sm:border sm:border-[#E1E3E6] sm:rounded-2xl shadow-2xl text-[#19191A] flex flex-col overflow-hidden"
+            >
+              {/* Full-window header */}
+              <div className="px-4 sm:px-6 py-3.5 border-b border-[#E1E3E6] bg-[#F7F8FA] flex items-center justify-between gap-2 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowManagementWindow(false)}
+                    className="min-h-[40px] px-2.5 rounded-xl bg-white hover:bg-[#EDEFEF] border border-[#E1E3E6] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+                  >
+                    <ArrowLeft className="w-4 h-4 text-[#0077FF]" />
+                    <span>Назад</span>
+                  </button>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h4 className="text-sm sm:text-base font-bold text-[#19191A] truncate">
+                        {isChannelChat ? 'Управление каналом' : 'Управление группой'}
+                      </h4>
+                      <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] font-bold shrink-0">
+                        {activeChatMembers.find(m => m.userId === myUid)?.role === 'owner' ||
+                        activeChat.ownerId === myUid
+                          ? 'Владелец'
+                          : activeChatMembers.find(m => m.userId === myUid)?.role === 'admin'
+                          ? 'Админ'
+                          : 'Модер'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#818C99] truncate">{activeChat.name}</p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {(savingAccessSettings ||
+                    savingReactionSettings ||
+                    savingCallChatSetting ||
+                    savingTags) && (
+                    <Loader2 className="w-4 h-4 text-[#0077FF] animate-spin shrink-0" />
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowManagementWindow(false)}
+                    className="min-h-[40px] min-w-[40px] rounded-xl text-[#818C99] hover:text-[#19191A] hover:bg-[#EDEFEF] flex items-center justify-center cursor-pointer"
+                    title="Закрыть"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 sm:p-6 space-y-4">
+                {/* 3 tabs matching sketch: Доступ | Реакции | Теги */}
+                <div className="grid grid-cols-3 gap-1.5 bg-[#EDEFEF] p-1.5 rounded-2xl">
+                  <button
+                    type="button"
+                    onClick={() => setManagementTab('access')}
+                    className={`min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5 truncate ${
+                      managementTab === 'access'
+                        ? 'bg-white text-[#0077FF] shadow-2xs'
+                        : 'text-[#626D7A] hover:text-[#19191A]'
+                    }`}
+                  >
+                    {currentVisibility === 'private' ? (
+                      <Lock className="w-3.5 h-3.5 shrink-0" />
+                    ) : (
+                      <Globe className="w-3.5 h-3.5 shrink-0" />
+                    )}
+                    <span>Доступ</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManagementTab('reactions')}
+                    className={`min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5 truncate ${
+                      managementTab === 'reactions'
+                        ? 'bg-white text-[#0077FF] shadow-2xs'
+                        : 'text-[#626D7A] hover:text-[#19191A]'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                    <span>Реакции</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setManagementTab('tags')}
+                    className={`min-h-[44px] py-2 px-2.5 rounded-xl text-xs font-bold transition-colors cursor-pointer flex items-center justify-center gap-1.5 truncate ${
+                      managementTab === 'tags'
+                        ? 'bg-white text-[#0077FF] shadow-2xs'
+                        : 'text-[#626D7A] hover:text-[#19191A]'
+                    }`}
+                  >
+                    <Tag className="w-3.5 h-3.5 shrink-0" />
+                    <span>Теги</span>
+                    {chatTags.length > 0 && (
+                      <span className="px-1.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-[10px] tabular-nums">
+                        {chatTags.length}
+                      </span>
+                    )}
+                  </button>
+                </div>
+
+                {managementTab === 'access' && (
+                  <div className="space-y-3">
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        disabled={savingAccessSettings}
+                        onClick={() => handleSaveAccessSettings('public', false)}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 disabled:opacity-60 ${
+                          currentVisibility === 'public'
+                            ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
+                            : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                        }`}
+                      >
+                        <Globe className="w-4 h-4 text-[#0077FF] shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">Открытый</div>
+                          <div className="text-[10px] text-[#818C99] truncate">
+                            Виден в поиске
+                          </div>
+                        </div>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingAccessSettings}
+                        onClick={() => handleSaveAccessSettings('private', true)}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer flex items-center gap-2.5 disabled:opacity-60 ${
+                          currentVisibility === 'private'
+                            ? 'bg-[#E5EBF1] border-[#0077FF] text-[#19191A]'
+                            : 'bg-white border-[#E1E3E6] text-[#656565] hover:text-[#19191A]'
+                        }`}
+                      >
+                        <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold truncate">Закрытый</div>
+                          <div className="text-[10px] text-[#818C99] truncate">
+                            По QR и ссылке
+                          </div>
+                        </div>
+                      </button>
+                    </div>
+
+                    {currentVisibility === 'private' && (
+                      <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold text-[#19191A]">
+                              Принимать по заявкам
+                            </div>
+                            <div className="text-[11px] text-[#818C99] leading-snug">
+                              {currentJoinByRequest
+                                ? 'Новые участники ждут вашего подтверждения'
+                                : 'Вход сразу по QR-коду или ссылке'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={currentJoinByRequest}
+                          disabled={savingAccessSettings}
+                          onClick={() =>
+                            handleSaveAccessSettings('private', !currentJoinByRequest)
+                          }
+                          className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                            currentJoinByRequest ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                          }`}
+                        >
+                          <div
+                            className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                              currentJoinByRequest ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    )}
+
+                    {isGroupChat ? (
+                      <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                        <div className="flex items-start gap-2.5 min-w-0">
+                          <EyeOff className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-[#19191A]">
+                                Скрыть список участников
+                              </span>
+                              {totalMembersCount >= 100 && (
+                                <span className="px-1.5 py-0.5 rounded-full bg-[#E5EBF1] text-[#0077FF] text-[10px] font-bold tabular-nums">
+                                  100+ чел.
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#818C99] leading-snug">
+                              {currentHideMembersList
+                                ? 'Список видят только владелец, админы и модеры'
+                                : 'Обычные участники видят кто в группе'}
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={currentHideMembersList}
+                          disabled={savingAccessSettings}
+                          onClick={() =>
+                            handleSaveAccessSettings(
+                              currentVisibility,
+                              currentJoinByRequest,
+                              !currentHideMembersList
+                            )
+                          }
+                          className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                            currentHideMembersList ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                          }`}
+                        >
+                          <div
+                            className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                              currentHideMembersList ? 'translate-x-5' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#626D7A] flex items-center gap-2">
+                        <Lock className="w-4 h-4 text-[#0077FF] shrink-0" />
+                        <span>
+                          Подписчики канала скрыты от посторонних — список видят владелец, админы и модеры.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-2 gap-2.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setShowQrModal(true)}
+                        className="min-h-[44px] py-2.5 px-3 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 shadow-xs transition-colors cursor-pointer"
+                      >
+                        <QrCode className="w-4 h-4 shrink-0" />
+                        <span>QR-код</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowRequestsModal(true);
+                          void loadInviteAndRequests();
+                        }}
+                        className="min-h-[44px] py-2.5 px-3 rounded-xl bg-[#F7F8FA] hover:bg-[#EDEFEF] border border-[#DCE1E6] text-[#19191A] text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <UserCheck className="w-4 h-4 text-[#0077FF] shrink-0" />
+                        <span>По заявкам</span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold tabular-nums ${
+                            joinRequests.length > 0
+                              ? 'bg-[#0077FF] text-white'
+                              : 'bg-[#E5EBF1] text-[#0077FF]'
+                          }`}
+                        >
+                          {joinRequests.length}
+                        </span>
+                      </button>
+                    </div>
+
+                    {accessFeedback && (
+                      <div
+                        className={`text-xs font-medium px-3 py-2 rounded-xl border ${
+                          accessFeedback.type === 'ok'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
+                            : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                        }`}
+                      >
+                        {accessFeedback.text}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {managementTab === 'reactions' && (
+                  <div className="space-y-3">
+                    {/* Compact In-Call Chat Switch */}
+                    <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] flex items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        {isCallChatEnabled ? (
+                          <MessageSquare className="w-4 h-4 text-[#0077FF] shrink-0 mt-0.5" />
+                        ) : (
+                          <MessageSquareOff className="w-4 h-4 text-[#818C99] shrink-0 mt-0.5" />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="text-xs font-bold text-[#19191A]">
+                              Чат внутри звонка
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                                isCallChatEnabled
+                                  ? 'bg-emerald-50 text-emerald-600'
+                                  : 'bg-zinc-100 text-zinc-500'
+                              }`}
+                            >
+                              {isCallChatEnabled ? 'Активен' : 'Выкл'}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-[#818C99] leading-snug">
+                            {isChannelChat
+                              ? 'Переписка участников во время звонка/эфира канала'
+                              : 'Переписка параллельно групповому звонку'}
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isCallChatEnabled}
+                        disabled={savingCallChatSetting}
+                        onClick={() => handleToggleCallChat(!isCallChatEnabled)}
+                        className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer shrink-0 disabled:opacity-60 ${
+                          isCallChatEnabled ? 'bg-[#0077FF]' : 'bg-[#9CA3AF]'
+                        }`}
+                      >
+                        <div
+                          className={`w-5 h-5 rounded-full bg-white shadow-xs transition-transform ${
+                            isCallChatEnabled ? 'translate-x-5' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {callChatFeedback && (
+                      <div
+                        className={`text-xs font-medium px-3 py-2 rounded-xl border ${
+                          callChatFeedback.type === 'ok'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
+                            : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                        }`}
+                      >
+                        {callChatFeedback.text}
+                      </div>
+                    )}
+
+                    {/* Режим реакций */}
+                    <div className="space-y-2">
+                      <div className="text-xs font-semibold text-[#626D7A]">
+                        Доступные реакции (список)
+                      </div>
+                      <div className="space-y-2">
+                        {(
+                          [
+                            {
+                              id: 'all' as const,
+                              title: 'Все реакции',
+                              desc: 'Участники могут ставить любые свои быстрые реакции (до 16 шт.)',
+                            },
+                            {
+                              id: 'selected' as const,
+                              title: 'Только выбранные',
+                              desc: `Разрешены только выбранные реакции (${allowedReactions.length} / ${MAX_ALLOWED_CHAT_REACTIONS})`,
+                            },
+                            {
+                              id: 'off' as const,
+                              title: 'Выкл',
+                              desc: 'Новые реакции под сообщениями отключены',
+                            },
+                          ] as const
+                        ).map(item => {
+                          const selected = reactionsMode === item.id;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={savingReactionSettings}
+                              onClick={() => {
+                                setReactionsMode(item.id);
+                                void handleSaveReactionSettings(
+                                  item.id,
+                                  allowedReactions,
+                                  maxReactionsPerMessage
+                                );
+                              }}
+                              className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-2.5 transition-colors cursor-pointer disabled:opacity-60 ${
+                                selected
+                                  ? 'bg-[#EBF3FF] border-[#0077FF] text-[#0077FF]'
+                                  : 'bg-white border-[#E1E3E6] text-[#19191A] hover:border-[#0077FF]/45'
+                              }`}
+                            >
+                              <div className="min-w-0">
+                                <div className="text-xs font-bold leading-snug">
+                                  {item.title}
+                                </div>
+                                <div className="text-[11px] text-[#818C99] leading-snug mt-0.5">
+                                  {item.desc}
+                                </div>
+                              </div>
+                              <div
+                                className={`w-4.5 h-4.5 rounded-full border flex items-center justify-center shrink-0 ${
+                                  selected
+                                    ? 'border-[#0077FF] bg-[#0077FF] text-white'
+                                    : 'border-[#C5CCD6] bg-white'
+                                }`}
+                              >
+                                {selected && <Check className="w-3 h-3" />}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {reactionsMode === 'selected' && (
+                      <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#19191A]">
+                            Выберите реакции
+                          </span>
+                          <span className="text-[11px] font-bold text-[#0077FF] tabular-nums">
+                            {allowedReactions.length} / {MAX_ALLOWED_CHAT_REACTIONS}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {Array.from(
+                            new Set([...REACTION_EMOJI_CATALOG, ...allowedReactions])
+                          ).map(emoji => {
+                            const active = allowedReactions.includes(emoji);
+                            return (
+                              <button
+                                key={emoji}
+                                type="button"
+                                disabled={
+                                  savingReactionSettings ||
+                                  (!active && allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS)
+                                }
+                                onClick={() => {
+                                  const next = active
+                                    ? allowedReactions.length > 1
+                                      ? allowedReactions.filter(e => e !== emoji)
+                                      : allowedReactions
+                                    : [...allowedReactions, emoji].slice(
+                                        0,
+                                        MAX_ALLOWED_CHAT_REACTIONS
+                                      );
+                                  setAllowedReactions(next);
+                                  void handleSaveReactionSettings(
+                                    'selected',
+                                    next,
+                                    maxReactionsPerMessage
+                                  );
+                                }}
+                                className={`w-9 h-9 rounded-lg border text-lg flex items-center justify-center transition-all cursor-pointer disabled:opacity-40 ${
+                                  active
+                                    ? 'bg-[#EBF3FF] border-[#0077FF] ring-1 ring-[#0077FF] scale-105'
+                                    : 'bg-[#F7F8FA] border-[#E1E3E6] hover:border-[#0077FF]/50'
+                                }`}
+                              >
+                                {emoji}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <div className="flex items-center gap-2 pt-1">
+                          <input
+                            type="text"
+                            value={customChatReactionInput}
+                            onChange={e => setCustomChatReactionInput(e.target.value)}
+                            placeholder="Свой эмодзи (напр. 🫶)"
+                            maxLength={16}
+                            className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                          />
+                          <button
+                            type="button"
+                            disabled={
+                              savingReactionSettings ||
+                              allowedReactions.length >= MAX_ALLOWED_CHAT_REACTIONS
+                            }
+                            onClick={() => {
+                              const token = extractSingleEmojiToken(customChatReactionInput);
+                              if (!token) return;
+                              const next = sanitizeReactionsList(
+                                [...allowedReactions, token],
+                                MAX_ALLOWED_CHAT_REACTIONS,
+                                false
+                              );
+                              setAllowedReactions(next);
+                              setCustomChatReactionInput('');
+                              void handleSaveReactionSettings(
+                                'selected',
+                                next,
+                                maxReactionsPerMessage
+                              );
+                            }}
+                            className="px-3 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                          >
+                            Добавить
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {reactionsMode !== 'off' && (
+                      <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-bold text-[#19191A]">
+                            Макс. реакций на сообщении
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] text-xs font-bold tabular-nums">
+                            {maxReactionsPerMessage} / {MAX_CHAT_MAX_REACTIONS}
+                          </span>
+                        </div>
+                        <input
+                          type="range"
+                          min={MIN_CHAT_MAX_REACTIONS}
+                          max={MAX_CHAT_MAX_REACTIONS}
+                          step={1}
+                          value={maxReactionsPerMessage}
+                          onChange={e =>
+                            setMaxReactionsPerMessage(
+                              clampMaxReactionsPerMessage(e.target.value, DEFAULT_CHAT_MAX_REACTIONS)
+                            )
+                          }
+                          onMouseUp={() =>
+                            void handleSaveReactionSettings(
+                              reactionsMode,
+                              allowedReactions,
+                              maxReactionsPerMessage
+                            )
+                          }
+                          onTouchEnd={() =>
+                            void handleSaveReactionSettings(
+                              reactionsMode,
+                              allowedReactions,
+                              maxReactionsPerMessage
+                            )
+                          }
+                          className="w-full accent-[#0077FF] cursor-pointer"
+                        />
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {[1, 3, 5, 6, 7, 8, 9, 10].map(limitVal => (
+                            <button
+                              key={limitVal}
+                              type="button"
+                              disabled={savingReactionSettings}
+                              onClick={() => {
+                                setMaxReactionsPerMessage(limitVal);
+                                void handleSaveReactionSettings(
+                                  reactionsMode,
+                                  allowedReactions,
+                                  limitVal
+                                );
+                              }}
+                              className={`px-2.5 py-1 rounded-lg text-xs font-bold tabular-nums cursor-pointer border transition-colors ${
+                                maxReactionsPerMessage === limitVal
+                                  ? 'bg-[#0077FF] text-white border-[#0077FF]'
+                                  : 'bg-[#F7F8FA] text-[#626D7A] border-[#E1E3E6] hover:border-[#0077FF]/50'
+                              }`}
+                            >
+                              {limitVal}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+
+                    {reactionSettingsFeedback?.type === 'err' && (
+                      <div className="text-xs font-medium px-3 py-2 rounded-xl border bg-rose-500/15 border-rose-500/30 text-rose-500">
+                        {reactionSettingsFeedback.text}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {managementTab === 'tags' && (
+                  <div className="space-y-3">
+                    {/* Теги группы / канала */}
+                    <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#19191A]">
+                          <Hash className="w-4 h-4 text-[#0077FF]" />
+                          <span>{isChannelChat ? 'Теги канала' : 'Теги группы'}</span>
+                        </div>
+                        <span className="text-[11px] font-bold text-[#0077FF] tabular-nums">
+                          {chatTags.length} / 10
+                        </span>
+                      </div>
+
+                      {chatTags.length > 0 ? (
+                        <div className="flex flex-wrap gap-1.5">
+                          {chatTags.map(tag => (
+                            <span
+                              key={tag}
+                              className="inline-flex items-center gap-1 pl-2.5 pr-1.5 py-1 rounded-full bg-[#EBF3FF] text-[#0077FF] text-xs font-semibold"
+                            >
+                              <span>#{tag}</span>
+                              <button
+                                type="button"
+                                disabled={savingTags}
+                                onClick={() => handleRemoveChatTag(tag)}
+                                className="p-0.5 rounded-full hover:bg-[#0077FF]/15 text-[#0077FF] cursor-pointer"
+                                title="Удалить тег"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-[#818C99]">
+                          Пока нет тегов — добавьте темы, чтобы участники быстрее ориентировались.
+                        </div>
+                      )}
+
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={tagInput}
+                          onChange={e => setTagInput(e.target.value)}
+                          onKeyDown={e => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddChatTag(tagInput);
+                            }
+                          }}
+                          placeholder="Новый тег (напр. новости)"
+                          maxLength={24}
+                          className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingTags || chatTags.length >= 10 || !tagInput.trim()}
+                          onClick={() => handleAddChatTag(tagInput)}
+                          className="px-3 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold flex items-center gap-1 cursor-pointer disabled:opacity-50 shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                          <span>Добавить</span>
+                        </button>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {['Общение', 'Новости', 'Игры', 'IT', 'Работа', 'Музыка']
+                          .filter(preset => !chatTags.some(t => t.toLowerCase() === preset.toLowerCase()))
+                          .slice(0, 5)
+                          .map(preset => (
+                            <button
+                              key={preset}
+                              type="button"
+                              disabled={savingTags || chatTags.length >= 10}
+                              onClick={() => handleAddChatTag(preset)}
+                              className="px-2.5 py-1 rounded-full bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[11px] font-semibold text-[#626D7A] hover:text-[#0077FF] cursor-pointer disabled:opacity-40 transition-colors"
+                            >
+                              + #{preset}
+                            </button>
+                          ))}
+                      </div>
+                    </div>
+
+                    {/* Индивидуальные теги участников и модераторов */}
+                    <div className="p-3.5 rounded-xl bg-white border border-[#E1E3E6] space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-bold text-[#19191A]">
+                          <Tag className="w-4 h-4 text-[#0077FF]" />
+                          <span>Теги участников и модераторов</span>
+                        </div>
+                        <span className="text-[11px] font-bold text-[#818C99] tabular-nums">
+                          {Object.keys(memberTagsMap).length}
+                        </span>
+                      </div>
+
+                      {activeChatMembers.length === 0 ? (
+                        <div className="text-xs text-[#818C99]">
+                          Участники появятся после загрузки списка.
+                        </div>
+                      ) : (
+                        <>
+                          <select
+                            value={selectedTagMemberUid}
+                            onChange={e => {
+                              const nextUid = e.target.value;
+                              setSelectedTagMemberUid(nextUid);
+                              setMemberTagInput(memberTagsMap[nextUid] || '');
+                            }}
+                            className="w-full px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs font-medium text-[#19191A] outline-none focus:border-[#0077FF]"
+                          >
+                            {activeChatMembers.map(member => (
+                              <option key={member.userId} value={member.userId}>
+                                {member.displayName} ({ROLE_LABELS[member.role] || member.role})
+                                {memberTagsMap[member.userId] ? ` · ${memberTagsMap[member.userId]}` : ''}
+                              </option>
+                            ))}
+                          </select>
+
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              value={memberTagInput}
+                              onChange={e => setMemberTagInput(e.target.value)}
+                              onKeyDown={e => {
+                                if (e.key === 'Enter' && selectedTagMemberUid) {
+                                  e.preventDefault();
+                                  handleSaveMemberTag(selectedTagMemberUid, memberTagInput);
+                                }
+                              }}
+                              placeholder="Тег участника (напр. Модер, VIP)"
+                              maxLength={24}
+                              className="flex-1 min-w-0 px-3 py-2 rounded-lg bg-[#F7F8FA] border border-[#E1E3E6] text-xs text-[#19191A] outline-none focus:border-[#0077FF]"
+                            />
+                            <button
+                              type="button"
+                              disabled={savingTags || !selectedTagMemberUid}
+                              onClick={() =>
+                                handleSaveMemberTag(selectedTagMemberUid, memberTagInput)
+                              }
+                              className="px-3 py-2 rounded-lg bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                            >
+                              Сохранить
+                            </button>
+                            {selectedTagMemberUid && memberTagsMap[selectedTagMemberUid] && (
+                              <button
+                                type="button"
+                                disabled={savingTags}
+                                onClick={() => handleSaveMemberTag(selectedTagMemberUid, '')}
+                                className="p-2 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 cursor-pointer disabled:opacity-50 shrink-0"
+                                title="Снять тег"
+                              >
+                                <X className="w-4 h-4" />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap gap-1.5">
+                            {['Главный модер', 'Админ', 'Поддержка', 'Редактор', 'VIP'].map(
+                              presetLabel => (
+                                <button
+                                  key={presetLabel}
+                                  type="button"
+                                  disabled={savingTags || !selectedTagMemberUid}
+                                  onClick={() =>
+                                    handleSaveMemberTag(selectedTagMemberUid, presetLabel)
+                                  }
+                                  className="px-2.5 py-1 rounded-full bg-[#F7F8FA] hover:bg-[#EBF3FF] border border-[#E1E3E6] hover:border-[#0077FF]/40 text-[11px] font-semibold text-[#626D7A] hover:text-[#0077FF] cursor-pointer disabled:opacity-40 transition-colors"
+                                >
+                                  {presetLabel}
+                                </button>
+                              )
+                            )}
+                          </div>
+
+                          {Object.keys(memberTagsMap).length > 0 && (
+                            <div className="pt-2 border-t border-[#E1E3E6] space-y-1.5">
+                              {Object.entries(memberTagsMap).map(([uidKey, label]) => {
+                                const mem = activeChatMembers.find(m => m.userId === uidKey);
+                                return (
+                                  <div
+                                    key={uidKey}
+                                    className="flex items-center justify-between gap-2 text-xs py-1"
+                                  >
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedTagMemberUid(uidKey);
+                                        setMemberTagInput(label);
+                                      }}
+                                      className="truncate text-[#19191A] font-medium hover:text-[#0077FF] cursor-pointer text-left"
+                                    >
+                                      {mem?.displayName || uidKey}
+                                    </button>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      <span className="px-2 py-0.5 rounded-full bg-[#EBF3FF] text-[#0077FF] font-semibold text-[11px]">
+                                        {label}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        disabled={savingTags}
+                                        onClick={() => handleSaveMemberTag(uidKey, '')}
+                                        className="p-0.5 rounded text-[#818C99] hover:text-rose-600 cursor-pointer"
+                                        title="Снять тег"
+                                      >
+                                        <X className="w-3.5 h-3.5" />
+                                      </button>
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+
+                    {tagsFeedback && (
+                      <div
+                        className={`text-xs font-medium px-3 py-2 rounded-xl border ${
+                          tagsFeedback.type === 'ok'
+                            ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-600'
+                            : 'bg-rose-500/15 border-rose-500/30 text-rose-500'
+                        }`}
+                      >
+                        {tagsFeedback.text}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
 
       {showLeaveModal && (
         <LeaveChatModal

@@ -256,7 +256,13 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!uid) return;
     try {
       const [pubSnap, mySnap] = await Promise.all([
-        getDocs(query(collection(db, 'mender_videos'), where('visibility', '==', 'public'))),
+        getDocs(
+          query(
+            collection(db, 'mender_videos'),
+            where('visibility', '==', 'public'),
+            where('status', '==', 'published')
+          )
+        ),
         getDocs(query(collection(db, 'mender_videos'), where('authorId', '==', uid))),
       ]);
       const pubList = pubSnap.docs
@@ -367,10 +373,11 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       };
     }
 
-    // 1. Public published videos
+    // 1. Public published videos (status filter is required to satisfy Firestore list rules)
     const pubVideosQuery = query(
       collection(db, 'mender_videos'),
-      where('visibility', '==', 'public')
+      where('visibility', '==', 'public'),
+      where('status', '==', 'published')
     );
     const unsubPubVideos = onSnapshot(
       pubVideosQuery,
@@ -488,7 +495,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     // 6. Videos shared directly with me via "selected users" privacy
     const selectedVideosQuery = query(
       collection(db, 'mender_videos'),
-      where('watchAllowedUserIds', 'array-contains', uid)
+      where('watchAllowedUserIds', 'array-contains', uid),
+      where('status', '==', 'published')
     );
     const unsubSelectedVideos = onSnapshot(
       selectedVideosQuery,
@@ -544,7 +552,13 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const handleAppRefreshed = () => {
       if (!active || !hasCloudAuth) return;
       void Promise.all([
-        getDocs(query(collection(db, 'mender_videos'), where('visibility', '==', 'public'))).catch(() => null),
+        getDocs(
+          query(
+            collection(db, 'mender_videos'),
+            where('visibility', '==', 'public'),
+            where('status', '==', 'published')
+          )
+        ).catch(() => null),
         getDocs(query(collection(db, 'mender_videos'), where('authorId', '==', uid))).catch(() => null),
         getDocs(query(collection(db, 'video_playlists'), where('visibility', '==', 'public'))).catch(() => null),
         getDocs(query(collection(db, 'video_playlists'), where('ownerId', '==', uid))).catch(() => null),
@@ -631,7 +645,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   // Also fetch friends-only & subscribers-only videos from authors I follow/befriend
   const [relationVideos, setRelationVideos] = useState<MenderVideo[]>([]);
   const friendAuthorsKey = React.useMemo(
-    () => Array.from(new Set(friendsUids || [])).sort().slice(0, 10).join(','),
+    () => Array.from(new Set(friendsUids || [])).sort().join(','),
     [friendsUids]
   );
   const subAuthorsKey = React.useMemo(() => {
@@ -639,7 +653,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     (subscriptions || []).forEach(s => {
       if (s.targetType === 'user' && s.targetId) set.add(s.targetId);
     });
-    return Array.from(set).sort().slice(0, 10).join(',');
+    return Array.from(set).sort().join(',');
   }, [friendsUids, subscriptions]);
 
   useEffect(() => {
@@ -647,29 +661,38 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setRelationVideos([]);
       return;
     }
-    const friendUids = friendAuthorsKey.split(',').filter(Boolean).slice(0, 10);
-    const subUids = subAuthorsKey.split(',').filter(Boolean).slice(0, 10);
+    const chunkList = (list: string[], size = 30): string[][] => {
+      const chunks: string[][] = [];
+      for (let i = 0; i < list.length; i += size) {
+        chunks.push(list.slice(i, i + size));
+      }
+      return chunks;
+    };
+    const friendUids = friendAuthorsKey.split(',').filter(Boolean);
+    const subUids = subAuthorsKey.split(',').filter(Boolean);
 
     let active = true;
     const tasks: Array<Promise<any>> = [];
-    if (friendUids.length > 0) {
+    for (const batch of chunkList(friendUids, 30)) {
       tasks.push(
         getDocs(
           query(
             collection(db, 'mender_videos'),
-            where('authorId', 'in', friendUids),
-            where('watchAccess', '==', 'friends')
+            where('authorId', 'in', batch),
+            where('watchAccess', '==', 'friends'),
+            where('status', '==', 'published')
           )
         ).catch(() => null)
       );
     }
-    if (subUids.length > 0) {
+    for (const batch of chunkList(subUids, 30)) {
       tasks.push(
         getDocs(
           query(
             collection(db, 'mender_videos'),
-            where('authorId', 'in', subUids),
-            where('watchAccess', '==', 'subscribers')
+            where('authorId', 'in', batch),
+            where('watchAccess', '==', 'subscribers'),
+            where('status', '==', 'published')
           )
         ).catch(() => null)
       );
@@ -863,7 +886,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...DEFAULT_VIDEO_PRIVACY,
           watchAccess: params.visibility === 'private' ? 'only_me' : 'everyone',
         };
-    const resolvedVisibility: VisibilityType = watchAccessToVisibility(privacy.watchAccess);
+    const resolvedVisibility: VisibilityType =
+      params.status === 'draft' ? 'private' : watchAccessToVisibility(privacy.watchAccess);
 
     const videoDoc: MenderVideo = {
       videoId,
@@ -990,7 +1014,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           ...extractVideoPrivacy(target),
           watchAccess: updates.visibility === 'private' ? 'only_me' : extractVideoPrivacy(target).watchAccess,
         };
-    const resolvedVisibility: VisibilityType = watchAccessToVisibility(privacy.watchAccess);
+    const resolvedVisibility: VisibilityType =
+      updates.status === 'draft' ? 'private' : watchAccessToVisibility(privacy.watchAccess);
 
     if (!hasCloudAuth) {
       const applyUpdate = (list: MenderVideo[]) =>

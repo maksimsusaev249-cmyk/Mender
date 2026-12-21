@@ -919,8 +919,7 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
 
     const foldersQ = query(
       collection(db, 'communities', selectedCommunityId, 'folders'),
-      orderBy('order', 'asc'),
-      limit(50)
+      orderBy('order', 'asc')
     );
     const unsubFolders = onSnapshot(
       foldersQ,

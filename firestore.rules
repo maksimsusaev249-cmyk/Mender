@@ -202,27 +202,35 @@ service cloud.firestore {
         );
     }
 
-    function canViewUserConnections(userId) {
+    function canViewByPrivacy(userId, fieldName, followersVal) {
       return isOwner(userId)
         || (
           isSignedIn()
           && isValidId(userId)
           && exists(/databases/$(database)/documents/users/$(userId))
           && (
-            !('privacyFriends' in get(/databases/$(database)/documents/users/$(userId)).data)
-            || get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'everyone'
+            !(fieldName in get(/databases/$(database)/documents/users/$(userId)).data)
+            || get(/databases/$(database)/documents/users/$(userId)).data[fieldName] == 'everyone'
             || (
-              get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'friends'
+              get(/databases/$(database)/documents/users/$(userId)).data[fieldName] == 'friends'
               && exists(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid))
               && get(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid)).data.relation == 'friend'
             )
             || (
-              get(/databases/$(database)/documents/users/$(userId)).data.privacyFriends == 'friends_and_followers'
+              get(/databases/$(database)/documents/users/$(userId)).data[fieldName] == followersVal
               && exists(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid))
               && get(/databases/$(database)/documents/users/$(userId)/connections/$(request.auth.uid)).data.relation in ['friend', 'follower']
             )
           )
         );
+    }
+
+    function canViewUserConnections(userId) {
+      return canViewByPrivacy(userId, 'privacyFriends', 'friends_and_followers');
+    }
+
+    function canViewUserFolders(userId) {
+      return canViewByPrivacy(userId, 'privacyFolders', 'followers');
     }
 
     // =========================================================================
@@ -238,6 +246,7 @@ service cloud.firestore {
       && data.keys().hasOnly([
         'uid', 'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
         'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends',
+        'privacyHighlights', 'privacyFolders',
         'followersCount', 'followingCount',
         'menderPlusStatus', 'menderPlusExpiresAtMs', 'menderPlusTrialUsed',
         'menderPlusSource', 'menderPlusBadgeStyle', 'menderPlusShowBadge',
@@ -250,20 +259,22 @@ service cloud.firestore {
       && data.avatarUrl is string && data.avatarUrl.size() <= 2000
       && optStr(data, 'bannerUrl', 800000)
       && data.bio is string && data.bio.size() <= 500
-      && data.status is string && data.status in ['online', 'offline', 'busy']
-      && data.privacyLastSeen is string && data.privacyLastSeen in ['everyone', 'contacts', 'nobody']
-      && data.privacyPhoto is string && data.privacyPhoto in ['everyone', 'contacts', 'nobody']
-      && data.privacyCalls is string && data.privacyCalls in ['everyone', 'contacts', 'nobody']
+      && data.status in ['online', 'offline', 'busy']
+      && data.privacyLastSeen in ['everyone', 'contacts', 'nobody']
+      && data.privacyPhoto in ['everyone', 'contacts', 'nobody']
+      && data.privacyCalls in ['everyone', 'contacts', 'nobody']
       && optBool(data, 'isPrivateAccount')
-      && (!('relationshipMode' in data) || (data.relationshipMode is string && data.relationshipMode in ['friends', 'subscribers']))
-      && (!('privacyFriends' in data) || (data.privacyFriends is string && data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody']))
+      && (!('relationshipMode' in data) || data.relationshipMode in ['friends', 'subscribers'])
+      && (!('privacyFriends' in data) || data.privacyFriends in ['everyone', 'friends', 'friends_and_followers', 'nobody'])
+      && (!('privacyHighlights' in data) || data.privacyHighlights in ['everyone', 'followers', 'friends', 'only_me', 'nobody'])
+      && (!('privacyFolders' in data) || data.privacyFolders in ['everyone', 'followers', 'friends', 'only_me', 'nobody'])
       && data.followersCount is int && data.followersCount >= 0
       && data.followingCount is int && data.followingCount >= 0
-      && (!('menderPlusStatus' in data) || (data.menderPlusStatus is string && data.menderPlusStatus in ['free', 'trial', 'active', 'expired']))
+      && (!('menderPlusStatus' in data) || data.menderPlusStatus in ['free', 'trial', 'active', 'expired'])
       && optInt(data, 'menderPlusExpiresAtMs')
       && optBool(data, 'menderPlusTrialUsed')
-      && (!('menderPlusSource' in data) || (data.menderPlusSource is string && data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none']))
-      && (!('menderPlusBadgeStyle' in data) || (data.menderPlusBadgeStyle is string && data.menderPlusBadgeStyle in ['gold', 'blue', 'violet', 'emerald', 'ruby', 'cosmic']))
+      && (!('menderPlusSource' in data) || data.menderPlusSource in ['trial', 'gift', 'giveaway', 'paid', 'none'])
+      && (!('menderPlusBadgeStyle' in data) || data.menderPlusBadgeStyle in ['gold', 'blue', 'violet', 'emerald', 'ruby', 'cosmic'])
       && optBool(data, 'menderPlusShowBadge')
       && data.createdAt is timestamp
       && data.updatedAt is timestamp;
@@ -1551,7 +1562,7 @@ service cloud.firestore {
           (isOwner(userId) && (
             incoming().diff(existing()).affectedKeys().hasOnly([
               'displayName', 'username', 'avatarUrl', 'bannerUrl', 'bio', 'status',
-              'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends', 'updatedAt'
+              'privacyLastSeen', 'privacyPhoto', 'privacyCalls', 'isPrivateAccount', 'relationshipMode', 'privacyFriends', 'privacyHighlights', 'privacyFolders', 'updatedAt'
             ])
             ||
             incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1807,8 +1818,8 @@ service cloud.firestore {
       }
 
       match /profile_folders/{folderId} {
-        allow get: if isSignedIn() && isValidId(userId) && isValidId(folderId);
-        allow list: if isSignedIn() && existing().userId == userId;
+        allow get: if isSignedIn() && isValidId(userId) && isValidId(folderId) && canViewUserFolders(userId);
+        allow list: if isSignedIn() && existing().userId == userId && canViewUserFolders(userId);
         allow create: if isVerified()
           && isValidId(userId)
           && isValidId(folderId)

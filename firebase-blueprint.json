@@ -18,6 +18,8 @@
         "isPrivateAccount": { "type": "boolean" },
         "relationshipMode": { "type": "string", "enum": ["friends", "subscribers"] },
         "privacyFriends": { "type": "string", "enum": ["everyone", "friends", "friends_and_followers", "nobody"] },
+        "privacyHighlights": { "type": "string", "enum": ["everyone", "followers", "friends", "only_me", "nobody"] },
+        "privacyFolders": { "type": "string", "enum": ["everyone", "followers", "friends", "only_me", "nobody"] },
         "followersCount": { "type": "integer" },
         "followingCount": { "type": "integer" },
         "menderPlusStatus": { "type": "string", "enum": ["free", "trial", "active", "expired"] },
