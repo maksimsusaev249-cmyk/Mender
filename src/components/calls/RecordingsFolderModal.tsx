@@ -612,11 +612,6 @@ export const RecordingsFolderModal: React.FC<RecordingsFolderModalProps> = ({
                   <FolderLock className="w-6 h-6" />
                 </div>
                 <h3 className="text-base font-bold text-[#19191A]">Папка записей защищена</h3>
-                <p className="text-xs text-[#818C99] leading-relaxed">
-                  {lockConfig.mode === 'account'
-                    ? 'Выбран вариант 1: введите пароль от вашего аккаунта Mender, чтобы открыть сохранённые записи.'
-                    : 'Выбран вариант 2: введите отдельный пароль папки записей.'}
-                </p>
               </div>
 
               <div className="space-y-2">
