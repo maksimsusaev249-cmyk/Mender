@@ -23,6 +23,7 @@ import {
   getSyncCachedMediaUrl,
   isCloudHttpUrl,
   isIdbUrl,
+  isVideoFileOrBlob,
   resolvePlayableMediaUrl,
   StorageUploadError,
   uploadUnrestrictedMediaWithProgress,
@@ -389,7 +390,7 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
     e.target.value = '';
     if (!file) return;
     setErrorMsg(null);
-    const isVid = file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name);
+    const isVid = isVideoFileOrBlob(file);
     setMediaType(isVid ? 'video' : 'image');
 
     if (!(await isNetworkOnlineNow())) {
@@ -681,7 +682,11 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
             <label className="block border-2 border-dashed border-[#E1E3E6] hover:border-[#0077FF] rounded-xl p-4 text-center cursor-pointer transition-colors">
               <input
                 type="file"
-                accept={mediaType === 'video' ? 'video/*' : 'image/*'}
+                accept={
+                  mediaType === 'video'
+                    ? 'video/*,.mp4,.webm,.mov,.mkv,.m4v,.3gp,.3g2,.avi,.mpeg,.mpg,.ts,.mts,.m2ts,.flv,.wmv,.ogg,.ogv'
+                    : 'image/*'
+                }
                 onChange={handleFilePick}
                 disabled={uploadingMediaPct !== null}
                 className="hidden"
@@ -1172,9 +1177,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
       const queuedMeta = files.map(file => ({
         file,
         caption: newItemCaption.trim(),
-        mediaType: (file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name)
-          ? 'video'
-          : 'image') as 'image' | 'video',
+        mediaType: (isVideoFileOrBlob(file) ? 'video' : 'image') as 'image' | 'video',
       }));
       setPendingItemFiles(prev => [...prev, ...queuedMeta]);
       setNewItemCaption('');
@@ -1188,7 +1191,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
       const addedItems: StoryHighlightItem[] = [];
       for (let idx = 0; idx < files.length; idx += 1) {
         const file = files[idx];
-        const isVid = file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name);
+        const isVid = isVideoFileOrBlob(file);
         try {
           const uploaded = await uploadUnrestrictedMediaWithProgress(
             file,

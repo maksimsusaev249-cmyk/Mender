@@ -59,6 +59,7 @@ import {
   saveLocalMediaBlobForOffline,
   compressImageToDataUrl,
   isIdbUrl,
+  isVideoFileOrBlob,
   StorageUploadError,
 } from '../utils/media';
 import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
@@ -2305,12 +2306,11 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
       let mediaType: 'none' | 'image' | 'video' = 'none';
       if (input.mediaFile) {
         const file = input.mediaFile;
-        const isVideo =
-          file.type.startsWith('video/') ||
-          /\.(mp4|webm|mov|mkv|ogg|m4v)$/i.test(file.name);
+        const isVideo = isVideoFileOrBlob(file);
         const isImage =
-          file.type.startsWith('image/') ||
-          /\.(jpe?g|png|webp|gif|bmp|heic|svg)$/i.test(file.name);
+          !isVideo &&
+          (file.type.startsWith('image/') ||
+            /\.(jpe?g|png|webp|gif|bmp|heic|heif|svg)$/i.test(file.name));
         mediaType = isVideo ? 'video' : isImage ? 'image' : 'none';
 
         mediaUrl = await uploadMediaFile(

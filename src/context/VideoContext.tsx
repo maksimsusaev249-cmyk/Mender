@@ -914,7 +914,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         hashtags: Array.isArray(m.hashtags) ? m.hashtags : [],
         videoUrl: cloudUrl,
         thumbnailUrl: finalThumbnailUrl.slice(0, 800000),
-        duration: Math.max(1, Math.min(86400, Math.round(m.duration || 10))),
+        duration: Math.max(1, Math.round(m.duration || 10)),
         sizeBytes: item.sizeBytes,
         mimeType: (item.mimeType || 'video/mp4').slice(0, 64),
         status: m.status || 'published',
@@ -1192,7 +1192,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           category: (params.category || 'Технологии и IT').trim().slice(0, 60),
           hashtags: cleanTags,
           thumbnailUrl: finalThumbnailUrl,
-          duration: Math.max(1, Math.min(86400, Math.round(params.duration || 10))),
+          duration: Math.max(1, Math.round(params.duration || 10)),
           status: params.status,
           visibility: resolvedVisibility,
           contentType,
@@ -1234,7 +1234,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     let mimeType = params.existingVideo?.mimeType || 'video/mp4';
 
     if (params.file) {
-      sizeBytes = Math.min(200000000, params.file.size);
+      sizeBytes = Math.max(0, Math.round(params.file.size || 0));
       mimeType = (params.file.type || 'video/mp4').slice(0, 64);
       try {
         finalVideoUrl = await uploadVideoWithProgress(
@@ -1282,7 +1282,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       hashtags: cleanTags,
       videoUrl: finalVideoUrl.slice(0, 900000),
       thumbnailUrl: finalThumbnailUrl.slice(0, 800000),
-      duration: Math.max(1, Math.min(86400, Math.round(params.duration || 10))),
+      duration: Math.max(1, Math.round(params.duration || 10)),
       sizeBytes,
       mimeType,
       status: params.status,

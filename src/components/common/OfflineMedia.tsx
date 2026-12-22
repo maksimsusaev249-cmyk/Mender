@@ -130,7 +130,6 @@ export const OfflineMediaVideo: React.FC<OfflineMediaVideoProps> = ({
       className={className}
       {...rest}
     >
-      {resolvedSrc ? <source src={resolvedSrc} type="video/mp4" /> : null}
       Ваш браузер не поддерживает воспроизведение видео.
     </video>
   );

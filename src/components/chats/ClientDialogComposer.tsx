@@ -21,6 +21,7 @@ import { useChat } from '../../context/ChatContext';
 import { MessageType } from '../../types';
 import { ChatEmojiPicker } from './ChatEmojiPicker';
 import { StickerStudioModal } from './StickerStudioModal';
+import { isVideoFileOrBlob } from '../../utils/media';
 
 export interface ClientDialogSendPayload {
   content: string;
@@ -141,9 +142,10 @@ export const ClientDialogComposer: React.FC<ClientDialogComposerProps> = ({
     const docFiles: File[] = [];
 
     for (const f of incomingArr) {
-      const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|ogg|m4v)$/i.test(f.name);
+      const isVideo = isVideoFileOrBlob(f);
       const isImage =
-        f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|heic|svg)$/i.test(f.name);
+        !isVideo &&
+        (f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|heic|heif|svg)$/i.test(f.name));
       if (isVideo || isImage) {
         nextMedia.push({
           id: `pm_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,

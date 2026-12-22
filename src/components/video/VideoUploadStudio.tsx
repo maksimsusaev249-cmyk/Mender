@@ -424,7 +424,7 @@ export const VideoUploadStudio: React.FC = () => {
           <input
             ref={videoInputRef}
             type="file"
-            accept="video/mp4,video/webm,video/ogg,video/quicktime,.mp4,.webm,.mov,.mkv"
+            accept="video/*,.mp4,.webm,.mov,.mkv,.m4v,.3gp,.3g2,.avi,.mpeg,.mpg,.ts,.mts,.m2ts,.flv,.wmv,.ogg,.ogv"
             multiple={!editingVideo}
             onChange={handleSelectVideoFiles}
             className="hidden"
@@ -481,7 +481,7 @@ export const VideoUploadStudio: React.FC = () => {
               Выберите видео из галереи или файлов устройства
             </h3>
             <p className="text-xs text-[#818C99] max-w-md mx-auto">
-              Поддерживаются форматы MP4, WebM, MOV, OGG (до 150 МБ на файл). Можно выбрать сразу несколько роликов — каждый будет настроен и загружен отдельно.
+              Поддерживаются любые видеоформаты устройства (MP4, MOV, WebM, MKV, AVI, 3GP и др.) без ограничений по размеру и длительности. Можно выбрать сразу несколько роликов — каждый будет настроен и загружен отдельно.
             </p>
           </div>
           <button

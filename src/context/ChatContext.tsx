@@ -61,6 +61,7 @@ import {
   prepareStickerDataUrl,
   isCloudHttpUrl,
   isIdbUrl,
+  isVideoFileOrBlob,
   StorageUploadError,
 } from '../utils/media';
 import {
@@ -7231,19 +7232,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? Math.floor(680000 / Math.max(1, filesToUpload.length + preUploaded.length))
         : 380000;
 
-    const hasVideoFile = filesToUpload.some(
-      file =>
-        file.type.startsWith('video/') ||
-        /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name)
-    );
+    const hasVideoFile = filesToUpload.some(file => isVideoFileOrBlob(file));
 
     const queuePostForLater = async (reasonMsg: string) => {
       const primaryVideo =
-        filesToUpload.find(
-          file =>
-            file.type.startsWith('video/') ||
-            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name)
-        ) || filesToUpload[0];
+        filesToUpload.find(file => isVideoFileOrBlob(file)) || filesToUpload[0];
       if (!primaryVideo) return;
       await enqueueVideoUpload({
         id: `vq_post_${postId}`,
@@ -7282,9 +7275,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     try {
       uploadedFileItems = await Promise.all(
         filesToUpload.map(async (file, idx): Promise<PostMediaItem> => {
-          const isVid =
-            file.type.startsWith('video/') ||
-            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name);
+          const isVid = isVideoFileOrBlob(file);
           const url = isVid
             ? await uploadPostVideoWithProgress(file, myUid, `${postId}_${idx}`)
             : await uploadMediaFile(
@@ -7453,9 +7444,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         extraFiles?: Array<{ blob: Blob; name: string; type: string }>;
       };
       const postId = sanitizeId(m.postId || item.id);
-      const isPrimaryVid =
-        item.mimeType?.startsWith('video/') ||
-        /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(item.fileName || '');
+      const isPrimaryVid = isVideoFileOrBlob(item.fileBlob, item.fileName) || Boolean(item.mimeType?.startsWith('video/'));
       const primaryFile = new File([item.fileBlob], item.fileName, {
         type: item.mimeType || (isPrimaryVid ? 'video/mp4' : 'image/jpeg'),
       });
@@ -7482,9 +7471,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (Array.isArray(m.extraFiles)) {
         for (let idx = 0; idx < m.extraFiles.length; idx++) {
           const ef = m.extraFiles[idx];
-          const isVid =
-            ef.type?.startsWith('video/') ||
-            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(ef.name || '');
+          const isVid = isVideoFileOrBlob(ef.blob, ef.name) || Boolean(ef.type?.startsWith('video/'));
           const f = new File([ef.blob], ef.name || `media_${idx}`, { type: ef.type || undefined });
           const url = isVid
             ? await uploadPostVideoWithProgress(f, myUid, `${postId}_${idx + 1}`)

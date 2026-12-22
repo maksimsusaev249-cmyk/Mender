@@ -38,7 +38,7 @@ service firebase.storage {
     function isSafeVideoContentType() {
       return request.resource != null
         && request.resource.contentType != null
-        && request.resource.contentType.matches('video/(mp4|webm|quicktime|x-matroska|ogg|x-m4v)');
+        && request.resource.contentType.matches('video/.*');
     }
 
     function isSafeAudioContentType() {
@@ -65,13 +65,16 @@ service firebase.storage {
     }
 
     function isValidChatMedia() {
-      return (isSafeImageContentType() || isSafeVideoContentType() || isSafeAudioContentType() || isSafeDocumentContentType())
-        && request.resource.size <= 25 * 1024 * 1024;
+      return isSafeVideoContentType()
+        || (
+          (isSafeImageContentType() || isSafeAudioContentType() || isSafeDocumentContentType())
+          && request.resource.size <= 25 * 1024 * 1024
+        );
     }
 
     function isValidMenderVideo() {
-      return (isSafeVideoContentType() || isSafeImageContentType())
-        && request.resource.size <= 150 * 1024 * 1024;
+      return isSafeVideoContentType()
+        || (isSafeImageContentType() && request.resource.size <= 15 * 1024 * 1024);
     }
 
     function isValidMenderMusic() {
@@ -123,7 +126,7 @@ service firebase.storage {
 
     match /mender_video_circles/{userId}/{fileName} {
       allow read: if isOwner(userId);
-      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isSafeVideoContentType() && request.resource.size <= 25 * 1024 * 1024;
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isSafeVideoContentType();
       allow delete: if isVerified() && isOwner(userId);
     }
 
@@ -141,7 +144,7 @@ service firebase.storage {
 
     match /mender_community_media/{userId}/{fileName} {
       allow read: if isSignedIn() && isValidId(userId);
-      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && (isSafeImageContentType() || isSafeVideoContentType()) && request.resource.size <= 25 * 1024 * 1024;
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && (isSafeVideoContentType() || (isSafeImageContentType() && request.resource.size <= 25 * 1024 * 1024));
       allow delete: if isVerified() && isOwner(userId);
     }
 

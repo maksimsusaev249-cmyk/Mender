@@ -157,6 +157,17 @@ function waitMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+export const VIDEO_FILE_EXTENSIONS_REGEX =
+  /\.(mp4|webm|ogg|ogv|mov|mkv|m4v|3gp|3g2|avi|mpeg|mpg|ts|mts|m2ts|flv|wmv|hevc)$/i;
+
+export function isVideoFileOrBlob(fileOrBlob?: Blob | File | null, fileName?: string): boolean {
+  if (!fileOrBlob) return false;
+  const mime = String(fileOrBlob.type || '').trim().toLowerCase();
+  if (mime.startsWith('video/')) return true;
+  const resolvedName = fileName ?? (fileOrBlob instanceof File ? fileOrBlob.name : '');
+  return Boolean(resolvedName && VIDEO_FILE_EXTENSIONS_REGEX.test(resolvedName));
+}
+
 export function normalizeStorageContentType(rawMime?: string | null, filename = ''): string | undefined {
   const cleaned = String(rawMime || '').split(';')[0].trim().toLowerCase();
   if (cleaned === 'video/3gpp' || cleaned === 'video/3gpp2') return 'video/mp4';
@@ -173,11 +184,16 @@ export function normalizeStorageContentType(rawMime?: string | null, filename = 
   }
 
   const lower = String(filename || '').toLowerCase();
-  if (/\.mp4$|\.m4v$|\.3gp$/.test(lower)) return 'video/mp4';
+  if (/\.mp4$|\.m4v$|\.3gp$|\.3g2$|\.hevc$/.test(lower)) return 'video/mp4';
   if (/\.webm$/.test(lower)) return 'video/webm';
   if (/\.mov$/.test(lower)) return 'video/quicktime';
   if (/\.mkv$/.test(lower)) return 'video/x-matroska';
   if (/\.ogg$|\.ogv$/.test(lower)) return 'video/ogg';
+  if (/\.avi$/.test(lower)) return 'video/x-msvideo';
+  if (/\.mpe?g$/.test(lower)) return 'video/mpeg';
+  if (/\.ts$|\.mts$|\.m2ts$/.test(lower)) return 'video/mp2t';
+  if (/\.flv$/.test(lower)) return 'video/x-flv';
+  if (/\.wmv$/.test(lower)) return 'video/x-ms-wmv';
   if (/\.jpe?g$/.test(lower)) return 'image/jpeg';
   if (/\.png$/.test(lower)) return 'image/png';
   if (/\.webp$/.test(lower)) return 'image/webp';
@@ -1043,6 +1059,13 @@ export async function uploadMediaFile(
   const folderPrefix = folder === 'communities' ? 'mender_community_media' : `mender_${folder}`;
   const storagePath = `${folderPrefix}/${uid}/${Date.now()}_${safeName}`;
   const normalizedMime = normalizeStorageContentType(fileOrBlob.type, filename);
+  const isVideo = isVideoFileOrBlob(fileOrBlob, filename) || folder === 'video_circles';
+  const effectiveUploadMime =
+    normalizedMime && normalizedMime !== 'application/octet-stream'
+      ? normalizedMime
+      : isVideo
+      ? 'video/mp4'
+      : fileOrBlob.type || undefined;
   const isGif =
     normalizedMime === 'image/gif' || /\.gif$/i.test(filename);
   const isImage =
@@ -1068,10 +1091,10 @@ export async function uploadMediaFile(
     const uploadedUrl = await uploadToStorageResumable(
       storagePath,
       fileOrBlob,
-      normalizedMime || fileOrBlob.type || undefined,
+      effectiveUploadMime,
       undefined,
       {
-        stallTimeoutMs: requireCloudUrl ? 45_000 : 25_000,
+        stallTimeoutMs: requireCloudUrl ? (isVideo ? 120_000 : 45_000) : 25_000,
         maxAttempts: requireCloudUrl ? 4 : 2,
       }
     );
@@ -1141,7 +1164,7 @@ export async function uploadMediaFile(
     memoryBlobUrlCache.set(mediaId, localObjUrl);
     await saveBlobToIdb(mediaId, normalizedBlob);
 
-    if (fileOrBlob.type.startsWith('video/') || /\.(mp4|webm|mov|mkv)$/i.test(filename)) {
+    if (isVideoFileOrBlob(fileOrBlob, filename)) {
       const posterDataUrl = await extractVideoPosterDataUrl(fileOrBlob, 540, 0.62);
       return `idb://${mediaId}|${posterDataUrl}`;
     }
@@ -1445,28 +1468,21 @@ function extractVideoPosterDataUrl(
 }
 
 /**
- * Validates video file format and size (up to 150 MB).
+ * Validates that a non-empty video file was selected without imposing device,
+ * container, codec, duration, or file-size restrictions.
  */
 export function validateVideoFile(file: File): string | null {
   if (!file) return 'Файл не выбран.';
-  const allowedMimes = [
-    'video/mp4',
-    'video/webm',
-    'video/ogg',
-    'video/quicktime',
-    'video/x-matroska',
-    'video/x-m4v',
-  ];
-  const hasValidExt = /\.(mp4|webm|ogg|mov|mkv|m4v)$/i.test(file.name);
-  if (!allowedMimes.includes(file.type) && !hasValidExt) {
-    return 'Неподдерживаемый формат видео. Разрешены MP4, WebM, MOV, OGG и MKV.';
-  }
   if (file.size <= 0) {
     return 'Выбран пустой видеофайл.';
   }
-  const maxBytes = 150 * 1024 * 1024; // 150 MB
-  if (file.size > maxBytes) {
-    return `Размер видео (${(file.size / (1024 * 1024)).toFixed(1)} МБ) превышает максимально допустимые 150 МБ.`;
+  const mime = String(file.type || '').trim().toLowerCase();
+  const isKnownNonVideoMime =
+    Boolean(mime) &&
+    mime !== 'application/octet-stream' &&
+    !mime.startsWith('video/');
+  if (isKnownNonVideoMime && !VIDEO_FILE_EXTENSIONS_REGEX.test(file.name || '')) {
+    return 'Выбранный файл не является видео.';
   }
   return null;
 }
@@ -1702,13 +1718,6 @@ export async function uploadVideoWithProgress(
     }
   } else if (file.size <= 0) {
     throw new StorageUploadError('Выбран пустой видеофайл.', 'invalid', false, 'validation');
-  } else if (file.size > 150 * 1024 * 1024) {
-    throw new StorageUploadError(
-      `Размер видео (${(file.size / (1024 * 1024)).toFixed(1)} МБ) превышает максимально допустимые 150 МБ.`,
-      'invalid',
-      false,
-      'validation'
-    );
   }
 
   const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -1716,7 +1725,9 @@ export async function uploadVideoWithProgress(
   onProgress(2);
 
   // Save local copy for instant local-first playback & offline access
-  const normalizedFile = normalizePlayableBlob(file, file.type || 'video/mp4');
+  const resolvedMime =
+    normalizeStorageContentType(file.type, fileName) || 'video/mp4';
+  const normalizedFile = normalizePlayableBlob(file, resolvedMime);
   const offlineKey = `offline_vid_${videoId}`;
   const localOfflineUrl = URL.createObjectURL(normalizedFile);
   memoryBlobUrlCache.set(offlineKey, localOfflineUrl);
@@ -1727,9 +1738,12 @@ export async function uploadVideoWithProgress(
   const downloadUrl = await uploadToStorageResumable(
     storagePath,
     normalizedFile,
-    normalizedFile.type || 'video/mp4',
+    normalizedFile.type || resolvedMime,
     pct => onProgress(Math.max(5, Math.min(99, 5 + Math.round(pct * 0.94)))),
-    options
+    {
+      ...options,
+      stallTimeoutMs: options.stallTimeoutMs ?? 120_000,
+    }
   );
 
   await saveOfflineMediaMeta({
@@ -1737,7 +1751,7 @@ export async function uploadVideoWithProgress(
     localKey: offlineKey,
     kind: 'video',
     remoteUrl: downloadUrl,
-    mimeType: normalizedFile.type || 'video/mp4',
+    mimeType: normalizedFile.type || resolvedMime,
     sizeBytes: normalizedFile.size,
     posterDataUrl: _fallbackPosterDataUrl || undefined,
     savedAtMs: Date.now(),
@@ -1764,10 +1778,14 @@ export async function uploadPostVideoWithProgress(
     if (validationErr) {
       throw new StorageUploadError(validationErr, 'invalid', false, 'validation');
     }
+  } else if (file.size <= 0) {
+    throw new StorageUploadError('Выбран пустой видеофайл.', 'invalid', false, 'validation');
   }
   const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, '_');
   const storagePath = `mender_posts/${uid}/${postId}_${safeName}`;
-  const normalizedFile = normalizePlayableBlob(file, file.type || 'video/mp4');
+  const resolvedMime =
+    normalizeStorageContentType(file.type, fileName) || 'video/mp4';
+  const normalizedFile = normalizePlayableBlob(file, resolvedMime);
   const offlineKey = `offline_vid_${postId}`;
   memoryBlobUrlCache.set(offlineKey, URL.createObjectURL(normalizedFile));
   void requestPersistentStorage();
@@ -1776,9 +1794,12 @@ export async function uploadPostVideoWithProgress(
   const downloadUrl = await uploadToStorageResumable(
     storagePath,
     normalizedFile,
-    normalizedFile.type || 'video/mp4',
+    normalizedFile.type || resolvedMime,
     onProgress,
-    options
+    {
+      ...options,
+      stallTimeoutMs: options.stallTimeoutMs ?? 120_000,
+    }
   );
 
   await saveOfflineMediaMeta({
@@ -1786,7 +1807,7 @@ export async function uploadPostVideoWithProgress(
     localKey: offlineKey,
     kind: 'post',
     remoteUrl: downloadUrl,
-    mimeType: normalizedFile.type || 'video/mp4',
+    mimeType: normalizedFile.type || resolvedMime,
     sizeBytes: normalizedFile.size,
     savedAtMs: Date.now(),
   });
@@ -1808,8 +1829,7 @@ export async function uploadUnrestrictedMediaWithProgress(
   options: ResumableUploadOptions = {}
 ): Promise<{ url: string; mediaType: 'video' | 'image'; localKey: string; mediaId: string }> {
   const fileName = file instanceof File ? file.name : scope === 'stories' ? 'story.mp4' : 'highlight.mp4';
-  const isVideo =
-    file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(fileName);
+  const isVideo = isVideoFileOrBlob(file, fileName);
   const mediaType: 'video' | 'image' = isVideo ? 'video' : 'image';
   const uidSafe = (uid || 'anon').replace(/[^a-zA-Z0-9_-]/g, '_');
   const safeName = (fileName || (isVideo ? 'video.mp4' : 'image.jpg')).replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -1817,18 +1837,16 @@ export async function uploadUnrestrictedMediaWithProgress(
   const mediaKey = isVideo ? `offline_vid_${uniqueId}` : `offline_media_${uniqueId}`;
   const storagePath = `mender_${scope}/${uidSafe}/${uniqueId}_${safeName}`;
 
-  if (isVideo && file.size > 150 * 1024 * 1024) {
-    throw new StorageUploadError(
-      `Размер видео (${(file.size / (1024 * 1024)).toFixed(1)} МБ) превышает лимит Firebase Storage (150 МБ).`,
-      'invalid',
-      false,
-      'size_limit'
-    );
+  if (file.size <= 0) {
+    throw new StorageUploadError('Выбран пустой файл.', 'invalid', false, 'empty_file');
   }
 
   onProgress?.(3);
 
-  const normalized = normalizePlayableBlob(file, file.type || (isVideo ? 'video/mp4' : 'image/jpeg'));
+  const fallbackMime = isVideo ? 'video/mp4' : 'image/jpeg';
+  const resolvedMime =
+    normalizeStorageContentType(file.type, fileName) || fallbackMime;
+  const normalized = normalizePlayableBlob(file, resolvedMime);
   try {
     memoryBlobUrlCache.set(mediaKey, URL.createObjectURL(normalized));
   } catch {
@@ -1841,9 +1859,12 @@ export async function uploadUnrestrictedMediaWithProgress(
   const downloadUrl = await uploadToStorageResumable(
     storagePath,
     normalized,
-    normalized.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
+    normalized.type || resolvedMime,
     pct => onProgress?.(Math.max(8, Math.min(99, 8 + Math.round(pct * 0.91)))),
-    options
+    {
+      ...options,
+      stallTimeoutMs: options.stallTimeoutMs ?? (isVideo ? 120_000 : 45_000),
+    }
   );
 
   if (isVideo) {
@@ -1852,7 +1873,7 @@ export async function uploadUnrestrictedMediaWithProgress(
       localKey: mediaKey,
       kind: scope === 'stories' ? 'story' : 'highlight',
       remoteUrl: downloadUrl,
-      mimeType: normalized.type || 'video/mp4',
+      mimeType: normalized.type || resolvedMime,
       sizeBytes: normalized.size,
       savedAtMs: Date.now(),
     });

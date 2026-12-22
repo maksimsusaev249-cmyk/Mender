@@ -76,7 +76,7 @@ import { MenderPlusBadge } from '../common/MenderPlusBadge';
 import { OfflineMediaImage, OfflineMediaVideo } from '../common/OfflineMedia';
 import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
-import { resolvePlayableMediaUrl } from '../../utils/media';
+import { isVideoFileOrBlob, resolvePlayableMediaUrl } from '../../utils/media';
 import { renderRichText } from '../../utils/richText';
 import { dispatchMenderDeepLink } from '../../utils/deepLinks';
 import { getChatDraft, saveChatDraft, clearChatDraft } from '../../utils/offlineSync';
@@ -1445,8 +1445,8 @@ export const ChatWindow: React.FC = () => {
 
     const filesArr = Array.from(filesList).slice(0, maxAllowed);
     for (const f of filesArr) {
-      const isVideo = f.type.startsWith('video/') || /\.(mp4|webm|mov|mkv|ogg|m4v)$/i.test(f.name);
-      const isImage = f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|heic|svg)$/i.test(f.name);
+      const isVideo = isVideoFileOrBlob(f);
+      const isImage = !isVideo && (f.type.startsWith('image/') || /\.(jpe?g|png|webp|gif|bmp|heic|heif|svg)$/i.test(f.name));
       if (isVideo || isImage) {
         const id = `pm_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
         const previewUrl = URL.createObjectURL(f);

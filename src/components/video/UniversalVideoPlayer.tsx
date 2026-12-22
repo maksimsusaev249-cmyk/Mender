@@ -233,7 +233,7 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
       const vid = videoRef.current;
       if (!vid) return;
       const maxDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration;
-      const nextTime = Math.max(0, Math.min(maxDur || 86400, vid.currentTime + deltaSec));
+      const nextTime = Math.max(0, Math.min(maxDur || Number.MAX_SAFE_INTEGER, vid.currentTime + deltaSec));
       vid.currentTime = nextTime;
       setCurrentTime(nextTime);
       scheduleHideControls();
@@ -499,9 +499,8 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
         }}
         className="w-full h-full object-contain bg-black"
       >
-        <source src={src} type={mimeType || 'video/mp4'} />
-        <source src={src} type="video/mp4" />
-        <source src={src} type="video/webm" />
+        {mimeType ? <source src={src} type={mimeType} /> : null}
+        <source src={src} />
       </video>
 
       {/* Interactive Surface for Play/Pause and Double-Tap ±10s Seek */}

@@ -17,6 +17,7 @@ import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
 import { StickerStudioModal } from '../chats/StickerStudioModal';
+import { isVideoFileOrBlob } from '../../utils/media';
 import { PostMediaItem } from '../../types';
 
 interface WhatsNewComposerProps {
@@ -112,7 +113,7 @@ export const WhatsNewComposer: React.FC<WhatsNewComposerProps> = ({
       const added: PreviewMedia[] = sliced.map(file => ({
         file,
         url: URL.createObjectURL(file),
-        type: file.type.startsWith('video/') ? 'video' : 'image',
+        type: isVideoFileOrBlob(file) ? 'video' : 'image',
       }));
       return [...prev, ...added].slice(0, 9);
     });
