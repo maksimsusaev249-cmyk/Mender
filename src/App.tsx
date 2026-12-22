@@ -195,9 +195,15 @@ const MainMessenger: React.FC = () => {
       }
     }
     const onOpenInvite = (e: Event) => {
-      const detail = (e as CustomEvent<{ code?: string }>).detail;
-      if (detail?.code) {
-        setInviteParam(detail.code);
+      const detail = (e as CustomEvent<string | { code?: string }>).detail;
+      const code =
+        typeof detail === 'string'
+          ? detail.trim()
+          : typeof detail?.code === 'string'
+          ? detail.code.trim()
+          : '';
+      if (code) {
+        setInviteParam(code);
       }
     };
     window.addEventListener('mender:open-invite', onOpenInvite);

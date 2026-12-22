@@ -29,34 +29,61 @@ export function extractInviteCodeFromInput(rawInput: string): string {
   const trimmed = String(rawInput || '').trim();
   if (!trimmed) return '';
 
-  if (/^https?:\/\//i.test(trimmed) || trimmed.startsWith('/?') || trimmed.includes('invite=')) {
+  // Deep-link format: mender://invite/<code> or mender://invite?code=<code>
+  const customSchemeMatch = trimmed.match(/^mender:\/\/(?:invite|chat)\/([^/?#\s]+)/i);
+  if (customSchemeMatch?.[1]) {
+    try {
+      return decodeURIComponent(customSchemeMatch[1]).trim();
+    } catch {
+      return customSchemeMatch[1].trim();
+    }
+  }
+
+  if (
+    /^https?:\/\//i.test(trimmed) ||
+    /^mender:\/\//i.test(trimmed) ||
+    trimmed.startsWith('/?') ||
+    trimmed.startsWith('?') ||
+    /(?:[?&#])(?:invite|code)=/i.test(trimmed)
+  ) {
     try {
       const normalizedUrl = trimmed.startsWith('/?')
         ? `https://mender.app${trimmed}`
         : trimmed.startsWith('?')
         ? `https://mender.app/${trimmed}`
-        : /^https?:\/\//i.test(trimmed)
+        : /^https?:\/\//i.test(trimmed) || /^mender:\/\//i.test(trimmed)
         ? trimmed
-        : `https://mender.app/?${trimmed.replace(/^\?/, '')}`;
+        : `https://mender.app/?${trimmed.replace(/^[?&#]/, '')}`;
       const parsed = new URL(normalizedUrl);
       const fromInvite = parsed.searchParams.get('invite') || parsed.searchParams.get('code');
       if (fromInvite) {
         return fromInvite.trim();
       }
+      if (parsed.hash) {
+        const hashMatch = parsed.hash.match(/[?&#](?:invite|code)=([^&#\s]+)/i);
+        if (hashMatch?.[1]) {
+          return decodeURIComponent(hashMatch[1]).trim();
+        }
+      }
     } catch {
       // fallback to regex below
     }
-    const match = trimmed.match(/[?&](?:invite|code)=([^&]+)/i);
+    const match = trimmed.match(/[?&#](?:invite|code)=([^&#\s]+)/i);
     if (match?.[1]) {
-      return decodeURIComponent(match[1]).trim();
+      try {
+        return decodeURIComponent(match[1]).trim();
+      } catch {
+        return match[1].trim();
+      }
     }
+    return '';
   }
 
   if (/^@?[a-zA-Z0-9_-]{3,128}$/.test(trimmed)) {
     return trimmed.trim();
   }
 
-  return trimmed;
+  return '';
 }
 
 export function buildInviteShareUrl(inviteCode: string): string {
@@ -271,13 +298,19 @@ export async function resolveChatInvitePreview(params: {
   }
 
   // Username resolution (@username or plain username)
-  const cleanUsername = code.startsWith('@') ? code.slice(1).trim().toLowerCase() : '';
+  const rawCleanUsername = code.startsWith('@') ? code.slice(1).trim() : '';
+  const cleanUsername = rawCleanUsername.toLowerCase();
   if (cleanUsername || (/^[a-zA-Z0-9_-]{3,40}$/.test(code) && !code.startsWith('inv_') && !code.startsWith('u_'))) {
     const targetUsernameKey = cleanUsername || code.toLowerCase();
+    const rawUsernameCandidate = rawCleanUsername || code;
     let targetUid = '';
     let targetUserObj: UserPublic | null = null;
 
-    const hinted = params.localUsersHint?.find(u => String(u.username || '').toLowerCase() === targetUsernameKey);
+    const hinted = params.localUsersHint?.find(
+      u =>
+        String(u.username || '').toLowerCase() === targetUsernameKey ||
+        (!rawCleanUsername && u.uid === code)
+    );
     if (hinted) {
       targetUid = hinted.uid;
       targetUserObj = hinted;
@@ -289,6 +322,22 @@ export async function resolveChatInvitePreview(params: {
           const d = snap.docs[0];
           targetUserObj = { uid: d.id, ...d.data() } as UserPublic;
           targetUid = d.id;
+        } else if (rawUsernameCandidate !== targetUsernameKey) {
+          const qRaw = query(collection(db, 'users'), where('username', '==', rawUsernameCandidate));
+          const rawSnap = await getDocs(qRaw);
+          if (!rawSnap.empty) {
+            const d = rawSnap.docs[0];
+            targetUserObj = { uid: d.id, ...d.data() } as UserPublic;
+            targetUid = d.id;
+          }
+        }
+        // Fallback: plain UID without u_ prefix (legacy profile QR links)
+        if (!targetUserObj && !rawCleanUsername && code.length >= 16) {
+          const directUserSnap = await getDoc(doc(db, 'users', code)).catch(() => null);
+          if (directUserSnap?.exists()) {
+            targetUserObj = { uid: directUserSnap.id, ...directUserSnap.data() } as UserPublic;
+            targetUid = directUserSnap.id;
+          }
         }
       } catch {
         // ignore

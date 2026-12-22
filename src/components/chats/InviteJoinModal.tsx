@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { auth } from '../../firebase';
@@ -179,9 +180,9 @@ export const InviteJoinModal: React.FC<InviteJoinModalProps> = ({
   const isPendingReq = existingRequest?.status === 'pending';
   const isRejectedReq = existingRequest?.status === 'rejected';
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-50"
+      className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 z-[70]"
       onClick={onClose}
     >
       <div
@@ -450,6 +451,7 @@ export const InviteJoinModal: React.FC<InviteJoinModalProps> = ({
           </div>
         ) : null}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

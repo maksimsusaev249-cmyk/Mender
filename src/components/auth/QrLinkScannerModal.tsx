@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import jsQR from 'jsqr';
 import {
   QrCode,
@@ -126,13 +127,15 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
       if (inviteCode) {
         isHandlingDetectionRef.current = true;
         stopCamera();
+        onClose();
         if (onInviteCodeDetected) {
           onInviteCodeDetected(inviteCode);
         } else {
-          window.dispatchEvent(new CustomEvent('mender:open-invite', { detail: inviteCode }));
+          window.dispatchEvent(
+            new CustomEvent('mender:open-invite', { detail: { code: inviteCode } })
+          );
         }
         isHandlingDetectionRef.current = false;
-        onClose();
         return;
       }
 
@@ -419,9 +422,9 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
     onClose();
   };
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 select-none overflow-y-auto"
+      className="fixed inset-0 z-[60] bg-black/65 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 select-none overflow-y-auto"
       onClick={handleCloseModal}
     >
       <div
@@ -755,6 +758,7 @@ export const QrLinkScannerModal: React.FC<QrLinkScannerModalProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

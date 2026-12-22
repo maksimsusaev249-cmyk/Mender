@@ -3,6 +3,7 @@ import QRCode from 'qrcode';
 import { X, Copy, Check, Share2, Download, QrCode } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { Avatar } from '../common/Avatar';
+import { buildDirectUserInviteCode } from '../../utils/chatInvites';
 
 interface MyProfileQrModalProps {
   onClose: () => void;
@@ -17,7 +18,11 @@ export const MyProfileQrModal: React.FC<MyProfileQrModalProps> = ({ onClose }) =
   const inviteUrl = React.useMemo(() => {
     if (typeof window === 'undefined') return '';
     const origin = window.location.origin;
-    const identifier = profile?.username ? `@${profile.username}` : profile?.uid || 'user';
+    const identifier = profile?.username
+      ? `@${profile.username}`
+      : profile?.uid
+      ? buildDirectUserInviteCode(profile.uid)
+      : 'user';
     return `${origin}/?invite=${encodeURIComponent(identifier)}`;
   }, [profile?.username, profile?.uid]);
 
