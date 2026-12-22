@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
@@ -48,6 +48,7 @@ import {
   Shield,
   Clapperboard,
   Loader2,
+  Menu,
 } from 'lucide-react';
 
 interface VideoPlayerViewProps {
@@ -108,8 +109,10 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const [commentError, setCommentError] = useState<string | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
   const [showLikesModal, setShowLikesModal] = useState(false);
+  const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const actionsMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Report modal state
   const [reportTarget, setReportTarget] = useState<{
@@ -150,6 +153,33 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
       unsubLikes();
     };
   }, [video?.videoId]);
+
+  useEffect(() => {
+    setShowActionsMenu(false);
+    setConfirmDeleteVideo(false);
+  }, [video?.videoId]);
+
+  useEffect(() => {
+    if (!showActionsMenu) return;
+    const handleOutside = (ev: MouseEvent) => {
+      if (actionsMenuRef.current && !actionsMenuRef.current.contains(ev.target as Node)) {
+        setShowActionsMenu(false);
+        setConfirmDeleteVideo(false);
+      }
+    };
+    const handleEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        setShowActionsMenu(false);
+        setConfirmDeleteVideo(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [showActionsMenu]);
 
   if (!video) {
     return (
@@ -373,8 +403,8 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                   <span>{formatVideoDuration(video.duration)}</span>
                 </div>
 
-                {/* Action Buttons — Horizontal touch scroll on mobile */}
-                <div className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-0.5 -mx-1 px-1">
+                {/* Primary Action Buttons + Three-Lines Menu */}
+                <div className="flex items-center gap-2 shrink-0 flex-wrap sm:flex-nowrap">
                   <button
                     type="button"
                     onClick={() => toggleLikeVideo(video)}
@@ -386,24 +416,6 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                   >
                     <Heart className={`w-4 h-4 ${isLiked ? 'fill-current' : ''}`} />
                     <span>Нравится · {displayedLikesCount}</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setShowLikesModal(true)}
-                    className="px-3 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
-                    title="Посмотреть, кто лайкнул"
-                  >
-                    <span>Кто лайкнул</span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenPlaylistModal(video)}
-                    className="px-3.5 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
-                  >
-                    <ListPlus className="w-4 h-4 text-[#0077FF]" />
-                    <span>В плейлист</span>
                   </button>
 
                   <button
@@ -424,92 +436,159 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                     <span>Поделиться</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleDownloadClick()}
-                    disabled={isDownloading}
-                    className={`px-3.5 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0 ${
-                      !downloadAccess.allowed ? 'opacity-60' : ''
-                    }`}
-                    title={downloadAccess.allowed ? 'Скачать видео' : downloadAccess.reason}
-                  >
-                    {isDownloading ? (
-                      <Loader2 className="w-4 h-4 animate-spin text-[#0077FF]" />
-                    ) : downloadAccess.allowed ? (
-                      <Download className="w-4 h-4 text-[#0077FF]" />
-                    ) : (
-                      <Lock className="w-3.5 h-3.5 text-[#818C99]" />
-                    )}
-                    <span>Скачать</span>
-                  </button>
-
-                  {isReelVideo(video) && (
+                  {/* Secondary actions grouped in three-lines menu */}
+                  <div ref={actionsMenuRef} className="relative shrink-0">
                     <button
                       type="button"
-                      onClick={() => openReels(video.videoId)}
-                      className="px-3.5 py-2 rounded-lg bg-[#E5EBF1] hover:bg-[#D8E3EE] text-[#0077FF] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
+                      onClick={() => {
+                        setShowActionsMenu(prev => {
+                          if (prev) setConfirmDeleteVideo(false);
+                          return !prev;
+                        });
+                      }}
+                      className={`h-8 w-8 rounded-lg flex items-center justify-center cursor-pointer transition-colors ${
+                        showActionsMenu
+                          ? 'bg-[#E5EBF1] text-[#0077FF]'
+                          : 'bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A]'
+                      }`}
+                      title="Ещё действия"
+                      aria-label="Меню действий"
+                      aria-expanded={showActionsMenu}
                     >
-                      <Clapperboard className="w-4 h-4" />
-                      <span>Открыть в Рилсах</span>
+                      <Menu className="w-4 h-4" />
                     </button>
-                  )}
 
-                  {isOwnVideo ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => openUploadStudio(video)}
-                        className="px-3 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#E5E7EB] text-[#19191A] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                        <span>Редактировать</span>
-                      </button>
-
-                      {!confirmDeleteVideo ? (
+                    {showActionsMenu && (
+                      <div className="absolute right-0 top-full mt-1.5 z-40 w-56 rounded-xl bg-white border border-[#E1E3E6] shadow-xl p-1.5 space-y-0.5 text-left">
                         <button
                           type="button"
-                          onClick={() => setConfirmDeleteVideo(true)}
-                          className="px-3 py-2 rounded-lg bg-[#FFEAEA] hover:bg-[#FFD6D6] text-[#E64646] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shrink-0"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            setShowLikesModal(true);
+                          }}
+                          className="w-full px-3 py-2 rounded-lg hover:bg-[#F0F2F5] text-[#19191A] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                          title="Посмотреть, кто лайкнул"
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                          <span>Удалить</span>
+                          <Heart className="w-4 h-4 text-[#E64646] shrink-0" />
+                          <span>Кто лайкнул</span>
                         </button>
-                      ) : (
-                        <div className="flex items-center gap-1 shrink-0">
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            onOpenPlaylistModal(video);
+                          }}
+                          className="w-full px-3 py-2 rounded-lg hover:bg-[#F0F2F5] text-[#19191A] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                        >
+                          <ListPlus className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          <span>В плейлист</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowActionsMenu(false);
+                            void handleDownloadClick();
+                          }}
+                          disabled={isDownloading}
+                          className={`w-full px-3 py-2 rounded-lg hover:bg-[#F0F2F5] text-[#19191A] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors ${
+                            !downloadAccess.allowed ? 'opacity-60' : ''
+                          }`}
+                          title={downloadAccess.allowed ? 'Скачать видео' : downloadAccess.reason}
+                        >
+                          {isDownloading ? (
+                            <Loader2 className="w-4 h-4 animate-spin text-[#0077FF] shrink-0" />
+                          ) : downloadAccess.allowed ? (
+                            <Download className="w-4 h-4 text-[#0077FF] shrink-0" />
+                          ) : (
+                            <Lock className="w-4 h-4 text-[#818C99] shrink-0" />
+                          )}
+                          <span>Скачать</span>
+                        </button>
+
+                        {isReelVideo(video) && (
                           <button
                             type="button"
-                            onClick={() => deleteVideo(video.videoId)}
-                            className="px-3 py-2 rounded-lg bg-[#E64646] text-white text-xs font-bold cursor-pointer"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              openReels(video.videoId);
+                            }}
+                            className="w-full px-3 py-2 rounded-lg hover:bg-[#E5EBF1] text-[#0077FF] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
                           >
-                            Подтвердить
+                            <Clapperboard className="w-4 h-4 shrink-0" />
+                            <span>Открыть в Рилсах</span>
                           </button>
+                        )}
+
+                        <div className="my-1 border-t border-[#E1E3E6]" />
+
+                        {isOwnVideo ? (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setShowActionsMenu(false);
+                                openUploadStudio(video);
+                              }}
+                              className="w-full px-3 py-2 rounded-lg hover:bg-[#F0F2F5] text-[#19191A] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                            >
+                              <Pencil className="w-3.5 h-3.5 shrink-0" />
+                              <span>Редактировать</span>
+                            </button>
+
+                            {!confirmDeleteVideo ? (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteVideo(true)}
+                                className="w-full px-3 py-2 rounded-lg hover:bg-[#FFEAEA] text-[#E64646] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                              >
+                                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Удалить</span>
+                              </button>
+                            ) : (
+                              <div className="flex items-center gap-1 p-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setShowActionsMenu(false);
+                                    deleteVideo(video.videoId);
+                                  }}
+                                  className="flex-1 px-2.5 py-1.5 rounded-lg bg-[#E64646] text-white text-xs font-bold cursor-pointer"
+                                >
+                                  Подтвердить
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteVideo(false)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#F0F2F5] text-xs text-[#19191A] cursor-pointer"
+                                >
+                                  Отмена
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        ) : (
                           <button
                             type="button"
-                            onClick={() => setConfirmDeleteVideo(false)}
-                            className="px-2.5 py-2 rounded-lg bg-[#F0F2F5] text-xs text-[#19191A] cursor-pointer"
+                            onClick={() => {
+                              setShowActionsMenu(false);
+                              setReportTarget({
+                                id: video.videoId,
+                                type: 'video',
+                                label: `Видео «${video.title}»`,
+                              });
+                            }}
+                            className="w-full px-3 py-2 rounded-lg hover:bg-[#FFEAEA] text-[#818C99] hover:text-[#E64646] text-xs font-semibold flex items-center gap-2 cursor-pointer transition-colors"
+                            title="Пожаловаться на нарушение"
                           >
-                            Отмена
+                            <Flag className="w-3.5 h-3.5 shrink-0" />
+                            <span>Жалоба</span>
                           </button>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        setReportTarget({
-                          id: video.videoId,
-                          type: 'video',
-                          label: `Видео «${video.title}»`,
-                        })
-                      }
-                      className="px-3 py-2 rounded-lg bg-[#F0F2F5] hover:bg-[#FFEAEA] text-[#818C99] hover:text-[#E64646] text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors shrink-0"
-                      title="Пожаловаться на нарушение"
-                    >
-                      <Flag className="w-3.5 h-3.5" />
-                      <span>Жалоба</span>
-                    </button>
-                  )}
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
             </div>
