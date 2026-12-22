@@ -5,6 +5,7 @@ import { useChat } from '../../context/ChatContext';
 import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
 import { getShareAccessResult, isReelVideo } from '../../utils/videoPrivacy';
+import { buildMenderDeepLinkUrl } from '../../utils/deepLinks';
 import { formatVideoDuration } from './VideoCard';
 
 interface ShareVideoModalProps {
@@ -25,7 +26,7 @@ export const ShareVideoModal: React.FC<ShareVideoModalProps> = ({ video, onClose
 
   const shareCheck = getShareAccessResult(video, firebaseUser?.uid || null, accessContext);
   const isReel = isReelVideo(video);
-  const shareUrl = `${window.location.origin}/?${isReel ? 'reel' : 'video'}=${encodeURIComponent(video.videoId)}`;
+  const shareUrl = buildMenderDeepLinkUrl(isReel ? 'reel' : 'video', video.videoId);
 
   const filteredChats = useMemo(() => {
     const q = queryText.trim().toLowerCase();

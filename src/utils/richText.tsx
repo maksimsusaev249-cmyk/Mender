@@ -1,16 +1,22 @@
 import React from 'react';
+import {
+  MenderDeepLink,
+  dispatchMenderDeepLink,
+  extractMenderDeepLink,
+} from './deepLinks';
 
 export interface RichTextOptions {
   highlightQuery?: string;
   onMentionClick?: (username: string) => void;
   onPostLinkClick?: (postId: string, commentId?: string) => void;
+  onDeepLinkClick?: (link: MenderDeepLink) => void;
   linkClassName?: string;
   mentionClassName?: string;
   isOwnBubble?: boolean;
 }
 
 const TOKEN_REGEX =
-  /(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+|\/?\?post=[a-zA-Z0-9_-]+(?:&comment=[a-zA-Z0-9_-]+)?|@[a-zA-Z0-9_]{3,40})/g;
+  /(https?:\/\/[^\s<>"'`]+|www\.[^\s<>"'`]+|\/?\?(?:post|reel|video)=[a-zA-Z0-9_-]+(?:&comment=[a-zA-Z0-9_-]+)?|@[a-zA-Z0-9_]{3,40})/g;
 
 function splitTrailingPunctuation(raw: string): { core: string; trailing: string } {
   let core = raw;
@@ -55,41 +61,13 @@ function renderWithHighlight(text: string, query?: string, keyPrefix = 'hl'): Re
   return parts.length > 0 ? parts : text;
 }
 
-function extractMenderPostParams(rawUrl: string): { postId: string; commentId?: string } | null {
-  try {
-    const normalized = rawUrl.startsWith('http://') || rawUrl.startsWith('https://')
-      ? rawUrl
-      : rawUrl.startsWith('www.')
-      ? `https://${rawUrl}`
-      : rawUrl.startsWith('/?') || rawUrl.startsWith('?')
-      ? `${typeof window !== 'undefined' ? window.location.origin : 'https://mender.app'}${rawUrl.startsWith('/') ? rawUrl : `/${rawUrl}`}`
-      : '';
-    if (!normalized) return null;
-    const parsed = new URL(normalized);
-    const isSameOrigin =
-      typeof window === 'undefined' ||
-      parsed.origin === window.location.origin ||
-      parsed.hostname.includes('mender');
-    const postId = parsed.searchParams.get('post')?.trim();
-    if (isSameOrigin && postId && /^[a-zA-Z0-9_-]{3,128}$/.test(postId)) {
-      const commentId = parsed.searchParams.get('comment')?.trim();
-      return {
-        postId,
-        commentId: commentId && /^[a-zA-Z0-9_-]{3,128}$/.test(commentId) ? commentId : undefined,
-      };
-    }
-  } catch {
-    // ignore malformed URL
-  }
-  return null;
-}
-
 export function renderRichText(text: string, options: RichTextOptions = {}): React.ReactNode {
   if (!text) return text;
   const {
     highlightQuery,
     onMentionClick,
     onPostLinkClick,
+    onDeepLinkClick,
     isOwnBubble = false,
     linkClassName,
     mentionClassName,
@@ -157,23 +135,21 @@ export function renderRichText(text: string, options: RichTextOptions = {}): Rea
     }
 
     const { core, trailing } = splitTrailingPunctuation(rawToken);
-    const postParams = extractMenderPostParams(core);
+    const deepLink = extractMenderDeepLink(core);
 
-    if (postParams) {
+    if (deepLink) {
       nodes.push(
         <button
-          key={`postlink_${matchIdx++}`}
+          key={`deeplink_${matchIdx++}`}
           type="button"
           onClick={e => {
             e.stopPropagation();
-            if (onPostLinkClick) {
-              onPostLinkClick(postParams.postId, postParams.commentId);
+            if (onDeepLinkClick) {
+              onDeepLinkClick(deepLink);
+            } else if (deepLink.kind === 'post' && onPostLinkClick) {
+              onPostLinkClick(deepLink.id, deepLink.commentId);
             } else {
-              window.dispatchEvent(
-                new CustomEvent('mender:open-post-link', {
-                  detail: { postId: postParams.postId, commentId: postParams.commentId },
-                })
-              );
+              dispatchMenderDeepLink(deepLink);
             }
           }}
           className={`${defaultLinkClass} text-left cursor-pointer`}

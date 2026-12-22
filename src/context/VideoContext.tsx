@@ -152,6 +152,7 @@ interface VideoContextType {
   setEditingVideo: (video: MenderVideo | null) => void;
   openVideoPlayer: (videoId: string, playlistId?: string | null) => void;
   openReels: (reelId?: string | null) => void;
+  ensureVideoLoaded: (videoId: string) => Promise<MenderVideo | null>;
   openAuthorProfile: (authorId: string) => void;
   openUploadStudio: (videoToEdit?: MenderVideo | null, defaultContentType?: VideoContentType) => void;
   refreshVideosFeed: () => Promise<void>;
@@ -242,6 +243,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [myVideos, setMyVideos] = useState<MenderVideo[]>([]);
   const [selectedAccessVideos, setSelectedAccessVideos] = useState<MenderVideo[]>([]);
   const [fetchedLikedExtraVideos, setFetchedLikedExtraVideos] = useState<MenderVideo[]>([]);
+  const [deepLinkedVideos, setDeepLinkedVideos] = useState<MenderVideo[]>([]);
   const [videoLikesByMe, setVideoLikesByMe] = useState<Record<string, boolean>>({});
   const [videoLikesListMap, setVideoLikesListMap] = useState<Record<string, VideoLikeEntry[]>>({});
   const [videoCommentsMap, setVideoCommentsMap] = useState<Record<string, MenderVideoComment[]>>({});
@@ -262,6 +264,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const checkedLikesRef = useRef<Set<string>>(new Set());
   const fetchedLikedVideoIdsRef = useRef<Set<string>>(new Set());
+  const triedDeepLinkFetchRef = useRef<Set<string>>(new Set());
   const inFlightViewSetRef = useRef<Set<string>>(new Set());
 
   const accessContext = React.useMemo<VideoAccessContext>(
@@ -798,6 +801,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     selectedAccessVideos.forEach(v => map.set(v.videoId, v));
     relationVideos.forEach(v => map.set(v.videoId, v));
     fetchedLikedExtraVideos.forEach(v => map.set(v.videoId, v));
+    deepLinkedVideos.forEach(v => map.set(v.videoId, v));
     myVideos.forEach(v => map.set(v.videoId, v));
     const viewerUid = firebaseUser?.uid || null;
     return Array.from(map.values())
@@ -809,6 +813,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     selectedAccessVideos,
     relationVideos,
     fetchedLikedExtraVideos,
+    deepLinkedVideos,
     myVideos,
     offlineVideoIds,
     firebaseUser?.uid,
@@ -1008,16 +1013,72 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     [videoNotifications]
   );
 
-  const openVideoPlayer = useCallback((videoId: string, playlistId: string | null = null) => {
-    setActiveVideoId(videoId);
-    setActivePlaylistId(playlistId);
-    setVideoSubView('watch');
-  }, []);
+  const ensureVideoLoaded = useCallback(
+    async (videoId: string): Promise<MenderVideo | null> => {
+      const cleanId = videoId.trim();
+      if (!cleanId) return null;
+      const existing = allAccessibleVideos.find(v => v.videoId === cleanId);
+      if (existing) return existing;
+      try {
+        const snap = await getDoc(doc(db, 'mender_videos', cleanId));
+        if (!snap.exists()) return null;
+        const data = snap.data() as MenderVideo;
+        setDeepLinkedVideos(prev =>
+          prev.some(item => item.videoId === data.videoId)
+            ? prev.map(item => (item.videoId === data.videoId ? data : item))
+            : [data, ...prev]
+        );
+        return data;
+      } catch {
+        return null;
+      }
+    },
+    [allAccessibleVideos]
+  );
 
-  const openReels = useCallback((reelId: string | null = null) => {
-    setActiveReelId(reelId);
-    setVideoSubView('reels');
-  }, []);
+  const openVideoPlayer = useCallback(
+    (videoId: string, playlistId: string | null = null) => {
+      setActiveVideoId(videoId);
+      setActivePlaylistId(playlistId);
+      setVideoSubView('watch');
+      if (videoId) {
+        void ensureVideoLoaded(videoId);
+      }
+    },
+    [ensureVideoLoaded]
+  );
+
+  const openReels = useCallback(
+    (reelId: string | null = null) => {
+      setActiveReelId(reelId);
+      setVideoSubView('reels');
+      if (reelId) {
+        void ensureVideoLoaded(reelId);
+      }
+    },
+    [ensureVideoLoaded]
+  );
+
+  // Retry deep-linked video/reel fetch once auth state finishes initializing
+  useEffect(() => {
+    const targetId =
+      videoSubView === 'reels' ? activeReelId : videoSubView === 'watch' ? activeVideoId : null;
+    if (!targetId || !isAuthReady) return;
+    if (allAccessibleVideos.some(v => v.videoId === targetId)) return;
+    const key = `${hasCloudAuth ? firebaseUser?.uid || 'cloud' : 'local'}:${targetId}`;
+    if (triedDeepLinkFetchRef.current.has(key)) return;
+    triedDeepLinkFetchRef.current.add(key);
+    void ensureVideoLoaded(targetId);
+  }, [
+    isAuthReady,
+    hasCloudAuth,
+    firebaseUser?.uid,
+    videoSubView,
+    activeVideoId,
+    activeReelId,
+    allAccessibleVideos,
+    ensureVideoLoaded,
+  ]);
 
   const openAuthorProfile = useCallback((authorId: string) => {
     setSelectedAuthorId(authorId);
@@ -2162,6 +2223,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         setEditingVideo,
         openVideoPlayer,
         openReels,
+        ensureVideoLoaded,
         openAuthorProfile,
         openUploadStudio,
         refreshVideosFeed,

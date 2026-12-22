@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatProvider, useChat } from './context/ChatContext';
-import { VideoProvider } from './context/VideoContext';
+import { VideoProvider, useVideo } from './context/VideoContext';
 import { MusicProvider, useMusic } from './context/MusicContext';
 import {
   CommunityProvider,
@@ -90,6 +90,10 @@ import {
   showBrowserOrNativeNotification,
   BrowserNotificationPermissionState,
 } from './utils/browserNotifications';
+import {
+  parseMenderDeepLinkFromSearch,
+  setPendingDeepLink,
+} from './utils/deepLinks';
 
 const MainMessenger: React.FC = () => {
   const {
@@ -145,6 +149,7 @@ const MainMessenger: React.FC = () => {
     setIsCallMinimized,
   } = useChat();
   const { activeClientDialog, openClientDialogInChats, closeClientDialog } = useCommunities();
+  const { openVideoPlayer, openReels } = useVideo();
 
   const { isInstallable, installApp } = usePWAInstall();
   const [createModalType, setCreateModalType] = useState<'direct' | 'group' | null>(null);
@@ -166,17 +171,28 @@ const MainMessenger: React.FC = () => {
     if (code) {
       setInviteParam(code);
     }
-    const postParam = params.get('post')?.trim();
-    if (postParam) {
-      const commentParam = params.get('comment')?.trim() || undefined;
-      setActiveTab('feed');
-      window.setTimeout(() => {
-        window.dispatchEvent(
-          new CustomEvent('mender:open-post-link', {
-            detail: { postId: postParam, commentId: commentParam },
-          })
-        );
-      }, 120);
+    const initialDeepLink = parseMenderDeepLinkFromSearch(window.location.search);
+    if (initialDeepLink) {
+      setPendingDeepLink(initialDeepLink);
+      if (initialDeepLink.kind === 'post') {
+        setActiveTab('feed');
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('mender:open-post-link', {
+              detail: {
+                postId: initialDeepLink.id,
+                commentId: initialDeepLink.commentId,
+              },
+            })
+          );
+        }, 100);
+      } else if (initialDeepLink.kind === 'reel') {
+        setActiveTab('video');
+        openReels(initialDeepLink.id);
+      } else {
+        setActiveTab('video');
+        openVideoPlayer(initialDeepLink.id);
+      }
     }
     const onOpenInvite = (e: Event) => {
       const detail = (e as CustomEvent<{ code?: string }>).detail;
@@ -186,7 +202,7 @@ const MainMessenger: React.FC = () => {
     };
     window.addEventListener('mender:open-invite', onOpenInvite);
     return () => window.removeEventListener('mender:open-invite', onOpenInvite);
-  }, [setActiveTab]);
+  }, [setActiveTab, openReels, openVideoPlayer]);
   const [installingWindowsExe, setInstallingWindowsExe] = useState(false);
   const [windowsInstallNotice, setWindowsInstallNotice] = useState<string | null>(null);
   const [windowsExeProgress, setWindowsExeProgress] = useState<WindowsInstallProgress | null>(null);
@@ -297,8 +313,35 @@ const MainMessenger: React.FC = () => {
         setActiveChatId(chatId);
       }
     };
-    const handleOpenPostLink = () => {
+    const handleOpenPostLink = (e: Event) => {
+      const detail = (e as CustomEvent<{ postId?: string; commentId?: string }>).detail;
+      if (detail?.postId) {
+        setPendingDeepLink({
+          kind: 'post',
+          id: detail.postId,
+          commentId: detail.commentId,
+        });
+      }
       setActiveTab('feed');
+    };
+    const handleOpenVideoLink = (e: Event) => {
+      const detail = (
+        e as CustomEvent<{ kind?: 'video' | 'reel'; videoId?: string; commentId?: string }>
+      ).detail;
+      const targetId = detail?.videoId?.trim();
+      if (!targetId) return;
+      const targetKind = detail?.kind === 'reel' ? 'reel' : 'video';
+      setPendingDeepLink({
+        kind: targetKind,
+        id: targetId,
+        commentId: detail?.commentId,
+      });
+      setActiveTab('video');
+      if (targetKind === 'reel') {
+        openReels(targetId);
+      } else {
+        openVideoPlayer(targetId);
+      }
     };
     const handleOpenUserProfileByUsername = (e: Event) => {
       const detail = (e as CustomEvent<{ username?: string }>).detail;
@@ -331,6 +374,7 @@ const MainMessenger: React.FC = () => {
     window.addEventListener('mender:open-security-chat', handleOpenSecurityBot);
     window.addEventListener('mender:open-chat', handleOpenChatEvent);
     window.addEventListener('mender:open-post-link', handleOpenPostLink);
+    window.addEventListener('mender:open-video-link', handleOpenVideoLink);
     window.addEventListener('mender:open-user-profile', handleOpenUserProfileByUsername);
     window.addEventListener('mender:notif-permission-changed', syncNotifPermission);
     window.addEventListener('focus', syncNotifPermission);
@@ -347,6 +391,7 @@ const MainMessenger: React.FC = () => {
       window.removeEventListener('mender:open-security-chat', handleOpenSecurityBot);
       window.removeEventListener('mender:open-chat', handleOpenChatEvent);
       window.removeEventListener('mender:open-post-link', handleOpenPostLink);
+      window.removeEventListener('mender:open-video-link', handleOpenVideoLink);
       window.removeEventListener('mender:open-user-profile', handleOpenUserProfileByUsername);
       window.removeEventListener('mender:notif-permission-changed', syncNotifPermission);
       window.removeEventListener('focus', syncNotifPermission);
@@ -360,6 +405,8 @@ const MainMessenger: React.FC = () => {
     openUserProfile,
     openClientDialogInChats,
     closeClientDialog,
+    openReels,
+    openVideoPlayer,
   ]);
 
   // Native Android (Capacitor) lifecycle, status bar, hardware back button & network listener

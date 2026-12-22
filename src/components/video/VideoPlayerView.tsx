@@ -6,6 +6,13 @@ import { MenderVideo, MenderVideoComment } from '../../types';
 import { resolvePlayableMediaUrl } from '../../utils/media';
 import { useUnifiedVideoSource } from '../../utils/unifiedMediaPlayback';
 import { sanitizeForSnapshot } from '../../utils/offlineSync';
+import { renderRichText } from '../../utils/richText';
+import {
+  buildMenderDeepLinkUrl,
+  clearDeepLinkQueryParams,
+  clearPendingDeepLink,
+  peekPendingDeepLink,
+} from '../../utils/deepLinks';
 import { formatVideoDate, formatVideoDuration, VideoCard } from './VideoCard';
 import { UniversalVideoPlayer } from './UniversalVideoPlayer';
 import { ShareVideoModal } from './ShareVideoModal';
@@ -49,6 +56,7 @@ import {
   Clapperboard,
   Loader2,
   Menu,
+  Link2,
 } from 'lucide-react';
 
 interface VideoPlayerViewProps {
@@ -112,6 +120,8 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const [showActionsMenu, setShowActionsMenu] = useState(false);
   const [isDownloading, setIsDownloading] = useState(false);
   const [actionToast, setActionToast] = useState<string | null>(null);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
   const actionsMenuRef = useRef<HTMLDivElement | null>(null);
 
   // Report modal state
@@ -158,6 +168,53 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
     setShowActionsMenu(false);
     setConfirmDeleteVideo(false);
   }, [video?.videoId]);
+
+  const activeVideoComments = video ? videoCommentsMap[video.videoId] || [] : [];
+
+  const handleCopyCommentLink = async (videoId: string, commentId: string) => {
+    const url = buildMenderDeepLinkUrl('video', videoId, commentId);
+    try {
+      await navigator.clipboard?.writeText(url);
+    } catch {
+      // ignore clipboard errors
+    }
+    setCopiedCommentId(commentId);
+    showToast('Ссылка на комментарий скопирована');
+    window.setTimeout(() => {
+      setCopiedCommentId(prev => (prev === commentId ? null : prev));
+    }, 1800);
+  };
+
+  useEffect(() => {
+    if (!video?.videoId) return;
+    const pending = peekPendingDeepLink('video');
+    if (!pending || pending.id !== video.videoId) return;
+    if (!pending.commentId) {
+      clearPendingDeepLink('video', video.videoId);
+      clearDeepLinkQueryParams();
+      return;
+    }
+    const targetCommentId = pending.commentId;
+    setHighlightedCommentId(targetCommentId);
+    let attempts = 0;
+    const tryScroll = () => {
+      attempts += 1;
+      const el = document.getElementById(`comment-${targetCommentId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clearPendingDeepLink('video', video.videoId);
+        clearDeepLinkQueryParams();
+        window.setTimeout(() => {
+          setHighlightedCommentId(prev => (prev === targetCommentId ? null : prev));
+        }, 4000);
+        return;
+      }
+      if (attempts < 12) {
+        window.setTimeout(tryScroll, 220);
+      }
+    };
+    window.setTimeout(tryScroll, 140);
+  }, [video?.videoId, activeVideoComments.length]);
 
   useEffect(() => {
     if (!showActionsMenu) return;
@@ -811,7 +868,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                   return (
                     <div
                       key={comment.commentId}
-                      className="p-3.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-3"
+                      id={`comment-${comment.commentId}`}
+                      className={`p-3.5 rounded-xl bg-[#F7F8FA] border space-y-3 transition-all ${
+                        highlightedCommentId === comment.commentId
+                          ? 'border-[#0077FF] ring-2 ring-[#0077FF]/30 bg-[#EBF3FF]/50'
+                          : 'border-[#E1E3E6]'
+                      }`}
                     >
                       <div className="flex items-start gap-3">
                         <img
@@ -839,7 +901,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
 
                           {comment.content && (
                             <p className="text-xs text-[#19191A] mt-1 break-words leading-relaxed whitespace-pre-wrap">
-                              {comment.content}
+                              {renderRichText(comment.content)}
                             </p>
                           )}
                           {comment.mediaUrl && comment.mediaType && comment.mediaType !== 'none' && (
@@ -881,6 +943,20 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                             >
                               <CornerDownRight className="w-3 h-3" />
                               <span>Ответить</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCommentLink(video.videoId, comment.commentId)}
+                              className="flex items-center gap-1 text-[#818C99] hover:text-[#0077FF] font-medium cursor-pointer"
+                              title="Скопировать ссылку на комментарий"
+                            >
+                              {copiedCommentId === comment.commentId ? (
+                                <Check className="w-3 h-3 text-[#16A34A]" />
+                              ) : (
+                                <Link2 className="w-3 h-3" />
+                              )}
+                              <span>{copiedCommentId === comment.commentId ? 'Скопировано' : 'Ссылка'}</span>
                             </button>
 
                             {canDelete && (
@@ -927,7 +1003,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                             return (
                               <div
                                 key={reply.commentId}
-                                className="p-2.5 rounded-lg bg-white border border-[#E1E3E6] flex items-start gap-2.5"
+                                id={`comment-${reply.commentId}`}
+                                className={`p-2.5 rounded-lg bg-white border flex items-start gap-2.5 transition-all ${
+                                  highlightedCommentId === reply.commentId
+                                    ? 'border-[#0077FF] ring-2 ring-[#0077FF]/30 bg-[#EBF3FF]/50'
+                                    : 'border-[#E1E3E6]'
+                                }`}
                               >
                                 <img
                                   src={reply.authorAvatar}
@@ -955,7 +1036,7 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                                   </div>
                                   {reply.content && (
                                     <p className="text-xs text-[#19191A] mt-0.5 break-words">
-                                      {reply.content}
+                                      {renderRichText(reply.content)}
                                     </p>
                                   )}
                                   {reply.mediaUrl && reply.mediaType && reply.mediaType !== 'none' && (
@@ -990,6 +1071,20 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
                                       className="text-[#0077FF] hover:underline cursor-pointer"
                                     >
                                       Ответить
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyCommentLink(video.videoId, reply.commentId)}
+                                      className="inline-flex items-center gap-1 text-[#818C99] hover:text-[#0077FF] cursor-pointer"
+                                      title="Скопировать ссылку на ответ"
+                                    >
+                                      {copiedCommentId === reply.commentId ? (
+                                        <Check className="w-3 h-3 text-[#16A34A]" />
+                                      ) : (
+                                        <Link2 className="w-3 h-3" />
+                                      )}
+                                      <span>{copiedCommentId === reply.commentId ? 'Скопировано' : 'Ссылка'}</span>
                                     </button>
 
                                     {canDeleteReply && (

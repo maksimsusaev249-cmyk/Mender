@@ -78,6 +78,7 @@ import { TypingIndicatorText } from '../common/TypingIndicatorText';
 import { MENDER_WALLPAPERS } from '../../data/menderWallpapers';
 import { resolvePlayableMediaUrl } from '../../utils/media';
 import { renderRichText } from '../../utils/richText';
+import { dispatchMenderDeepLink } from '../../utils/deepLinks';
 import { getChatDraft, saveChatDraft, clearChatDraft } from '../../utils/offlineSync';
 import { isElectronApp, saveBlobOnDesktopOrBrowser } from '../../utils/electron';
 import {
@@ -1711,11 +1712,11 @@ export const ChatWindow: React.FC = () => {
           openUserProfile(found);
         }
       },
+      onDeepLinkClick: link => {
+        dispatchMenderDeepLink(link);
+      },
       onPostLinkClick: (postId, commentId) => {
-        setActiveTab('feed');
-        window.dispatchEvent(
-          new CustomEvent('mender:open-post-link', { detail: { postId, commentId } })
-        );
+        dispatchMenderDeepLink({ kind: 'post', id: postId, commentId });
       },
     });
   };

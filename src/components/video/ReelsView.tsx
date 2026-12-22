@@ -26,6 +26,7 @@ import {
   RefreshCw,
   ArrowDown,
   MoreVertical,
+  Link2,
 } from 'lucide-react';
 import { MenderVideo, MenderVideoComment } from '../../types';
 import { useVideo } from '../../context/VideoContext';
@@ -37,6 +38,13 @@ import {
   useUnifiedVideoSource,
 } from '../../utils/unifiedMediaPlayback';
 import { sanitizeForSnapshot } from '../../utils/offlineSync';
+import { renderRichText } from '../../utils/richText';
+import {
+  buildMenderDeepLinkUrl,
+  clearDeepLinkQueryParams,
+  clearPendingDeepLink,
+  peekPendingDeepLink,
+} from '../../utils/deepLinks';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import {
   getCommentAccessResult,
@@ -570,6 +578,8 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [manualRefreshing, setManualRefreshing] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [highlightedCommentId, setHighlightedCommentId] = useState<string | null>(null);
+  const [copiedCommentId, setCopiedCommentId] = useState<string | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -624,16 +634,37 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
     };
   }, []);
 
-  // Scroll to requested activeReelId when opening Reels
+  // Scroll to requested activeReelId when opening Reels (and open comments drawer if deep link includes commentId)
   useEffect(() => {
     if (!activeReelId || reels.length === 0) return;
     const idx = reels.findIndex(r => r.videoId === activeReelId);
     if (idx >= 0) {
       setActiveIndex(idx);
-      const container = scrollContainerRef.current;
-      if (container) {
-        container.scrollTo({ top: idx * container.clientHeight, behavior: 'auto' });
+      const scrollNow = () => {
+        const container = scrollContainerRef.current;
+        if (container && container.clientHeight > 0) {
+          container.scrollTo({ top: idx * container.clientHeight, behavior: 'auto' });
+        }
+      };
+      scrollNow();
+      const raf = window.requestAnimationFrame(scrollNow);
+      const timer = window.setTimeout(scrollNow, 120);
+
+      const pending = peekPendingDeepLink('reel');
+      if (pending && pending.id === activeReelId) {
+        if (pending.commentId) {
+          setCommentsReel(reels[idx]);
+          setActivityTab('comments');
+          setHighlightedCommentId(pending.commentId);
+        } else {
+          clearPendingDeepLink('reel', activeReelId);
+          clearDeepLinkQueryParams();
+        }
       }
+      return () => {
+        window.cancelAnimationFrame(raf);
+        window.clearTimeout(timer);
+      };
     }
   }, [activeReelId, reels.length, scrollContainerRef]);
 
@@ -741,6 +772,44 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
     });
     return map;
   }, [activeComments]);
+
+  const handleCopyCommentLink = async (reelId: string, commentId: string) => {
+    const url = buildMenderDeepLinkUrl('reel', reelId, commentId);
+    try {
+      await navigator.clipboard?.writeText(url);
+    } catch {
+      // ignore clipboard errors
+    }
+    setCopiedCommentId(commentId);
+    showToast('Ссылка на комментарий скопирована');
+    window.setTimeout(() => {
+      setCopiedCommentId(prev => (prev === commentId ? null : prev));
+    }, 1800);
+  };
+
+  useEffect(() => {
+    if (!liveCommentsReel || !highlightedCommentId) return;
+    const pending = peekPendingDeepLink('reel');
+    if (pending && pending.id !== liveCommentsReel.videoId) return;
+    let attempts = 0;
+    const tryScroll = () => {
+      attempts += 1;
+      const el = document.getElementById(`comment-${highlightedCommentId}`);
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clearPendingDeepLink('reel', liveCommentsReel.videoId);
+        clearDeepLinkQueryParams();
+        window.setTimeout(() => {
+          setHighlightedCommentId(prev => (prev === highlightedCommentId ? null : prev));
+        }, 4000);
+        return;
+      }
+      if (attempts < 10) {
+        window.setTimeout(tryScroll, 220);
+      }
+    };
+    window.setTimeout(tryScroll, 120);
+  }, [liveCommentsReel?.videoId, activeComments.length, highlightedCommentId]);
 
   const commentAccess = getCommentAccessResult(
     liveCommentsReel,
@@ -1065,7 +1134,15 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                     firebaseUser?.uid === liveCommentsReel.authorId;
 
                   return (
-                    <div key={com.commentId} className="space-y-2">
+                    <div
+                      key={com.commentId}
+                      id={`comment-${com.commentId}`}
+                      className={`space-y-2 rounded-xl transition-all ${
+                        highlightedCommentId === com.commentId
+                          ? 'ring-2 ring-[#0077FF]/40 bg-[#EBF3FF]/60 p-1.5 -mx-1.5'
+                          : ''
+                      }`}
+                    >
                       <div className="flex items-start gap-2.5">
                         <img
                           src={com.authorAvatar}
@@ -1084,7 +1161,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                           </div>
                           {com.content && (
                             <p className="text-xs text-[#19191A] mt-0.5 whitespace-pre-wrap break-words">
-                              {com.content}
+                              {renderRichText(com.content)}
                             </p>
                           )}
                           {com.mediaUrl && com.mediaType && com.mediaType !== 'none' && (
@@ -1118,6 +1195,19 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                                 Ответить
                               </button>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCommentLink(liveCommentsReel.videoId, com.commentId)}
+                              className="inline-flex items-center gap-1 hover:text-[#0077FF] cursor-pointer"
+                              title="Скопировать ссылку на комментарий"
+                            >
+                              {copiedCommentId === com.commentId ? (
+                                <Check className="w-3 h-3 text-[#16A34A]" />
+                              ) : (
+                                <Link2 className="w-3 h-3" />
+                              )}
+                              <span>{copiedCommentId === com.commentId ? 'Скопировано' : 'Ссылка'}</span>
+                            </button>
                             {canDelete && (
                               <button
                                 type="button"
@@ -1135,7 +1225,15 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                       {replies.length > 0 && (
                         <div className="ml-9 pl-3 border-l-2 border-[#E1E3E6] space-y-2">
                           {replies.map(rep => (
-                            <div key={rep.commentId} className="flex items-start gap-2">
+                            <div
+                              key={rep.commentId}
+                              id={`comment-${rep.commentId}`}
+                              className={`flex items-start gap-2 rounded-lg transition-all ${
+                                highlightedCommentId === rep.commentId
+                                  ? 'ring-2 ring-[#0077FF]/40 bg-[#EBF3FF]/60 p-1 -mx-1'
+                                  : ''
+                              }`}
+                            >
                               <img
                                 src={rep.authorAvatar}
                                 alt={rep.authorName}
@@ -1151,7 +1249,7 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                                 </div>
                                 {rep.content && (
                                   <p className="text-xs text-[#19191A] mt-0.5 break-words">
-                                    {rep.content}
+                                    {renderRichText(rep.content)}
                                   </p>
                                 )}
                                 {rep.mediaUrl && rep.mediaType && rep.mediaType !== 'none' && (
@@ -1165,6 +1263,21 @@ export const ReelsView: React.FC<ReelsViewProps> = ({ onOpenPlaylistModal }) => 
                                     }`}
                                   />
                                 )}
+                                <div className="mt-1 flex items-center gap-3 text-[10px] text-[#818C99]">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyCommentLink(liveCommentsReel.videoId, rep.commentId)}
+                                    className="inline-flex items-center gap-1 hover:text-[#0077FF] cursor-pointer"
+                                    title="Скопировать ссылку на ответ"
+                                  >
+                                    {copiedCommentId === rep.commentId ? (
+                                      <Check className="w-3 h-3 text-[#16A34A]" />
+                                    ) : (
+                                      <Link2 className="w-3 h-3" />
+                                    )}
+                                    <span>{copiedCommentId === rep.commentId ? 'Скопировано' : 'Ссылка'}</span>
+                                  </button>
+                                </div>
                               </div>
                             </div>
                           ))}

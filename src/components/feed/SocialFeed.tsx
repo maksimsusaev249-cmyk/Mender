@@ -29,6 +29,13 @@ import { MediaLightbox } from '../common/MediaLightbox';
 import { ChatEmojiPicker } from '../chats/ChatEmojiPicker';
 import { StickerStudioModal } from '../chats/StickerStudioModal';
 import { renderRichText } from '../../utils/richText';
+import {
+  buildMenderDeepLinkUrl,
+  clearDeepLinkQueryParams,
+  clearPendingDeepLink,
+  parseMenderDeepLinkFromSearch,
+  peekPendingDeepLink,
+} from '../../utils/deepLinks';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import { PullToRefreshBanner } from '../common/PullToRefreshBanner';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
@@ -126,6 +133,7 @@ export const SocialFeed: React.FC = () => {
 
   const jumpToPostOrComment = (postId: string, commentId?: string) => {
     setFeedTab('recommended');
+    setSearchQuery('');
     const targetPost = posts.find(p => p.postId === postId);
     if (commentId || targetPost) {
       setOpenCommentsPostIds(prev => ({ ...prev, [postId]: true }));
@@ -136,28 +144,39 @@ export const SocialFeed: React.FC = () => {
     setHighlightedPostId(postId);
     if (commentId) setHighlightedCommentId(commentId);
 
-    window.setTimeout(() => {
-      const targetEl =
-        (commentId ? document.getElementById(`comment-${commentId}`) : null) ||
-        document.getElementById(`post-${postId}`);
+    let attempts = 0;
+    const maxAttempts = 12;
+    const tryScroll = () => {
+      attempts += 1;
+      const commentEl = commentId ? document.getElementById(`comment-${commentId}`) : null;
+      const postEl = document.getElementById(`post-${postId}`);
+      const targetEl = commentEl || (!commentId ? postEl : null);
       if (targetEl) {
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clearPendingDeepLink('post', postId);
+        clearDeepLinkQueryParams();
+        return;
       }
-    }, 180);
+      if (attempts < maxAttempts) {
+        window.setTimeout(tryScroll, 220);
+      } else if (postEl) {
+        postEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        clearPendingDeepLink('post', postId);
+        clearDeepLinkQueryParams();
+      }
+    };
+    window.setTimeout(tryScroll, 120);
 
     window.setTimeout(() => {
       setHighlightedPostId(prev => (prev === postId ? null : prev));
       if (commentId) {
         setHighlightedCommentId(prev => (prev === commentId ? null : prev));
       }
-    }, 3200);
+    }, 4500);
   };
 
   const handleCopyDeepLink = async (postId: string, commentId?: string) => {
-    const base = typeof window !== 'undefined' ? window.location.origin : '';
-    const url = commentId
-      ? `${base}/?post=${encodeURIComponent(postId)}&comment=${encodeURIComponent(commentId)}`
-      : `${base}/?post=${encodeURIComponent(postId)}`;
+    const url = buildMenderDeepLinkUrl('post', postId, commentId);
     const badgeId = commentId || postId;
     try {
       await navigator.clipboard.writeText(url);
@@ -204,15 +223,14 @@ export const SocialFeed: React.FC = () => {
     };
     window.addEventListener('mender:open-post-link', handlePostLinkEvent);
 
-    try {
-      const sp = new URLSearchParams(window.location.search);
-      const urlPostId = sp.get('post')?.trim();
-      const urlCommentId = sp.get('comment')?.trim() || undefined;
-      if (urlPostId) {
-        jumpToPostOrComment(urlPostId, urlCommentId);
+    const pending = peekPendingDeepLink('post');
+    if (pending) {
+      jumpToPostOrComment(pending.id, pending.commentId);
+    } else {
+      const fromUrl = parseMenderDeepLinkFromSearch(window.location.search);
+      if (fromUrl?.kind === 'post') {
+        jumpToPostOrComment(fromUrl.id, fromUrl.commentId);
       }
-    } catch {
-      // ignore invalid query params
     }
 
     return () => {
