@@ -58,6 +58,7 @@ export interface CallManagerSnapshot {
   availableMics: MediaDeviceInfo[];
   selectedMicId: string;
   callMicError: string | null;
+  callScreenShareError: string | null;
   groupCallParticipants: GroupCallParticipant[];
 }
 
@@ -172,6 +173,7 @@ class MenderCallManager {
     availableMics: [],
     selectedMicId: '',
     callMicError: null,
+    callScreenShareError: null,
     groupCallParticipants: [],
   };
 
@@ -188,11 +190,16 @@ class MenderCallManager {
   private localStream: MediaStream | null = null;
   private cameraStream: MediaStream | null = null;
   private screenStream: MediaStream | null = null;
+  private screenMixAudioCtx: AudioContext | null = null;
+  private screenMixedAudioTrack: MediaStreamTrack | null = null;
   private remoteStream: MediaStream | null = null;
   private callUnsub: (() => void) | null = null;
   private candidatesUnsub: (() => void) | null = null;
   private groupCallUnsubs: Array<() => void> = [];
   private pendingCandidates: RTCIceCandidateInit[] = [];
+  private lastHandledOfferSdp = '';
+  private lastHandledAnswerSdp = '';
+  private pendingRenegotiation = false;
   private iceRestartAttempted = false;
   private reconnectRetryTimer: number | null = null;
   private reconnectAttemptCount = 0;
@@ -451,6 +458,45 @@ class MenderCallManager {
     }
   };
 
+  public clearCallScreenShareError = (): void => {
+    if (this.snapshot.callScreenShareError) {
+      this.updateSnapshot({ callScreenShareError: null }, false);
+    }
+  };
+
+  private teardownScreenAudioMixer(): void {
+    if (this.screenMixedAudioTrack) {
+      try {
+        this.screenMixedAudioTrack.stop();
+      } catch {
+        // ignore
+      }
+      this.screenMixedAudioTrack = null;
+    }
+    if (this.screenMixAudioCtx) {
+      try {
+        void this.screenMixAudioCtx.close();
+      } catch {
+        // ignore
+      }
+      this.screenMixAudioCtx = null;
+    }
+  }
+
+  private getActiveMicAudioTracks(): MediaStreamTrack[] {
+    const mixedId = this.screenMixedAudioTrack?.id;
+    const screenAudioIds = new Set(
+      (this.screenStream?.getAudioTracks() || []).map(t => t.id)
+    );
+    const camTracks = (this.cameraStream?.getAudioTracks() || []).filter(
+      t => t.readyState === 'live' && t.id !== mixedId && !screenAudioIds.has(t.id)
+    );
+    if (camTracks.length > 0) return camTracks;
+    return (this.localStream?.getAudioTracks() || []).filter(
+      t => t.readyState === 'live' && t.id !== mixedId && !screenAudioIds.has(t.id)
+    );
+  }
+
   private resolvePeerInfo(call: CallSession): { peerName: string; peerAvatar: string } {
     const uid = this.runtime.uid;
     const isCaller = Boolean(uid && call.callerId === uid);
@@ -584,6 +630,9 @@ class MenderCallManager {
     this.reconnectAttemptCount = 0;
     this.iceRestartAttempted = false;
     this.pendingCandidates = [];
+    this.lastHandledOfferSdp = '';
+    this.lastHandledAnswerSdp = '';
+    this.pendingRenegotiation = false;
 
     if (this.callUnsub) {
       this.callUnsub();
@@ -602,6 +651,7 @@ class MenderCallManager {
       try {
         this.peerConnection.onconnectionstatechange = null;
         this.peerConnection.oniceconnectionstatechange = null;
+        this.peerConnection.onsignalingstatechange = null;
         this.peerConnection.ontrack = null;
         this.peerConnection.onicecandidate = null;
         this.peerConnection.close();
@@ -610,6 +660,8 @@ class MenderCallManager {
       }
       this.peerConnection = null;
     }
+
+    this.teardownScreenAudioMixer();
 
     if (this.screenStream) {
       this.screenStream.getTracks().forEach(t => {
@@ -650,6 +702,7 @@ class MenderCallManager {
         isAudioAutoplayBlocked: false,
         callConnectedAtMs: 0,
         callMicError: null,
+        callScreenShareError: null,
         groupCallParticipants: [],
       },
       true
@@ -921,32 +974,39 @@ class MenderCallManager {
 
     const anyScreenSharing = Boolean(nextCallerScreen || nextCalleeScreen);
 
-    let nextOfferSdp = call.offerSdp;
-    let nextOfferType = call.offerType;
-    let nextAnswerSdp = call.answerSdp;
-    let nextAnswerType = call.answerType;
-    let nextOfferSenderId = call.offerSenderId || call.callerId;
+    let didRenegotiate = false;
+    let nextOfferSdp = '';
+    let nextOfferType = '';
+    let nextOfferSenderId = '';
 
-    if (
-      options.forceRenegotiate &&
-      pc &&
-      pc.signalingState !== 'closed' &&
-      (pc.signalingState === 'stable' || options.iceRestart)
-    ) {
-      try {
-        const offer = await pc.createOffer({
-          iceRestart: Boolean(options.iceRestart),
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: true,
-        });
-        await pc.setLocalDescription(offer);
-        nextOfferSdp = (offer.sdp || '').slice(0, 30000);
-        nextOfferType = offer.type;
-        nextOfferSenderId = myUid;
-        nextAnswerSdp = '';
-        nextAnswerType = '';
-      } catch {
-        // ignore offer error
+    if (options.forceRenegotiate && pc && pc.signalingState !== 'closed') {
+      if (pc.signalingState === 'stable') {
+        try {
+          const videoTransceiver = pc
+            .getTransceivers()
+            .find(t => t.receiver.track?.kind === 'video' || t.sender.track?.kind === 'video');
+          if (videoTransceiver && videoTransceiver.direction !== 'sendrecv') {
+            videoTransceiver.direction = 'sendrecv';
+          }
+          const offer = await pc.createOffer({
+            iceRestart: Boolean(options.iceRestart),
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: true,
+          });
+          await pc.setLocalDescription(offer);
+          nextOfferSdp = (offer.sdp || '').slice(0, 30000);
+          nextOfferType = offer.type;
+          nextOfferSenderId = myUid;
+          this.lastHandledOfferSdp = nextOfferSdp;
+          this.lastHandledAnswerSdp = '';
+          this.pendingRenegotiation = false;
+          didRenegotiate = true;
+        } catch (err) {
+          console.error('Error creating renegotiation offer:', err);
+          this.pendingRenegotiation = true;
+        }
+      } else {
+        this.pendingRenegotiation = true;
       }
     }
 
@@ -958,13 +1018,16 @@ class MenderCallManager {
       calleeAudioMuted: nextCalleeAudioMuted,
       callerScreenSharing: nextCallerScreen,
       calleeScreenSharing: nextCalleeScreen,
-      offerSenderId: nextOfferSenderId,
-      offerSdp: nextOfferSdp,
-      offerType: nextOfferType,
-      answerSdp: nextAnswerSdp,
-      answerType: nextAnswerType,
       updatedAt: serverTimestamp(),
     };
+
+    if (didRenegotiate && nextOfferSdp) {
+      updatePayload.offerSenderId = nextOfferSenderId;
+      updatePayload.offerSdp = nextOfferSdp;
+      updatePayload.offerType = nextOfferType || 'offer';
+      updatePayload.answerSdp = '';
+      updatePayload.answerType = '';
+    }
 
     if (options.screenSurface) {
       updatePayload.screenShareSurface = options.screenSurface;
@@ -1011,8 +1074,8 @@ class MenderCallManager {
     inboundStream: MediaStream,
     initialOfferSdp: string
   ): void {
-    let lastHandledOfferSdp = initialOfferSdp;
-    let lastHandledAnswerSdp = '';
+    this.lastHandledOfferSdp = initialOfferSdp;
+    this.lastHandledAnswerSdp = '';
 
     this.callUnsub = onSnapshot(
       doc(db, 'calls', callId),
@@ -1044,11 +1107,11 @@ class MenderCallManager {
 
         if (
           data.offerSdp &&
-          data.offerSdp !== lastHandledOfferSdp &&
+          data.offerSdp !== this.lastHandledOfferSdp &&
           offerSender !== myUid &&
           !data.answerSdp
         ) {
-          lastHandledOfferSdp = data.offerSdp;
+          this.lastHandledOfferSdp = data.offerSdp;
           try {
             if (pc.signalingState !== 'stable') {
               await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
@@ -1069,21 +1132,12 @@ class MenderCallManager {
 
             const newAnswer = await pc.createAnswer();
             await pc.setLocalDescription(newAnswer);
-            lastHandledAnswerSdp = newAnswer.sdp || '';
+            this.lastHandledAnswerSdp = newAnswer.sdp || '';
 
             this.syncRemoteStreamFromPc(pc, inboundStream);
 
+            // Answer-only update so unrelated mute/video/screen flags toggled concurrently are never overwritten
             await updateDoc(doc(db, 'calls', callId), {
-              isScreenSharing: data.isScreenSharing,
-              callerVideoEnabled: data.callerVideoEnabled ?? false,
-              calleeVideoEnabled: data.calleeVideoEnabled ?? false,
-              callerAudioMuted: data.callerAudioMuted ?? false,
-              calleeAudioMuted: data.calleeAudioMuted ?? false,
-              callerScreenSharing: data.callerScreenSharing ?? false,
-              calleeScreenSharing: data.calleeScreenSharing ?? false,
-              offerSenderId: offerSender,
-              offerSdp: data.offerSdp,
-              offerType: data.offerType,
               answerSdp: (newAnswer.sdp || '').slice(0, 30000),
               answerType: newAnswer.type,
               updatedAt: serverTimestamp(),
@@ -1095,11 +1149,11 @@ class MenderCallManager {
 
         if (
           data.answerSdp &&
-          data.answerSdp !== lastHandledAnswerSdp &&
+          data.answerSdp !== this.lastHandledAnswerSdp &&
           offerSender === myUid &&
           pc.signalingState === 'have-local-offer'
         ) {
-          lastHandledAnswerSdp = data.answerSdp;
+          this.lastHandledAnswerSdp = data.answerSdp;
           try {
             await pc.setRemoteDescription(
               new RTCSessionDescription({ type: 'answer', sdp: data.answerSdp })
@@ -1144,6 +1198,18 @@ class MenderCallManager {
       },
       () => {}
     );
+
+    pc.onsignalingstatechange = () => {
+      if (pc.signalingState === 'stable') {
+        this.syncRemoteStreamFromPc(pc, inboundStream);
+        if (this.pendingRenegotiation && this.snapshot.activeCall?.status === 'connected') {
+          this.pendingRenegotiation = false;
+          void this.updateCallSignalingState(this.snapshot.activeCall, {
+            forceRenegotiate: true,
+          });
+        }
+      }
+    };
 
     const syncConnectionState = () => {
       const cState = pc.connectionState || pc.iceConnectionState;
@@ -1662,24 +1728,37 @@ class MenderCallManager {
     const pc = this.peerConnection;
     const currentCall = this.snapshot.activeCall;
 
-    const allLocalAudioTracks = [
-      ...(this.localStream?.getAudioTracks() || []),
-      ...(this.cameraStream?.getAudioTracks() || []),
-      ...(this.screenStream?.getAudioTracks() || []),
-    ];
+    const hasLiveScreenMixer =
+      Boolean(this.screenMixedAudioTrack) &&
+      this.screenMixedAudioTrack?.readyState === 'live';
+
+    const micAudioTracks = this.getActiveMicAudioTracks();
+    const allLocalAudioTracks = hasLiveScreenMixer
+      ? micAudioTracks
+      : [
+          ...(this.localStream?.getAudioTracks() || []),
+          ...(this.cameraStream?.getAudioTracks() || []),
+          ...(this.screenStream?.getAudioTracks() || []),
+        ];
 
     allLocalAudioTracks.forEach(track => {
       track.enabled = !targetMuted;
     });
 
     if (pc) {
-      pc.getSenders().forEach(sender => {
-        if (sender.track && sender.track.kind === 'audio') {
-          sender.track.enabled = !targetMuted;
-        }
-      });
+      if (hasLiveScreenMixer && this.screenMixedAudioTrack) {
+        this.screenMixedAudioTrack.enabled = true;
+      } else {
+        pc.getSenders().forEach(sender => {
+          if (sender.track && sender.track.kind === 'audio') {
+            sender.track.enabled = !targetMuted;
+          }
+        });
+      }
 
-      const primaryAudioTrack = allLocalAudioTracks.find(t => t.readyState === 'live') || null;
+      const primaryAudioTrack = hasLiveScreenMixer
+        ? this.screenMixedAudioTrack
+        : allLocalAudioTracks.find(t => t.readyState === 'live') || null;
       const audioSender = pc.getSenders().find(s => s.track?.kind === 'audio');
       if (
         !targetMuted &&
@@ -1776,8 +1855,7 @@ class MenderCallManager {
       const newVideoTrack = camVideoOnly.getVideoTracks()[0];
       if (!newVideoTrack) return;
 
-      const existingAudioTracks =
-        this.cameraStream?.getAudioTracks() || this.localStream?.getAudioTracks() || [];
+      const existingAudioTracks = this.getActiveMicAudioTracks();
       const updatedCameraStream = new MediaStream([...existingAudioTracks, newVideoTrack]);
       this.cameraStream = updatedCameraStream;
 
@@ -1818,8 +1896,7 @@ class MenderCallManager {
         const fallbackStream = await this.acquireMediaStreamSafe(true, this.snapshot.cameraFacingMode);
         const newVideoTrack = fallbackStream.getVideoTracks()[0];
         if (!newVideoTrack) return;
-        const existingAudioTracks =
-          this.cameraStream?.getAudioTracks() || this.localStream?.getAudioTracks() || [];
+        const existingAudioTracks = this.getActiveMicAudioTracks();
         if (existingAudioTracks.length > 0) {
           fallbackStream.getAudioTracks().forEach(t => t.stop());
         }
@@ -1933,8 +2010,7 @@ class MenderCallManager {
         });
       }
 
-      const existingAudioTracks =
-        this.cameraStream?.getAudioTracks() || this.localStream?.getAudioTracks() || [];
+      const existingAudioTracks = this.getActiveMicAudioTracks();
       const updatedCameraStream = new MediaStream([...existingAudioTracks, newVideoTrack]);
       this.cameraStream = updatedCameraStream;
       patch.localCameraStream = updatedCameraStream;
@@ -2165,6 +2241,8 @@ class MenderCallManager {
     const currentCall = this.snapshot.activeCall;
     const pc = this.peerConnection;
 
+    this.teardownScreenAudioMixer();
+
     if (this.screenStream) {
       this.screenStream.getTracks().forEach(t => {
         t.onended = null;
@@ -2177,8 +2255,13 @@ class MenderCallManager {
       ? this.cameraStream?.getVideoTracks().find(t => t.readyState === 'live') || null
       : null;
 
-    const audioTracks =
-      this.cameraStream?.getAudioTracks() || this.localStream?.getAudioTracks() || [];
+    const audioTracks = this.getActiveMicAudioTracks();
+    const restoredAudioTrack = audioTracks[0] || null;
+    if (restoredAudioTrack) {
+      restoredAudioTrack.enabled = !this.snapshot.isAudioMuted;
+    }
+
+    let needsRenegotiation = false;
 
     if (camVideoTrack) {
       const restoredStream = new MediaStream([...audioTracks, camVideoTrack]);
@@ -2186,10 +2269,18 @@ class MenderCallManager {
       this.updateSnapshot({
         localScreenStream: null,
         isScreenSharing: false,
+        callScreenShareError: null,
         localStream: restoredStream,
       });
       if (pc) {
-        await this.setOutgoingVideoTrack(pc, camVideoTrack, restoredStream);
+        if (restoredAudioTrack) {
+          needsRenegotiation =
+            (await this.setOutgoingAudioTrack(pc, restoredAudioTrack, restoredStream)) ||
+            needsRenegotiation;
+        }
+        needsRenegotiation =
+          (await this.setOutgoingVideoTrack(pc, camVideoTrack, restoredStream)) ||
+          needsRenegotiation;
       }
     } else {
       const audioOnlyStream = new MediaStream([...audioTracks]);
@@ -2197,16 +2288,23 @@ class MenderCallManager {
       this.updateSnapshot({
         localScreenStream: null,
         isScreenSharing: false,
+        callScreenShareError: null,
         localStream: audioOnlyStream,
       });
       if (pc) {
-        await this.setOutgoingVideoTrack(pc, null);
+        if (restoredAudioTrack) {
+          needsRenegotiation =
+            (await this.setOutgoingAudioTrack(pc, restoredAudioTrack, audioOnlyStream)) ||
+            needsRenegotiation;
+        }
+        needsRenegotiation =
+          (await this.setOutgoingVideoTrack(pc, null)) || needsRenegotiation;
       }
     }
 
     if (currentCall) {
       await this.updateCallSignalingState(currentCall, {
-        forceRenegotiate: true,
+        forceRenegotiate: currentCall.status === 'connected' || needsRenegotiation,
         screenSharing: false,
         videoEnabled: Boolean(camVideoTrack),
       });
@@ -2217,51 +2315,175 @@ class MenderCallManager {
     const currentCall = this.snapshot.activeCall;
     if (!currentCall) return false;
     const pc = this.peerConnection;
+    this.updateSnapshot({ callScreenShareError: null }, false);
 
-    try {
-      if (!navigator.mediaDevices?.getDisplayMedia) return false;
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      this.updateSnapshot(
+        {
+          callScreenShareError:
+            'Демонстрация экрана не поддерживается в этом браузере или Android WebView. Используйте Chrome/Edge на компьютере или Mender Desktop.',
+        },
+        false
+      );
+      return false;
+    }
 
-      const targetWidth = options?.resolution === '720p' ? 1280 : 1920;
-      const targetHeight = options?.resolution === '720p' ? 720 : 1080;
-      const targetFps = options?.fps || 30;
-      const surface = options?.surface || 'monitor';
+    const targetWidth = options?.resolution === '720p' ? 1280 : 1920;
+    const targetHeight = options?.resolution === '720p' ? 720 : 1080;
+    const targetFps = options?.fps || 30;
+    const surface = options?.surface || 'monitor';
+    const wantSystemAudio = options?.includeSystemAudio !== false;
 
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+    const attempts: DisplayMediaStreamOptions[] = [
+      {
         video: {
           displaySurface: surface,
           width: { ideal: targetWidth, max: 1920 },
           height: { ideal: targetHeight, max: 1080 },
           frameRate: { ideal: targetFps, max: 60 },
         } as MediaTrackConstraints,
-        audio: options?.includeSystemAudio !== false,
-      });
-      const screenTrack = displayStream.getVideoTracks()[0];
-      if (!screenTrack) return false;
+        audio: wantSystemAudio,
+      },
+      {
+        video: {
+          width: { ideal: targetWidth },
+          height: { ideal: targetHeight },
+          frameRate: { ideal: targetFps },
+        },
+        audio: wantSystemAudio,
+      },
+    ];
+    attempts.push({ video: true, audio: false });
 
-      if ('contentHint' in screenTrack) {
-        try {
-          screenTrack.contentHint = targetFps >= 60 ? 'motion' : 'detail';
-        } catch {
-          // ignore
+    let displayStream: MediaStream | null = null;
+    let lastError: any = null;
+
+    for (const constraints of attempts) {
+      try {
+        displayStream = await navigator.mediaDevices.getDisplayMedia(constraints);
+        break;
+      } catch (err: any) {
+        lastError = err;
+        const name = String(err?.name || '');
+        // User explicitly cancelled the picker — do not re-open the prompt
+        if (name === 'NotAllowedError' || name === 'AbortError') {
+          break;
         }
       }
+    }
 
-      if (this.screenStream) {
-        this.screenStream.getTracks().forEach(t => {
-          t.onended = null;
-          t.stop();
-        });
+    if (!displayStream) {
+      const errName = String(lastError?.name || '');
+      if (errName === 'NotAllowedError' || errName === 'AbortError') {
+        // Cancelled or denied by user/system
+        this.updateSnapshot(
+          {
+            callScreenShareError:
+              errName === 'NotAllowedError'
+                ? 'Доступ к экрану не предоставлен. Разрешите показ экрана и попробуйте снова.'
+                : null,
+          },
+          false
+        );
+      } else {
+        this.updateSnapshot(
+          {
+            callScreenShareError:
+              errName === 'NotFoundError'
+                ? 'Не найден экран или окно для демонстрации.'
+                : errName === 'NotReadableError' || errName === 'TrackStartError'
+                ? 'Не удалось захватить экран — возможно, его использует другое приложение.'
+                : 'Не удалось запустить демонстрацию экрана. Попробуйте выбрать другой режим (Весь экран / Окно / Вкладка).',
+          },
+          false
+        );
       }
+      return false;
+    }
 
-      this.screenStream = displayStream;
+    const screenTrack = displayStream.getVideoTracks()[0];
+    if (!screenTrack) {
+      displayStream.getTracks().forEach(t => t.stop());
+      this.updateSnapshot(
+        { callScreenShareError: 'Выбранный источник не передаёт видеопоток.' },
+        false
+      );
+      return false;
+    }
 
-      const micAudioTracks =
-        this.cameraStream?.getAudioTracks() || this.localStream?.getAudioTracks() || [];
-      const combinedStream = new MediaStream([...micAudioTracks, screenTrack]);
-      this.localStream = combinedStream;
+    if ('contentHint' in screenTrack) {
+      try {
+        screenTrack.contentHint = targetFps >= 60 ? 'motion' : 'detail';
+      } catch {
+        // ignore
+      }
+    }
 
+    // Stop previous screen share tracks only after the new source is successfully acquired
+    this.teardownScreenAudioMixer();
+    if (this.screenStream) {
+      this.screenStream.getTracks().forEach(t => {
+        t.onended = null;
+        t.stop();
+      });
+    }
+
+    this.screenStream = displayStream;
+
+    const micAudioTracks = this.getActiveMicAudioTracks();
+    const systemAudioTracks = wantSystemAudio
+      ? displayStream.getAudioTracks().filter(t => t.readyState === 'live')
+      : [];
+
+    let outgoingAudioTrack: MediaStreamTrack | null = micAudioTracks[0] || null;
+
+    if (systemAudioTracks.length > 0) {
+      try {
+        const AudioCtx =
+          window.AudioContext ||
+          (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const mixCtx = new AudioCtx();
+        const dest = mixCtx.createMediaStreamDestination();
+        if (micAudioTracks.length > 0) {
+          const micSource = mixCtx.createMediaStreamSource(new MediaStream([micAudioTracks[0]]));
+          micSource.connect(dest);
+        }
+        const sysSource = mixCtx.createMediaStreamSource(new MediaStream([systemAudioTracks[0]]));
+        sysSource.connect(dest);
+        const mixedTrack = dest.stream.getAudioTracks()[0] || null;
+        if (mixedTrack) {
+          this.screenMixAudioCtx = mixCtx;
+          this.screenMixedAudioTrack = mixedTrack;
+          outgoingAudioTrack = mixedTrack;
+          if (mixCtx.state === 'suspended') {
+            mixCtx.resume().catch(() => {});
+          }
+        } else {
+          void mixCtx.close().catch(() => {});
+        }
+      } catch {
+        // Graceful fallback: keep microphone audio active
+        outgoingAudioTrack = micAudioTracks[0] || systemAudioTracks[0] || null;
+      }
+    }
+
+    const combinedStream = new MediaStream([
+      ...(outgoingAudioTrack ? [outgoingAudioTrack] : []),
+      screenTrack,
+    ]);
+    this.localStream = combinedStream;
+
+    try {
+      let needsRenegotiation = false;
       if (pc) {
-        await this.setOutgoingVideoTrack(pc, screenTrack, combinedStream);
+        needsRenegotiation =
+          (await this.setOutgoingVideoTrack(pc, screenTrack, combinedStream)) ||
+          needsRenegotiation;
+        if (outgoingAudioTrack) {
+          needsRenegotiation =
+            (await this.setOutgoingAudioTrack(pc, outgoingAudioTrack, combinedStream)) ||
+            needsRenegotiation;
+        }
       }
 
       screenTrack.onended = () => {
@@ -2272,16 +2494,29 @@ class MenderCallManager {
         localScreenStream: displayStream,
         localStream: combinedStream,
         isScreenSharing: true,
+        callScreenShareError: null,
       });
 
       await this.updateCallSignalingState(currentCall, {
-        forceRenegotiate: true,
+        forceRenegotiate: currentCall.status === 'connected' || needsRenegotiation,
         screenSharing: true,
         screenSurface: surface,
       });
 
       return true;
-    } catch {
+    } catch (err) {
+      console.error('Error applying screen share track:', err);
+      this.teardownScreenAudioMixer();
+      displayStream.getTracks().forEach(t => {
+        t.onended = null;
+        t.stop();
+      });
+      this.screenStream = null;
+      this.updateSnapshot({
+        localScreenStream: null,
+        isScreenSharing: false,
+        callScreenShareError: 'Не удалось передать поток экрана собеседнику. Попробуйте ещё раз.',
+      });
       return false;
     }
   };

@@ -355,6 +355,8 @@ interface ChatContextType {
   availableMics: MediaDeviceInfo[];
   selectedMicId: string;
   callMicError: string | null;
+  callScreenShareError: string | null;
+  clearCallScreenShareError: () => void;
   groupCallParticipants: GroupCallParticipant[];
   // Offline & Sync state
   isOnline: boolean;
@@ -598,8 +600,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     availableMics,
     selectedMicId,
     callMicError,
+    callScreenShareError,
     groupCallParticipants,
   } = callSnap;
+  const clearCallScreenShareError = callManager.clearCallScreenShareError;
   const setIsCallMinimized = callManager.setIsCallMinimized;
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [callHistory, setCallHistory] = useState<CallSession[]>([]);
@@ -8213,6 +8217,8 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         availableMics,
         selectedMicId,
         callMicError,
+        callScreenShareError,
+        clearCallScreenShareError,
         groupCallParticipants,
         isOnline,
         isCheckingNetwork,

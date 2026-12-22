@@ -908,14 +908,25 @@ function configurePermissionsAndScreenCapture() {
     });
 
     if (typeof s.setDisplayMediaRequestHandler === 'function') {
-      s.setDisplayMediaRequestHandler(async (_request, callback) => {
+      s.setDisplayMediaRequestHandler(async (request, callback) => {
         try {
           const sources = await desktopCapturer.getSources({ types: ['screen', 'window'] });
-          if (sources.length > 0) {
-            callback({ video: sources[0], audio: 'loopback' });
-          } else {
+          if (sources.length === 0) {
             callback({});
+            return;
           }
+          const primarySource =
+            sources.find(src => String(src.id || '').startsWith('screen:')) || sources[0];
+          const wantsAudio = Boolean(request?.audioRequested);
+          if (wantsAudio) {
+            try {
+              callback({ video: primarySource, audio: 'loopback' });
+              return;
+            } catch {
+              // Fall back to video-only if loopback audio is unsupported
+            }
+          }
+          callback({ video: primarySource });
         } catch {
           callback({});
         }
