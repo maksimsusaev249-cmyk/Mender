@@ -37,6 +37,7 @@ interface MenderCallServicePlugin {
     callType: 'audio' | 'video';
     statusText: string;
     isMuted: boolean;
+    isVideoMuted?: boolean;
     isSpeakerOn: boolean;
     startedAtMs: number;
   }): Promise<{ started?: boolean }>;
@@ -45,6 +46,7 @@ interface MenderCallServicePlugin {
     callType?: 'audio' | 'video';
     statusText?: string;
     isMuted?: boolean;
+    isVideoMuted?: boolean;
     isSpeakerOn?: boolean;
     startedAtMs?: number;
   }): Promise<void>;
@@ -243,6 +245,7 @@ export async function syncBackgroundCallPlatforms(
           callType: payload.callType,
           statusText: payload.statusText,
           isMuted: payload.isAudioMuted,
+          isVideoMuted: payload.isVideoMuted,
           isSpeakerOn: payload.isSpeakerOn,
           startedAtMs: payload.startedAtMs,
         });
@@ -252,6 +255,7 @@ export async function syncBackgroundCallPlatforms(
           callType: payload.callType,
           statusText: payload.statusText,
           isMuted: payload.isAudioMuted,
+          isVideoMuted: payload.isVideoMuted,
           isSpeakerOn: payload.isSpeakerOn,
           startedAtMs: payload.startedAtMs,
         });

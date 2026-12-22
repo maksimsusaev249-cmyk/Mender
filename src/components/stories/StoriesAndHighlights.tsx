@@ -49,44 +49,6 @@ import type {
 } from '../../types';
 import { MenderPlusBadge } from '../common/MenderPlusBadge';
 
-function readFileAsDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result || ''));
-    reader.onerror = () => reject(new Error('Не удалось прочитать файл'));
-    reader.readAsDataURL(file);
-  });
-}
-
-async function compressImageDataUrl(file: File, maxBytes = 600_000): Promise<string> {
-  const raw = await readFileAsDataUrl(file);
-  if (raw.length <= maxBytes) return raw;
-  return new Promise(resolve => {
-    const img = new Image();
-    img.onload = () => {
-      const maxDim = 1080;
-      let { width, height } = img;
-      if (width > maxDim || height > maxDim) {
-        const ratio = Math.min(maxDim / width, maxDim / height);
-        width = Math.round(width * ratio);
-        height = Math.round(height * ratio);
-      }
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        resolve(raw.slice(0, maxBytes));
-        return;
-      }
-      ctx.drawImage(img, 0, 0, width, height);
-      resolve(canvas.toDataURL('image/jpeg', 0.78));
-    };
-    img.onerror = () => resolve(raw);
-    img.src = raw;
-  });
-}
-
 function useResolvedMediaSrc(rawUrl?: string | null): string {
   const [resolved, setResolved] = useState<string>(() => getSyncCachedMediaUrl(rawUrl));
 
@@ -499,8 +461,13 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
       setErrorMsg('Выберите видео/фото или вставьте ссылку на медиа.');
       return;
     }
-    if (isIdbUrl(mediaUrl.trim())) {
-      setErrorMsg('Нельзя публиковать локальную ссылку idb://. Загрузите файл в Firebase Storage.');
+    const trimmedStoryUrl = mediaUrl.trim();
+    if (
+      isIdbUrl(trimmedStoryUrl) ||
+      trimmedStoryUrl.startsWith('blob:') ||
+      trimmedStoryUrl.startsWith('data:video/')
+    ) {
+      setErrorMsg('Нельзя публиковать локальную ссылку. Загрузите файл в Firebase Storage.');
       return;
     }
     setSubmitting(true);
@@ -943,6 +910,8 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
   const [newItemCaption, setNewItemCaption] = useState('');
   const [saving, setSaving] = useState(false);
   const [uploadingItemPct, setUploadingItemPct] = useState<number | null>(null);
+  const [pendingCoverFile, setPendingCoverFile] = useState<File | null>(null);
+  const [pendingItemFiles, setPendingItemFiles] = useState<Array<{ file: File; caption: string; mediaType: 'image' | 'video' }>>([]);
   const [err, setErr] = useState<string | null>(null);
 
   const [viewingHighlight, setViewingHighlight] = useState<StoryHighlight | null>(null);
@@ -977,6 +946,104 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
   useEffect(() => {
     void loadHighlights();
   }, [loadHighlights]);
+
+  // Register offline queue processor for Highlight («Актуальное») media uploads
+  useEffect(() => {
+    if (!profile?.uid) return;
+    const myUid = profile.uid;
+    registerVideoUploadProcessor('highlight_item', async (item, helpers) => {
+      const m = item.metadata as {
+        highlightId?: string;
+        ownerType?: StoryOwnerType;
+        ownerId?: string;
+        title?: string;
+        coverUrl?: string;
+        items?: StoryHighlightItem[];
+        caption?: string;
+        mediaType?: 'image' | 'video';
+        role?: 'cover' | 'item';
+        extraItems?: Array<{ blob: Blob; name: string; type: string; caption: string }>;
+      };
+      const uploadedPrimary = await uploadUnrestrictedMediaWithProgress(
+        new File([item.fileBlob], item.fileName, { type: item.mimeType || undefined }),
+        myUid,
+        'highlights',
+        pct => void helpers.setProgress(Math.round(pct * 0.7))
+      );
+      if (!isCloudHttpUrl(uploadedPrimary.url)) {
+        throw new StorageUploadError(
+          'Firebase Storage не вернул облачный URL для подборки «Актуальное».',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+
+      let nextCoverUrl = (m.coverUrl || '').trim();
+      const nextItems: StoryHighlightItem[] = Array.isArray(m.items) ? [...m.items] : [];
+
+      if (m.role === 'cover') {
+        nextCoverUrl = uploadedPrimary.url;
+      } else {
+        nextItems.push({
+          storyId: `hl_item_${Date.now().toString(36)}_q0`,
+          mediaType: uploadedPrimary.mediaType,
+          mediaUrl: uploadedPrimary.url,
+          caption: (m.caption || '').trim(),
+          createdAtMs: Date.now(),
+        });
+      }
+
+      if (Array.isArray(m.extraItems)) {
+        for (let idx = 0; idx < m.extraItems.length; idx += 1) {
+          const ex = m.extraItems[idx];
+          const exFile = new File([ex.blob], ex.name || `hl_${idx}`, { type: ex.type || undefined });
+          const exUploaded = await uploadUnrestrictedMediaWithProgress(
+            exFile,
+            myUid,
+            'highlights',
+            pct => void helpers.setProgress(70 + Math.round(((idx + pct / 100) / m.extraItems!.length) * 28))
+          );
+          if (!isCloudHttpUrl(exUploaded.url)) {
+            throw new StorageUploadError(
+              'Не удалось загрузить файл подборки в Firebase Storage.',
+              'unknown',
+              true,
+              'no_cloud_url'
+            );
+          }
+          nextItems.push({
+            storyId: `hl_item_${Date.now().toString(36)}_q${idx + 1}`,
+            mediaType: exUploaded.mediaType,
+            mediaUrl: exUploaded.url,
+            caption: (ex.caption || '').trim(),
+            createdAtMs: Date.now() + idx + 1,
+          });
+        }
+      }
+
+      const headers = await getSyncAuthHeader();
+      const res = await fetch(resolveApiUrl('/api/mender-plus/highlights/save'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          highlightId: m.highlightId,
+          ownerType: m.ownerType || ownerType,
+          ownerId: m.ownerId || ownerId,
+          title: (m.title || item.title || 'Актуальное').slice(0, 60),
+          coverUrl: nextCoverUrl,
+          items: nextItems,
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Не удалось сохранить подборку из очереди');
+      }
+      void loadHighlights();
+      return { remoteUrl: uploadedPrimary.url };
+    });
+    void flushVideoUploadQueue(myUid);
+  }, [profile?.uid, ownerType, ownerId, getSyncAuthHeader, loadHighlights]);
 
   // Non-destructive legacy idb:// highlight migration
   useEffect(() => {
@@ -1035,6 +1102,8 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     setTitleInput('');
     setCoverUrlInput('');
     setItemsInput([]);
+    setPendingCoverFile(null);
+    setPendingItemFiles([]);
     setShowEditor(true);
   };
 
@@ -1044,6 +1113,8 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     setTitleInput(hl.title);
     setCoverUrlInput(hl.coverUrl);
     setItemsInput(hl.items || []);
+    setPendingCoverFile(null);
+    setPendingItemFiles([]);
     setShowEditor(true);
   };
 
@@ -1052,16 +1123,42 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     e.target.value = '';
     if (!file) return;
     setErr(null);
+
+    if (!(await isNetworkOnlineNow())) {
+      setPendingCoverFile(file);
+      setCoverUrlInput('');
+      setErr('Нет интернета. Обложка сохранится в очередь и загрузится в облако при появлении сети.');
+      return;
+    }
+
+    setUploadingItemPct(5);
     try {
-      const url = await compressImageDataUrl(file, 450_000);
-      setCoverUrlInput(url);
-    } catch {
       const uploaded = await uploadUnrestrictedMediaWithProgress(
         file,
         profile?.uid || ownerId || 'user',
-        'highlights'
+        'highlights',
+        pct => setUploadingItemPct(pct)
       );
+      if (!isCloudHttpUrl(uploaded.url)) {
+        throw new StorageUploadError(
+          'Firebase Storage не вернул облачный URL для обложки.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+      setPendingCoverFile(null);
       setCoverUrlInput(uploaded.url);
+    } catch (uploadErr: any) {
+      if (uploadErr instanceof StorageUploadError && (uploadErr.code === 'offline' || uploadErr.retryable)) {
+        setPendingCoverFile(file);
+        setCoverUrlInput('');
+        setErr('Нет стабильного соединения. Обложка будет загружена в облако при сохранении после появления сети.');
+      } else {
+        setErr(uploadErr?.message || 'Не удалось загрузить обложку в Firebase Storage');
+      }
+    } finally {
+      setUploadingItemPct(null);
     }
   };
 
@@ -1070,45 +1167,94 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     e.target.value = '';
     if (files.length === 0) return;
     setErr(null);
+
+    if (!(await isNetworkOnlineNow())) {
+      const queuedMeta = files.map(file => ({
+        file,
+        caption: newItemCaption.trim(),
+        mediaType: (file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name)
+          ? 'video'
+          : 'image') as 'image' | 'video',
+      }));
+      setPendingItemFiles(prev => [...prev, ...queuedMeta]);
+      setNewItemCaption('');
+      setErr(`Нет интернета. Файлы (${files.length}) добавлены в очередь — нажмите «Сохранить», чтобы загрузить их при появлении сети.`);
+      return;
+    }
+
     setUploadingItemPct(5);
+    const failedOffline: Array<{ file: File; caption: string; mediaType: 'image' | 'video' }> = [];
     try {
       const addedItems: StoryHighlightItem[] = [];
       for (let idx = 0; idx < files.length; idx += 1) {
         const file = files[idx];
-        const uploaded = await uploadUnrestrictedMediaWithProgress(
-          file,
-          profile?.uid || ownerId || 'user',
-          'highlights',
-          pct => {
-            const overall = Math.round(((idx + pct / 100) / files.length) * 100);
-            setUploadingItemPct(overall);
+        const isVid = file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name);
+        try {
+          const uploaded = await uploadUnrestrictedMediaWithProgress(
+            file,
+            profile?.uid || ownerId || 'user',
+            'highlights',
+            pct => {
+              const overall = Math.round(((idx + pct / 100) / files.length) * 100);
+              setUploadingItemPct(overall);
+            }
+          );
+          if (!isCloudHttpUrl(uploaded.url)) {
+            throw new StorageUploadError(
+              'Firebase Storage не вернул облачный URL для файла.',
+              'unknown',
+              true,
+              'no_cloud_url'
+            );
           }
-        );
-        addedItems.push({
-          storyId: `hl_item_${Date.now().toString(36)}_${idx}`,
-          mediaType: uploaded.mediaType,
-          mediaUrl: uploaded.url,
-          caption: newItemCaption.trim(),
-          createdAtMs: Date.now() + idx,
-        });
+          addedItems.push({
+            storyId: `hl_item_${Date.now().toString(36)}_${idx}`,
+            mediaType: uploaded.mediaType,
+            mediaUrl: uploaded.url,
+            caption: newItemCaption.trim(),
+            createdAtMs: Date.now() + idx,
+          });
+        } catch (fileErr: any) {
+          if (fileErr instanceof StorageUploadError && (fileErr.code === 'offline' || fileErr.retryable)) {
+            failedOffline.push({
+              file,
+              caption: newItemCaption.trim(),
+              mediaType: isVid ? 'video' : 'image',
+            });
+          } else {
+            throw fileErr;
+          }
+        }
       }
-      setItemsInput(prev => [...prev, ...addedItems]);
+      if (addedItems.length > 0) {
+        setItemsInput(prev => [...prev, ...addedItems]);
+      }
+      if (failedOffline.length > 0) {
+        setPendingItemFiles(prev => [...prev, ...failedOffline]);
+        setErr(`Часть файлов (${failedOffline.length}) не загружена из-за сети. Нажмите «Сохранить», чтобы поставить их в очередь.`);
+      }
       setNewItemCaption('');
     } catch (uploadErr: any) {
-      setErr(uploadErr?.message || 'Не удалось обработать выбранный файл');
+      setErr(uploadErr?.message || 'Не удалось загрузить файл в Firebase Storage');
     } finally {
       setUploadingItemPct(null);
     }
   };
 
   const handleAddItemByUrl = () => {
-    if (!newItemUrl.trim()) return;
+    const trimmed = newItemUrl.trim();
+    if (!trimmed) return;
+    if (isIdbUrl(trimmed) || trimmed.startsWith('blob:') || trimmed.startsWith('data:video/')) {
+      setErr('Нельзя добавлять локальные ссылки (idb://, blob:, data:video/). Загрузите файл в Firebase Storage или укажите https:// ссылку.');
+      return;
+    }
+    setErr(null);
     setItemsInput(prev => [
       ...prev,
       {
         storyId: `hl_item_${Date.now().toString(36)}`,
         mediaType: newItemType,
-        mediaUrl: newItemUrl.trim(),
+        mediaUrl: trimmed,
         caption: newItemCaption.trim(),
         createdAtMs: Date.now(),
       },
@@ -1123,6 +1269,81 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
       setErr('Укажите название подборки');
       return;
     }
+
+    const legacyUrls = new Set<string>();
+    if (editingHighlight) {
+      if (isIdbUrl(editingHighlight.coverUrl)) legacyUrls.add(editingHighlight.coverUrl);
+      for (const it of editingHighlight.items || []) {
+        if (isIdbUrl(it.mediaUrl)) legacyUrls.add(it.mediaUrl);
+      }
+    }
+
+    const trimmedCover = coverUrlInput.trim();
+    if (
+      (isIdbUrl(trimmedCover) && !legacyUrls.has(trimmedCover)) ||
+      trimmedCover.startsWith('blob:') ||
+      trimmedCover.startsWith('data:video/')
+    ) {
+      setErr('Нельзя сохранять локальную ссылку для обложки. Загрузите файл в Firebase Storage.');
+      return;
+    }
+    const invalidNewItem = itemsInput.some(
+      it =>
+        (isIdbUrl(it.mediaUrl) && !legacyUrls.has(it.mediaUrl)) ||
+        it.mediaUrl.startsWith('blob:') ||
+        it.mediaUrl.startsWith('data:video/')
+    );
+    if (invalidNewItem) {
+      setErr('Нельзя сохранять локальные ссылки (idb://, blob:) в «Актуальное». Дождитесь загрузки в Firebase Storage.');
+      return;
+    }
+
+    // Queue offline files instead of publishing incomplete/local highlight
+    if (pendingCoverFile || pendingItemFiles.length > 0) {
+      setSaving(true);
+      setErr(null);
+      try {
+        const primaryFile = pendingCoverFile || pendingItemFiles[0].file;
+        const primaryRole: 'cover' | 'item' = pendingCoverFile ? 'cover' : 'item';
+        const extraQueueItems = (pendingCoverFile ? pendingItemFiles : pendingItemFiles.slice(1)).map(
+          it => ({
+            blob: it.file,
+            name: it.file.name,
+            type: it.file.type || (it.mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+            caption: it.caption,
+          })
+        );
+        await enqueueVideoUpload({
+          uid: profile?.uid || ownerId || 'user',
+          kind: 'highlight_item',
+          title: titleInput.trim(),
+          fileBlob: primaryFile,
+          fileName: primaryFile.name,
+          mimeType: primaryFile.type || 'video/mp4',
+          lastError: 'Ожидает подключения к интернету…',
+          metadata: {
+            highlightId: editingHighlight?.highlightId,
+            ownerType,
+            ownerId,
+            title: titleInput.trim(),
+            coverUrl: trimmedCover,
+            items: itemsInput,
+            role: primaryRole,
+            caption: pendingCoverFile ? '' : pendingItemFiles[0]?.caption || '',
+            extraItems: extraQueueItems,
+          },
+        });
+        setPendingCoverFile(null);
+        setPendingItemFiles([]);
+        setErr('Подборка сохранена в очередь загрузки и опубликуется автоматически после восстановления сети.');
+      } catch (qErr: any) {
+        setErr(qErr?.message || 'Не удалось сохранить подборку в очередь');
+      } finally {
+        setSaving(false);
+      }
+      return;
+    }
+
     setSaving(true);
     setErr(null);
     try {
@@ -1138,7 +1359,7 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
           ownerType,
           ownerId,
           title: titleInput.trim(),
-          coverUrl: coverUrlInput.trim(),
+          coverUrl: trimmedCover,
           items: itemsInput,
         }),
       });
@@ -1581,6 +1802,18 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                   </>
                 )}
               </label>
+
+              {(pendingCoverFile || pendingItemFiles.length > 0) && (
+                <div className="text-[11px] text-amber-700 font-medium">
+                  В очереди на загрузку в облако:{' '}
+                  {[
+                    pendingCoverFile ? 'обложка' : null,
+                    pendingItemFiles.length > 0 ? `файлы (${pendingItemFiles.length})` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' и ')}
+                </div>
+              )}
 
               {itemsInput.length > 0 && (
                 <div className="grid grid-cols-3 gap-2 pt-1">

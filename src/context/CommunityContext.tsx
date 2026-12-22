@@ -58,6 +58,8 @@ import {
   uploadMediaFile,
   saveLocalMediaBlobForOffline,
   compressImageToDataUrl,
+  isIdbUrl,
+  StorageUploadError,
 } from '../utils/media';
 import { showBrowserOrNativeNotification } from '../utils/browserNotifications';
 import { playNotificationTone, NotificationToneId } from '../utils/soundEffects';
@@ -2318,6 +2320,14 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           file.name,
           850000
         );
+        if (!mediaUrl || isIdbUrl(mediaUrl) || mediaUrl.startsWith('blob:')) {
+          throw new StorageUploadError(
+            'Не удалось загрузить медиафайл в Firebase Storage.',
+            'unknown',
+            true,
+            'no_cloud_url'
+          );
+        }
       }
 
       const moderationStatus: 'approved' | 'pending' =
@@ -3096,6 +3106,21 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
           attachedName || `${finalType}_${Date.now()}`,
           760000,
           precomputed || undefined
+        );
+        if (!mediaUrl || isIdbUrl(mediaUrl) || mediaUrl.startsWith('blob:')) {
+          throw new StorageUploadError(
+            'Не удалось загрузить вложение в Firebase Storage.',
+            'unknown',
+            true,
+            'no_cloud_url'
+          );
+        }
+      } else if (mediaUrl && (isIdbUrl(mediaUrl) || mediaUrl.startsWith('blob:'))) {
+        throw new StorageUploadError(
+          'Нельзя отправлять локальную ссылку (idb:// или blob:) в чат сообщества.',
+          'invalid',
+          false,
+          'local_url'
         );
       }
 

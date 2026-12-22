@@ -786,9 +786,13 @@ export async function handleMenderPlusRoute(params: {
     if (!mediaUrl || mediaUrl.length > 950000) {
       return jsonResp({ error: 'Медиафайл не выбран или не удалось обработать источник' }, 400);
     }
-    if (mediaUrl.toLowerCase().startsWith('idb://')) {
+    if (
+      mediaUrl.toLowerCase().startsWith('idb://') ||
+      mediaUrl.toLowerCase().startsWith('blob:') ||
+      mediaUrl.toLowerCase().startsWith('data:video/')
+    ) {
       return jsonResp(
-        { error: 'Нельзя публиковать локальную ссылку idb://. Загрузите медиафайл в Firebase Storage.' },
+        { error: 'Нельзя публиковать локальную ссылку. Загрузите медиафайл в Firebase Storage.' },
         400
       );
     }
@@ -1025,19 +1029,26 @@ export async function handleMenderPlusRoute(params: {
       }
     }
 
-    if (coverUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(coverUrl)) {
+    if (
+      (coverUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(coverUrl)) ||
+      coverUrl.toLowerCase().startsWith('blob:') ||
+      coverUrl.toLowerCase().startsWith('data:video/')
+    ) {
       return jsonResp(
-        { error: 'Нельзя сохранять локальную ссылку idb:// для обложки подборки. Загрузите файл в Firebase Storage.' },
+        { error: 'Нельзя сохранять локальную ссылку для обложки подборки. Загрузите файл в Firebase Storage.' },
         400
       );
     }
 
-    const hasNewIdbItem = items.some(
-      (it: any) => it.mediaUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(it.mediaUrl)
+    const hasNewLocalItem = items.some(
+      (it: any) =>
+        (it.mediaUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(it.mediaUrl)) ||
+        it.mediaUrl.toLowerCase().startsWith('blob:') ||
+        it.mediaUrl.toLowerCase().startsWith('data:video/')
     );
-    if (hasNewIdbItem) {
+    if (hasNewLocalItem) {
       return jsonResp(
-        { error: 'Нельзя сохранять локальную ссылку idb:// в «Актуальное». Загрузите видео в Firebase Storage.' },
+        { error: 'Нельзя сохранять локальную ссылку в «Актуальное». Загрузите файл в Firebase Storage.' },
         400
       );
     }

@@ -455,3 +455,144 @@ export async function migrateLegacyHighlights(
     lastError,
   });
 }
+
+export interface LegacyMessageCandidate {
+  chatId: string;
+  messageId: string;
+  senderId: string;
+  type: string;
+  mediaUrl?: string;
+  mediaName?: string;
+  mediaItems?: Array<{ url: string; type: 'image' | 'video'; name?: string; size?: number }>;
+  collectionPath?: 'chats' | 'communities';
+}
+
+/**
+ * Migrates legacy `idb://` chat messages (direct/group/channel or community chats) owned by `uid`.
+ * Uploads recovered local blobs to Firebase Storage and updates Firestore in-place.
+ * Never deletes messages when local blobs are missing on this device.
+ */
+export async function migrateLegacyMessages(
+  uid: string,
+  messages: LegacyMessageCandidate[]
+): Promise<Array<{ messageId: string; mediaUrl: string; mediaItems?: LegacyMessageCandidate['mediaItems'] }>> {
+  const updated: Array<{
+    messageId: string;
+    mediaUrl: string;
+    mediaItems?: LegacyMessageCandidate['mediaItems'];
+  }> = [];
+  if (!uid || !messages.length) return updated;
+  if (!(await isNetworkOnlineNow())) return updated;
+
+  const targets = messages.filter(m => {
+    if (m.senderId !== uid) return false;
+    const key = `msg:${m.chatId}:${m.messageId}`;
+    if (attemptedIds.has(key)) return false;
+    const hasMainIdb = isIdbUrl(m.mediaUrl);
+    const hasItemIdb = Array.isArray(m.mediaItems) && m.mediaItems.some(i => isIdbUrl(i.url));
+    return hasMainIdb || hasItemIdb;
+  });
+  if (!targets.length) return updated;
+
+  emitSummary({ running: true });
+  let migrated = 0;
+  let failed = 0;
+  let lastError = '';
+
+  const folderForType = (msgType: string): string => {
+    if (msgType === 'voice') return 'mender_voice';
+    if (msgType === 'video_circle') return 'mender_video_circles';
+    if (msgType === 'file') return 'mender_documents';
+    return 'mender_messages';
+  };
+
+  for (const m of targets) {
+    const attemptKey = `msg:${m.chatId}:${m.messageId}`;
+    attemptedIds.add(attemptKey);
+    try {
+      let changed = false;
+      let nextMediaUrl = m.mediaUrl || '';
+      const nextItems = Array.isArray(m.mediaItems) ? m.mediaItems.map(i => ({ ...i })) : undefined;
+
+      if (isIdbUrl(nextMediaUrl)) {
+        const blob = await resolveLocalLegacyBlob(nextMediaUrl, m.messageId);
+        if (!blob) {
+          unrecoverableIds.add(attemptKey);
+        } else {
+          const fallbackMime =
+            m.type === 'voice'
+              ? 'audio/webm'
+              : m.type === 'file'
+              ? 'application/octet-stream'
+              : m.type === 'image'
+              ? 'image/jpeg'
+              : 'video/mp4';
+          const normalized = normalizePlayableBlob(blob, fallbackMime);
+          const safeName = (m.mediaName || `${m.messageId}_migrated`).replace(/[^a-zA-Z0-9._-]/g, '_');
+          const storagePath = `${folderForType(m.type)}/${uid}/${m.messageId}_${safeName}`;
+          const cloudUrl = await uploadToStorageResumable(
+            storagePath,
+            normalized,
+            normalized.type
+          );
+          if (isCloudHttpUrl(cloudUrl)) {
+            nextMediaUrl = cloudUrl;
+            changed = true;
+          }
+        }
+      }
+
+      if (nextItems) {
+        for (let idx = 0; idx < nextItems.length; idx++) {
+          const item = nextItems[idx];
+          if (!isIdbUrl(item.url)) continue;
+          const blob = await resolveLocalLegacyBlob(item.url, `${m.messageId}_${idx}`);
+          if (!blob) {
+            unrecoverableIds.add(`${attemptKey}:${idx}`);
+            continue;
+          }
+          const isVideo = item.type === 'video' || blob.type.startsWith('video/');
+          const normalized = normalizePlayableBlob(blob, isVideo ? 'video/mp4' : 'image/jpeg');
+          const ext = isVideo ? (normalized.type.includes('webm') ? 'webm' : 'mp4') : 'jpg';
+          const cloudUrl = await uploadToStorageResumable(
+            `mender_messages/${uid}/${m.messageId}_${idx}_migrated.${ext}`,
+            normalized,
+            normalized.type
+          );
+          if (isCloudHttpUrl(cloudUrl)) {
+            nextItems[idx] = { ...item, url: cloudUrl };
+            changed = true;
+          }
+        }
+      }
+
+      if (changed) {
+        const rootColl = m.collectionPath === 'communities' ? 'communities' : 'chats';
+        const updatePayload: Record<string, unknown> = {
+          mediaUrl: nextMediaUrl,
+          updatedAt: serverTimestamp(),
+        };
+        if (nextItems) {
+          updatePayload.mediaItems = nextItems;
+        }
+        await updateDoc(doc(db, rootColl, m.chatId, 'messages', m.messageId), updatePayload);
+        updated.push({ messageId: m.messageId, mediaUrl: nextMediaUrl, mediaItems: nextItems });
+        migrated++;
+      }
+    } catch (err) {
+      failed++;
+      attemptedIds.delete(attemptKey);
+      lastError = err instanceof Error ? err.message : 'Ошибка миграции сообщения.';
+    }
+  }
+
+  emitSummary({
+    running: false,
+    migratedCount: globalSummary.migratedCount + migrated,
+    unrecoverableCount: unrecoverableIds.size,
+    failedCount: globalSummary.failedCount + failed,
+    lastError,
+  });
+  return updated;
+}
+

@@ -157,6 +157,48 @@ function waitMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+export function normalizeStorageContentType(rawMime?: string | null, filename = ''): string | undefined {
+  const cleaned = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (cleaned === 'video/3gpp' || cleaned === 'video/3gpp2') return 'video/mp4';
+  if (cleaned === 'audio/x-m4a') return 'audio/m4a';
+  if (cleaned === 'audio/x-wav') return 'audio/wav';
+  if (cleaned === 'image/jpg') return 'image/jpeg';
+  if (
+    cleaned &&
+    cleaned !== 'application/octet-stream' &&
+    (/^(image|video|audio)\/[a-z0-9.+-]+$/.test(cleaned) ||
+      /^(application|text)\/[a-z0-9.+-]+$/.test(cleaned))
+  ) {
+    return cleaned;
+  }
+
+  const lower = String(filename || '').toLowerCase();
+  if (/\.mp4$|\.m4v$|\.3gp$/.test(lower)) return 'video/mp4';
+  if (/\.webm$/.test(lower)) return 'video/webm';
+  if (/\.mov$/.test(lower)) return 'video/quicktime';
+  if (/\.mkv$/.test(lower)) return 'video/x-matroska';
+  if (/\.ogg$|\.ogv$/.test(lower)) return 'video/ogg';
+  if (/\.jpe?g$/.test(lower)) return 'image/jpeg';
+  if (/\.png$/.test(lower)) return 'image/png';
+  if (/\.webp$/.test(lower)) return 'image/webp';
+  if (/\.gif$/.test(lower)) return 'image/gif';
+  if (/\.heic$/.test(lower)) return 'image/heic';
+  if (/\.heif$/.test(lower)) return 'image/heif';
+  if (/\.mp3$/.test(lower)) return 'audio/mpeg';
+  if (/\.wav$/.test(lower)) return 'audio/wav';
+  if (/\.m4a$/.test(lower)) return 'audio/m4a';
+  if (/\.aac$/.test(lower)) return 'audio/aac';
+  if (/\.flac$/.test(lower)) return 'audio/flac';
+  if (/\.opus$/.test(lower)) return 'audio/ogg';
+  if (/\.pdf$/.test(lower)) return 'application/pdf';
+  if (/\.zip$/.test(lower)) return 'application/zip';
+  if (/\.txt$/.test(lower)) return 'text/plain';
+  if (/\.csv$/.test(lower)) return 'text/csv';
+  if (/\.md$/.test(lower)) return 'text/markdown';
+  if (/\.json$/.test(lower)) return 'application/json';
+  return cleaned || undefined;
+}
+
 /**
  * Full resumable upload to Firebase Storage with NO hard 6s total duration cap.
  * Uses a stall watchdog (resets on every byte transferred), real byte-level progress (0..100%),
@@ -199,7 +241,10 @@ export async function uploadToStorageResumable(
 
     try {
       const storageRef = ref(storage, storagePath);
-      const effectiveContentType = contentType || fileOrBlob.type || undefined;
+      const effectiveContentType = normalizeStorageContentType(
+        contentType || fileOrBlob.type,
+        storagePath
+      );
       const uploadTask = uploadBytesResumable(
         storageRef,
         fileOrBlob,
@@ -997,26 +1042,48 @@ export async function uploadMediaFile(
   const safeName = filename.replace(/[^a-zA-Z0-9._-]/g, '_');
   const folderPrefix = folder === 'communities' ? 'mender_community_media' : `mender_${folder}`;
   const storagePath = `${folderPrefix}/${uid}/${Date.now()}_${safeName}`;
+  const normalizedMime = normalizeStorageContentType(fileOrBlob.type, filename);
   const isGif =
-    fileOrBlob.type === 'image/gif' || /\.gif$/i.test(filename);
+    normalizedMime === 'image/gif' || /\.gif$/i.test(filename);
   const isImage =
     !isGif &&
-    (fileOrBlob.type.startsWith('image/') ||
-      /\.(jpe?g|png|webp|bmp|heic)$/i.test(filename));
+    (Boolean(normalizedMime?.startsWith('image/')) ||
+      /\.(jpe?g|png|webp|bmp|heic|heif)$/i.test(filename));
 
-  const isVideo =
-    fileOrBlob.type.startsWith('video/') ||
-    /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(filename);
+  // Shared/published media MUST receive a real Firebase Storage https:// URL
+  // so it is accessible from Windows, Android, and browsers. Never silently fall back to idb://.
   const requireCloudUrl =
     folder === 'stories' ||
     folder === 'highlights' ||
-    (folder === 'posts' && isVideo);
+    folder === 'posts' ||
+    folder === 'messages' ||
+    folder === 'voice' ||
+    folder === 'video_circles' ||
+    folder === 'documents' ||
+    folder === 'communities' ||
+    folder === 'avatars' ||
+    folder === 'banners';
 
   try {
-    return await uploadToStorageResumable(storagePath, fileOrBlob, fileOrBlob.type || undefined, undefined, {
-      stallTimeoutMs: requireCloudUrl ? 45_000 : 25_000,
-      maxAttempts: requireCloudUrl ? 4 : 2,
-    });
+    const uploadedUrl = await uploadToStorageResumable(
+      storagePath,
+      fileOrBlob,
+      normalizedMime || fileOrBlob.type || undefined,
+      undefined,
+      {
+        stallTimeoutMs: requireCloudUrl ? 45_000 : 25_000,
+        maxAttempts: requireCloudUrl ? 4 : 2,
+      }
+    );
+    if (requireCloudUrl && !isCloudHttpUrl(uploadedUrl)) {
+      throw new StorageUploadError(
+        'Firebase Storage не вернул облачную ссылку для файла.',
+        'unknown',
+        true,
+        'no_cloud_url'
+      );
+    }
+    return uploadedUrl;
   } catch (err) {
     if (requireCloudUrl) {
       throw classifyStorageError(err);

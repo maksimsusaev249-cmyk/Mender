@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, useCallback, useMemo, useSyncExternalStore } from 'react';
 import {
   collection,
   doc,
@@ -40,7 +40,6 @@ import {
   CallSession,
   CallConnectionState,
   ScreenShareOptions,
-  IceCandidateDoc,
   VisibilityType,
   WallpaperConfig,
   CustomWallpaper,
@@ -70,7 +69,7 @@ import {
   isNetworkOnlineNow,
   registerVideoUploadProcessor,
 } from '../utils/videoUploadQueue';
-import { migrateLegacyPosts } from '../utils/legacyIdbMigration';
+import { migrateLegacyMessages, migrateLegacyPosts } from '../utils/legacyIdbMigration';
 import {
   OfflineOutboxMessage,
   enqueueOutboxMessage,
@@ -115,11 +114,10 @@ import {
   relayReadCollection,
 } from '../utils/serverFailover';
 import {
-  requestNativeCallPermissions,
-  syncNativeSpeakerphone,
-  syncBackgroundCallPlatforms,
-  subscribeNativeCallPlatformEvents,
-} from '../utils/backgroundCall';
+  callManager,
+  type GroupCallParticipant,
+} from '../services/callManager';
+export type { GroupCallParticipant };
 import {
   DEFAULT_QUICK_REACTIONS,
   MAX_CHAT_MAX_REACTIONS,
@@ -148,42 +146,7 @@ function writeUidScopedStorageJson(baseKey: string, uid: string | undefined, val
   }
 }
 
-const FALLBACK_RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' },
-    { urls: 'stun:stun3.l.google.com:19302' },
-    { urls: 'stun:stun4.l.google.com:19302' },
-    { urls: 'stun:stun.cloudflare.com:3478' },
-  ],
-  iceCandidatePoolSize: 10,
-};
 
-async function getDynamicRtcConfig(): Promise<RTCConfiguration> {
-  try {
-    const idToken = await auth.currentUser?.getIdToken?.();
-    if (!idToken) return FALLBACK_RTC_CONFIG;
-
-    const res = await fetch(resolveApiUrl('/api/turn-credentials'), {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${idToken}` },
-      signal: AbortSignal.timeout(3500),
-    });
-    if (!res.ok) return FALLBACK_RTC_CONFIG;
-
-    const data = (await res.json()) as { iceServers?: RTCIceServer[] };
-    if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
-      return {
-        iceServers: data.iceServers,
-        iceCandidatePoolSize: 10,
-      };
-    }
-  } catch {
-    // Fallback gracefully to STUN when offline or endpoint unavailable
-  }
-  return FALLBACK_RTC_CONFIG;
-}
 
 function normalizeCallRoomId(callId: string): string {
   if (!callId) return '';
@@ -303,13 +266,7 @@ function subscribeWithRecovery<T>(
   };
 }
 
-export interface GroupCallParticipant {
-  uid: string;
-  displayName: string;
-  avatarUrl: string;
-  status: 'ringing' | 'connected' | 'ended';
-  callId: string;
-}
+
 
 interface ChatContextType {
   usersDirectory: UserPublic[];
@@ -622,26 +579,30 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [viewedUserFolders, setViewedUserFolders] = useState<ProfileFolder[]>([]);
 
   // WebRTC Call State
-  const [activeCall, setActiveCall] = useState<CallSession | null>(null);
+  const callSnap = useSyncExternalStore(callManager.subscribe, callManager.getSnapshot);
+  const {
+    activeCall,
+    callConnectionState,
+    localStream,
+    localCameraStream,
+    localScreenStream,
+    remoteStream,
+    isAudioMuted,
+    isVideoMuted,
+    isScreenSharing,
+    isSpeakerOn,
+    isCallMinimized,
+    cameraFacingMode,
+    availableCameras,
+    selectedCameraId,
+    availableMics,
+    selectedMicId,
+    callMicError,
+    groupCallParticipants,
+  } = callSnap;
+  const setIsCallMinimized = callManager.setIsCallMinimized;
   const [incomingCall, setIncomingCall] = useState<CallSession | null>(null);
   const [callHistory, setCallHistory] = useState<CallSession[]>([]);
-  const [callConnectionState, setCallConnectionState] = useState<CallConnectionState>('idle');
-  const [localStream, setLocalStream] = useState<MediaStream | null>(null);
-  const [localCameraStream, setLocalCameraStream] = useState<MediaStream | null>(null);
-  const [localScreenStream, setLocalScreenStream] = useState<MediaStream | null>(null);
-  const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
-  const [isAudioMuted, setIsAudioMuted] = useState(false);
-  const [isVideoMuted, setIsVideoMuted] = useState(false);
-  const [isScreenSharing, setIsScreenSharing] = useState(false);
-  const [isSpeakerOn, setIsSpeakerOn] = useState(true);
-  const [isCallMinimized, setIsCallMinimized] = useState(false);
-  const [cameraFacingMode, setCameraFacingMode] = useState<'user' | 'environment'>('user');
-  const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
-  const [availableMics, setAvailableMics] = useState<MediaDeviceInfo[]>([]);
-  const [selectedMicId, setSelectedMicId] = useState<string>('');
-  const [callMicError, setCallMicError] = useState<string | null>(null);
-  const [groupCallParticipants, setGroupCallParticipants] = useState<GroupCallParticipant[]>([]);
   const [activeCallChatDirect, setActiveCallChatDirect] = useState<Chat | null>(null);
   const [activeCallChatMessages, setActiveCallChatMessages] = useState<CallChatMessage[]>([]);
 
@@ -671,35 +632,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     updatedAtSec: number;
   } | null>(null);
 
-  const peerConnectionRef = useRef<RTCPeerConnection | null>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const cameraStreamRef = useRef<MediaStream | null>(null);
-  const screenStreamRef = useRef<MediaStream | null>(null);
-  const activeCallRef = useRef<CallSession | null>(null);
-  const isAudioMutedRef = useRef<boolean>(false);
-  const isVideoMutedRef = useRef<boolean>(false);
-  const isScreenSharingRef = useRef<boolean>(false);
-  const isSpeakerOnRef = useRef<boolean>(true);
   const isOnlineRef = useRef<boolean>(typeof navigator !== 'undefined' ? navigator.onLine : true);
-  const groupCallParticipantsRef = useRef<GroupCallParticipant[]>([]);
-  const iceRestartAttemptedRef = useRef<boolean>(false);
-  const reconnectRetryTimerRef = useRef<number | null>(null);
-  const reconnectAttemptCountRef = useRef<number>(0);
-  const callConnectedAtMsRef = useRef<number>(0);
   const latestIdTokenRef = useRef<string>('');
-  const reconnectCallRef = useRef<((forceIceRestart?: boolean) => Promise<void>) | null>(null);
-  const toggleMuteAudioRef = useRef<(() => void) | null>(null);
-  const toggleMuteVideoRef = useRef<(() => Promise<void>) | null>(null);
-  const toggleSpeakerphoneRef = useRef<(() => void) | null>(null);
-  const declineOrEndCallRef = useRef<(() => Promise<void>) | null>(null);
   const checkNetworkNowRef = useRef<(() => Promise<boolean>) | null>(null);
   const commentUnsubsRef = useRef<Record<string, () => void>>({});
-  const callUnsubRef = useRef<(() => void) | null>(null);
-  const candidatesUnsubRef = useRef<(() => void) | null>(null);
-  const groupCallUnsubsRef = useRef<(() => void)[]>([]);
-  const pendingCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
   const isFlushingOutboxRef = useRef<boolean>(false);
-  const isAcceptingCallRef = useRef<boolean>(false);
   const syncOutboxTriggerRef = useRef<(() => Promise<void>) | null>(null);
   const notifiedChatStateRef = useRef<
     Record<string, { msgMs: number; signature: string }>
@@ -1136,40 +1073,38 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [firebaseUser?.uid, hydratedSnapshotUid, myProfileFolders]);
 
   useEffect(() => {
-    activeCallRef.current = activeCall;
-  }, [activeCall]);
-
-  useEffect(() => {
-    isAudioMutedRef.current = isAudioMuted;
-  }, [isAudioMuted]);
-
-  useEffect(() => {
-    isVideoMutedRef.current = isVideoMuted;
-  }, [isVideoMuted]);
-
-  useEffect(() => {
-    isScreenSharingRef.current = isScreenSharing;
-  }, [isScreenSharing]);
-
-  useEffect(() => {
-    isSpeakerOnRef.current = isSpeakerOn;
-  }, [isSpeakerOn]);
-
-  useEffect(() => {
     isOnlineRef.current = isOnline;
   }, [isOnline]);
-
-  useEffect(() => {
-    groupCallParticipantsRef.current = groupCallParticipants;
-  }, [groupCallParticipants]);
 
   useEffect(() => {
     checkNetworkNowRef.current = checkNetworkNow;
   }, [checkNetworkNow]);
 
   useEffect(() => {
+    callManager.registerIncomingCallClearer(() => setIncomingCall(null));
+    return () => callManager.registerIncomingCallClearer(null);
+  }, []);
+
+  useEffect(() => {
+    callManager.setLatestIncomingCall(incomingCall);
+  }, [incomingCall]);
+
+  useEffect(() => {
+    callManager.syncRuntimeContext({
+      uid: firebaseUser?.uid || null,
+      profile: profile || null,
+      hasCloudAuth,
+      usersDirectory,
+      isOnline,
+      latestIdToken: latestIdTokenRef.current,
+      checkNetworkNow,
+    });
+  }, [firebaseUser?.uid, profile, hasCloudAuth, usersDirectory, isOnline, checkNetworkNow]);
+
+  useEffect(() => {
     if (!hasCloudAuth || !auth.currentUser) {
       latestIdTokenRef.current = '';
+      callManager.syncRuntimeContext({ latestIdToken: '' });
       return;
     }
     let active = true;
@@ -1177,7 +1112,10 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       auth.currentUser
         ?.getIdToken?.()
         .then(tok => {
-          if (active && tok) latestIdTokenRef.current = tok;
+          if (active && tok) {
+            latestIdTokenRef.current = tok;
+            callManager.syncRuntimeContext({ latestIdToken: tok });
+          }
         })
         .catch(() => {});
     };
@@ -4334,8 +4272,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 let url = '';
                 if (mi.blob) {
                   url = await uploadMediaFile(mi.blob, uid, 'messages', fname, perFileMaxChars);
-                } else if (mi.localPreviewUrl && !mi.localPreviewUrl.startsWith('blob:')) {
+                } else if (
+                  mi.localPreviewUrl &&
+                  !mi.localPreviewUrl.startsWith('blob:') &&
+                  !isIdbUrl(mi.localPreviewUrl)
+                ) {
                   url = mi.localPreviewUrl;
+                }
+                if (mi.blob && (!url || isIdbUrl(url) || url.startsWith('blob:'))) {
+                  throw new StorageUploadError(
+                    'Не удалось загрузить вложение в Firebase Storage.',
+                    'unknown',
+                    true,
+                    'no_cloud_url'
+                  );
                 }
                 return {
                   url: url.slice(0, 800000),
@@ -4363,6 +4313,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 : 'messages';
             const fname = item.mediaFilename || `${item.type}_${item.createdAtMs}.webm`;
             uploadedUrl = await uploadMediaFile(item.mediaBlob, uid, folder, fname, 760000);
+            if (!uploadedUrl || isIdbUrl(uploadedUrl) || uploadedUrl.startsWith('blob:')) {
+              throw new StorageUploadError(
+                'Не удалось загрузить медиафайл в Firebase Storage.',
+                'unknown',
+                true,
+                'no_cloud_url'
+              );
+            }
           } else if (
             item.localPreviewUrl &&
             (item.localPreviewUrl.startsWith('data:') || item.localPreviewUrl.startsWith('http'))
@@ -5952,6 +5910,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
               item.name,
               perFileMaxChars
             );
+            if (!url || isIdbUrl(url) || url.startsWith('blob:')) {
+              throw new StorageUploadError(
+                'Не удалось загрузить вложение в Firebase Storage.',
+                'unknown',
+                true,
+                'no_cloud_url'
+              );
+            }
             return {
               url: url.slice(0, 800000),
               type: item.type,
@@ -5984,6 +5950,21 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           attachedName,
           760000,
           precomputedImageDataUrl || undefined
+        );
+        if (!mediaUrl || isIdbUrl(mediaUrl) || mediaUrl.startsWith('blob:')) {
+          throw new StorageUploadError(
+            'Не удалось загрузить медиафайл в Firebase Storage.',
+            'unknown',
+            true,
+            'no_cloud_url'
+          );
+        }
+      } else if (mediaUrl && (isIdbUrl(mediaUrl) || mediaUrl.startsWith('blob:'))) {
+        throw new StorageUploadError(
+          'Нельзя отправлять локальную ссылку (idb:// или blob:) в чат.',
+          'invalid',
+          false,
+          'local_url'
         );
       }
 
@@ -6251,11 +6232,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const msg = String(err?.message || '').toLowerCase();
       const isNetworkIssue =
         (typeof navigator !== 'undefined' && !navigator.onLine) ||
+        (err instanceof StorageUploadError && (err.code === 'offline' || err.retryable)) ||
         code.includes('unavailable') ||
         code.includes('deadline-exceeded') ||
         msg.includes('network') ||
         msg.includes('offline') ||
-        msg.includes('timeout');
+        msg.includes('timeout') ||
+        msg.includes('интернет');
       if (isNetworkIssue) {
         await saveToOfflineQueue();
         return;
@@ -7282,9 +7265,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(reasonMsg);
     };
 
-    if (hasVideoFile && !(await isNetworkOnlineNow())) {
+    if (filesToUpload.length > 0 && !(await isNetworkOnlineNow())) {
       await queuePostForLater(
-        'Нет интернета. Публикация с видео сохранена в очередь и отправится после восстановления сети.'
+        hasVideoFile
+          ? 'Нет интернета. Публикация с видео сохранена в очередь и отправится после восстановления сети.'
+          : 'Нет интернета. Публикация с медиа сохранена в очередь и отправится после восстановления сети.'
       );
       return;
     }
@@ -7305,9 +7290,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 file.name,
                 maxCharsPerFile
               );
-          if (isVid && (!url || isIdbUrl(url) || !isCloudHttpUrl(url))) {
+          if (!url || isIdbUrl(url) || url.startsWith('blob:') || !isCloudHttpUrl(url)) {
             throw new StorageUploadError(
-              'Не удалось получить облачную ссылку Firebase Storage для видео.',
+              'Не удалось получить облачную ссылку Firebase Storage для медиафайла.',
               'unknown',
               true,
               'no_cloud_url'
@@ -7319,13 +7304,13 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       );
     } catch (err) {
       if (
-        hasVideoFile &&
+        filesToUpload.length > 0 &&
         err instanceof StorageUploadError &&
         (err.code === 'offline' || err.retryable)
       ) {
         await queuePostForLater(
           err.code === 'offline'
-            ? 'Нет интернета. Публикация с видео сохранена в очередь и отправится автоматически при появлении сети.'
+            ? 'Нет интернета. Публикация сохранена в очередь и отправится автоматически при появлении сети.'
             : `${err.message} Публикация сохранена в очередь для повторной отправки.`
         );
         return;
@@ -7464,25 +7449,32 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         extraFiles?: Array<{ blob: Blob; name: string; type: string }>;
       };
       const postId = sanitizeId(m.postId || item.id);
+      const isPrimaryVid =
+        item.mimeType?.startsWith('video/') ||
+        /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(item.fileName || '');
       const primaryFile = new File([item.fileBlob], item.fileName, {
-        type: item.mimeType || 'video/mp4',
+        type: item.mimeType || (isPrimaryVid ? 'video/mp4' : 'image/jpeg'),
       });
-      const primaryCloudUrl = await uploadPostVideoWithProgress(
-        primaryFile,
-        myUid,
-        `${postId}_0`,
-        pct => void helpers.setProgress(pct)
-      );
+      const primaryCloudUrl = isPrimaryVid
+        ? await uploadPostVideoWithProgress(
+            primaryFile,
+            myUid,
+            `${postId}_0`,
+            pct => void helpers.setProgress(pct)
+          )
+        : await uploadMediaFile(primaryFile, myUid, 'posts', primaryFile.name, 380000);
       if (!isCloudHttpUrl(primaryCloudUrl)) {
         throw new StorageUploadError(
-          'Firebase Storage не вернул облачный URL для видео поста.',
+          'Firebase Storage не вернул облачный URL для медиа поста.',
           'unknown',
           true,
           'no_cloud_url'
         );
       }
 
-      const uploadedItems: PostMediaItem[] = [{ url: primaryCloudUrl, type: 'video' }];
+      const uploadedItems: PostMediaItem[] = [
+        { url: primaryCloudUrl, type: isPrimaryVid ? 'video' : 'image' },
+      ];
       if (Array.isArray(m.extraFiles)) {
         for (let idx = 0; idx < m.extraFiles.length; idx++) {
           const ef = m.extraFiles[idx];
@@ -7493,6 +7485,14 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const url = isVid
             ? await uploadPostVideoWithProgress(f, myUid, `${postId}_${idx + 1}`)
             : await uploadMediaFile(f, myUid, 'posts', f.name, 380000);
+          if (!isCloudHttpUrl(url)) {
+            throw new StorageUploadError(
+              'Firebase Storage не вернул облачный URL для вложения поста.',
+              'unknown',
+              true,
+              'no_cloud_url'
+            );
+          }
           uploadedItems.push({ url: url.slice(0, 800000), type: isVid ? 'video' : 'image' });
         }
       }
@@ -7547,6 +7547,45 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }))
     );
   }, [hasCloudAuth, firebaseUser?.uid, posts]);
+
+  // Non-destructive legacy idb:// chat message migration when viewing a chat while online
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid || !activeChatId || !rawMessages.length) return;
+    const myUid = firebaseUser.uid;
+    const hasLegacy = rawMessages.some(
+      m =>
+        m.senderId === myUid &&
+        (isIdbUrl(m.mediaUrl) || (Array.isArray(m.mediaItems) && m.mediaItems.some(i => isIdbUrl(i.url))))
+    );
+    if (!hasLegacy) return;
+    void migrateLegacyMessages(
+      myUid,
+      rawMessages.map(m => ({
+        chatId: activeChatId,
+        messageId: m.messageId,
+        senderId: m.senderId,
+        type: m.type,
+        mediaUrl: m.mediaUrl,
+        mediaName: m.mediaName,
+        mediaItems: m.mediaItems,
+        collectionPath: 'chats',
+      }))
+    ).then(migrated => {
+      if (!migrated.length) return;
+      const byId = new Map(migrated.map(x => [x.messageId, x]));
+      setRawMessages(prev =>
+        prev.map(msg => {
+          const hit = byId.get(msg.messageId);
+          if (!hit) return msg;
+          return {
+            ...msg,
+            mediaUrl: hit.mediaUrl,
+            ...(hit.mediaItems ? { mediaItems: hit.mediaItems } : {}),
+          };
+        })
+      );
+    });
+  }, [hasCloudAuth, firebaseUser?.uid, activeChatId, rawMessages]);
 
   const editPost = async (postId: string, newContent: string) => {
     if (!firebaseUser) return;
@@ -7730,12 +7769,27 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         options.mediaFile.name || 'comment.gif',
         680000
       );
+      if (!resolvedMediaUrl || isIdbUrl(resolvedMediaUrl) || resolvedMediaUrl.startsWith('blob:')) {
+        throw new StorageUploadError(
+          'Не удалось загрузить медиафайл комментария в Firebase Storage.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
       if (resolvedMediaType === 'none') {
         resolvedMediaType =
           options.mediaFile.type === 'image/gif' || /\.gif$/i.test(options.mediaFile.name)
             ? 'gif'
             : 'image';
       }
+    } else if (resolvedMediaUrl && (isIdbUrl(resolvedMediaUrl) || resolvedMediaUrl.startsWith('blob:'))) {
+      throw new StorageUploadError(
+        'Нельзя прикреплять локальную ссылку к комментарию.',
+        'invalid',
+        false,
+        'local_url'
+      );
     }
 
     if (!cleanText && !resolvedMediaUrl) return;
@@ -7870,1838 +7924,44 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     writeUidScopedStorageJson('mender_comment_likes_count', firebaseUser?.uid, nextCount);
   };
 
-  // WebRTC Calls
-  const refreshAvailableCameras = useCallback(async () => {
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const videoInputs = devices.filter(d => d.kind === 'videoinput');
-      setAvailableCameras(videoInputs);
-      const currentCamTrack = cameraStreamRef.current?.getVideoTracks()[0];
-      const activeDeviceId = currentCamTrack?.getSettings?.().deviceId;
-      if (activeDeviceId) {
-        setSelectedCameraId(activeDeviceId);
-      } else if (videoInputs[0]?.deviceId && !selectedCameraId) {
-        setSelectedCameraId(videoInputs[0].deviceId);
-      }
-    } catch {
-      // ignore enumeration errors
-    }
-  }, [selectedCameraId]);
+  // WebRTC Calls — delegated to independent callManager singleton so calls survive route/page/UI changes
+  const refreshAvailableCameras = callManager.refreshAvailableCameras;
+  const refreshAvailableMics = callManager.refreshAvailableMics;
+  const cleanupCallResources = callManager.cleanupCallResources;
 
-  const refreshAvailableMics = useCallback(async () => {
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const audioInputs = devices.filter(d => d.kind === 'audioinput');
-      setAvailableMics(audioInputs);
-      const currentAudioTrack =
-        cameraStreamRef.current?.getAudioTracks()[0] ||
-        localStreamRef.current?.getAudioTracks()[0];
-      const activeDeviceId = currentAudioTrack?.getSettings?.().deviceId;
-      if (activeDeviceId) {
-        setSelectedMicId(activeDeviceId);
-      } else if (audioInputs[0]?.deviceId && !selectedMicId) {
-        setSelectedMicId(audioInputs[0].deviceId);
+  const startCall = useCallback(
+    async (type: 'audio' | 'video', targetChat?: Chat | null) => {
+      const chat = targetChat || activeChat;
+      if (!chat) {
+        throw new Error('Выберите чат или собеседника для начала звонка');
       }
-    } catch {
-      // ignore enumeration errors
-    }
-  }, [selectedMicId]);
-
-  const cleanupCallResources = useCallback(() => {
-    if (reconnectRetryTimerRef.current !== null) {
-      window.clearTimeout(reconnectRetryTimerRef.current);
-      reconnectRetryTimerRef.current = null;
-    }
-    reconnectAttemptCountRef.current = 0;
-    callConnectedAtMsRef.current = 0;
-    if (callUnsubRef.current) {
-      callUnsubRef.current();
-      callUnsubRef.current = null;
-    }
-    if (candidatesUnsubRef.current) {
-      candidatesUnsubRef.current();
-      candidatesUnsubRef.current = null;
-    }
-    if (groupCallUnsubsRef.current.length > 0) {
-      groupCallUnsubsRef.current.forEach(u => u());
-      groupCallUnsubsRef.current = [];
-    }
-    pendingCandidatesRef.current = [];
-    iceRestartAttemptedRef.current = false;
-    setCallConnectionState('idle');
-    setIsCallMinimized(false);
-    if (peerConnectionRef.current) {
-      try {
-        peerConnectionRef.current.close();
-      } catch {
-        // ignore
-      }
-      peerConnectionRef.current = null;
-    }
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(t => {
-        t.onended = null;
-        t.stop();
+      const membersForChat =
+        chat.chatId === activeChat?.chatId ? activeChatMembers : [];
+      await callManager.startCall({
+        type,
+        chat,
+        activeChatMembers: membersForChat,
       });
-      screenStreamRef.current = null;
-    }
-    if (cameraStreamRef.current) {
-      cameraStreamRef.current.getTracks().forEach(t => t.stop());
-      cameraStreamRef.current = null;
-    }
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(t => t.stop());
-      localStreamRef.current = null;
-    }
-    setLocalStream(null);
-    setLocalCameraStream(null);
-    setLocalScreenStream(null);
-    setRemoteStream(null);
-    setActiveCall(null);
-    activeCallRef.current = null;
-    setGroupCallParticipants([]);
-    setIsAudioMuted(false);
-    isAudioMutedRef.current = false;
-    setIsVideoMuted(false);
-    isVideoMutedRef.current = false;
-    setIsScreenSharing(false);
-    isScreenSharingRef.current = false;
-    setCallMicError(null);
-    void syncBackgroundCallPlatforms(null);
-  }, []);
-
-  const acquireMediaStreamSafe = async (
-    wantVideo: boolean,
-    facingMode: 'user' | 'environment' = 'user',
-    deviceId?: string
-  ): Promise<MediaStream> => {
-    let lastMicError: any = null;
-    if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-      const videoConstraints: MediaTrackConstraints | boolean = wantVideo
-        ? deviceId
-          ? {
-              deviceId: { exact: deviceId },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-              frameRate: { ideal: 30 },
-            }
-          : {
-              facingMode: { ideal: facingMode },
-              width: { ideal: 1280 },
-              height: { ideal: 720 },
-              frameRate: { ideal: 30 },
-            }
-        : false;
-
-      const audioConstraints: MediaTrackConstraints = selectedMicId
-        ? {
-            deviceId: { exact: selectedMicId },
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          }
-        : {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          };
-
-      try {
-        const media = await navigator.mediaDevices.getUserMedia({
-          audio: audioConstraints,
-          video: videoConstraints,
-        });
-        setCallMicError(null);
-        await refreshAvailableCameras();
-        await refreshAvailableMics();
-        return media;
-      } catch (err) {
-        lastMicError = err;
-        // Retry without exact selectedMicId / exact camera deviceId (handles unplugged headsets or OverconstrainedError)
-        try {
-          const genericVideo: MediaTrackConstraints | boolean = wantVideo
-            ? {
-                facingMode: { ideal: facingMode },
-                width: { ideal: 1280 },
-                height: { ideal: 720 },
-                frameRate: { ideal: 30 },
-              }
-            : false;
-          const media = await navigator.mediaDevices.getUserMedia({
-            audio: {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-            video: genericVideo,
-          });
-          setCallMicError(null);
-          await refreshAvailableCameras();
-          await refreshAvailableMics();
-          return media;
-        } catch (err2) {
-          lastMicError = err2;
-          // Final hardware retry: plain audio-only without video or constraints
-          try {
-            const audioOnly = await navigator.mediaDevices.getUserMedia({
-              audio: true,
-              video: false,
-            });
-            setCallMicError(null);
-            await refreshAvailableMics();
-            return audioOnly;
-          } catch (err3) {
-            lastMicError = err3;
-          }
-        }
-      }
-    }
-
-    const errName = String(lastMicError?.name || '');
-    if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
-      setCallMicError('Нет доступа к микрофону — собеседник вас не слышит. Разрешите микрофон в браузере и нажмите «Повторить».');
-    } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
-      setCallMicError('Микрофон не найден — вы слышите собеседника, но он вас не слышит.');
-    } else if (errName === 'NotReadableError' || errName === 'TrackStartError') {
-      setCallMicError('Микрофон занят другим приложением — закройте его и нажмите «Повторить».');
-    } else {
-      setCallMicError('Микрофон недоступен — проверьте разрешения и нажмите «Повторить».');
-    }
-
-    // Fallback synthetic MediaStream when microphone/camera permission is denied in browser/iframe
-    try {
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx();
-      const dest = ctx.createMediaStreamDestination();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      gain.gain.value = 0; // silent audio track
-      osc.connect(gain);
-      gain.connect(dest);
-      osc.start();
-      return dest.stream;
-    } catch {
-      return new MediaStream();
-    }
-  };
-
-  const flushPendingIceCandidates = async (pc: RTCPeerConnection) => {
-    if (!pc.remoteDescription || pendingCandidatesRef.current.length === 0) return;
-    const queued = [...pendingCandidatesRef.current];
-    pendingCandidatesRef.current = [];
-    for (const cand of queued) {
-      try {
-        await pc.addIceCandidate(new RTCIceCandidate(cand));
-      } catch {
-        // ignore invalid or duplicate candidate
-      }
-    }
-  };
-
-  const syncRemoteStreamFromPc = useCallback((pc: RTCPeerConnection, fallbackStream?: MediaStream) => {
-    const receiverTracks = pc
-      .getReceivers()
-      .map(r => r.track)
-      .filter((t): t is MediaStreamTrack => Boolean(t && t.readyState === 'live'));
-
-    if (fallbackStream) {
-      fallbackStream.getTracks().forEach(t => {
-        if (t.readyState === 'live' && !receiverTracks.some(rt => rt.id === t.id)) {
-          receiverTracks.push(t);
-        }
-      });
-    }
-
-    setRemoteStream(new MediaStream(receiverTracks));
-  }, []);
-
-  const attachPeerTrackListeners = useCallback(
-    (pc: RTCPeerConnection, inboundStream: MediaStream) => {
-      pc.ontrack = event => {
-        if (event.streams && event.streams[0]) {
-          event.streams[0].getTracks().forEach(track => {
-            inboundStream.addTrack(track);
-            track.onunmute = () => syncRemoteStreamFromPc(pc, inboundStream);
-            track.onmute = () => syncRemoteStreamFromPc(pc, inboundStream);
-            track.onended = () => syncRemoteStreamFromPc(pc, inboundStream);
-          });
-        } else if (event.track) {
-          inboundStream.addTrack(event.track);
-          event.track.onunmute = () => syncRemoteStreamFromPc(pc, inboundStream);
-          event.track.onmute = () => syncRemoteStreamFromPc(pc, inboundStream);
-          event.track.onended = () => syncRemoteStreamFromPc(pc, inboundStream);
-        }
-        syncRemoteStreamFromPc(pc, inboundStream);
-      };
     },
-    [syncRemoteStreamFromPc]
+    [activeChat, activeChatMembers]
   );
 
-  // Attach or replace outgoing video track (camera or screen) on the RTCPeerConnection
-  const setOutgoingVideoTrack = async (
-    pc: RTCPeerConnection,
-    newVideoTrack: MediaStreamTrack | null,
-    streamForAddTrack?: MediaStream
-  ): Promise<boolean> => {
-    let needsRenegotiation = false;
-    const videoTransceiver = pc
-      .getTransceivers()
-      .find(
-        t =>
-          t.receiver.track?.kind === 'video' ||
-          t.sender.track?.kind === 'video'
-      );
-    const existingVideoSender =
-      pc.getSenders().find(s => s.track?.kind === 'video') || videoTransceiver?.sender;
-
-    if (existingVideoSender) {
-      await existingVideoSender.replaceTrack(newVideoTrack);
-      if (videoTransceiver && newVideoTrack && videoTransceiver.direction !== 'sendrecv') {
-        videoTransceiver.direction = 'sendrecv';
-        needsRenegotiation = true;
-      }
-    } else if (newVideoTrack) {
-      const targetStream = streamForAddTrack || localStreamRef.current || new MediaStream([newVideoTrack]);
-      pc.addTrack(newVideoTrack, targetStream);
-      needsRenegotiation = true;
-    }
-
-    return needsRenegotiation;
-  };
-
-  // Attach or replace outgoing audio track on the RTCPeerConnection
-  const setOutgoingAudioTrack = async (
-    pc: RTCPeerConnection,
-    newAudioTrack: MediaStreamTrack | null,
-    streamForAddTrack?: MediaStream
-  ): Promise<boolean> => {
-    let needsRenegotiation = false;
-    const audioTransceiver = pc
-      .getTransceivers()
-      .find(
-        t =>
-          t.receiver.track?.kind === 'audio' ||
-          t.sender.track?.kind === 'audio'
-      );
-    const existingAudioSender =
-      pc.getSenders().find(s => s.track?.kind === 'audio') || audioTransceiver?.sender;
-
-    if (existingAudioSender) {
-      try {
-        await existingAudioSender.replaceTrack(newAudioTrack);
-      } catch {
-        // ignore replaceTrack error
-      }
-      if (audioTransceiver && newAudioTrack && audioTransceiver.direction !== 'sendrecv') {
-        audioTransceiver.direction = 'sendrecv';
-        needsRenegotiation = true;
-      }
-    } else if (newAudioTrack) {
-      const targetStream = streamForAddTrack || localStreamRef.current || new MediaStream([newAudioTrack]);
-      pc.addTrack(newAudioTrack, targetStream);
-      needsRenegotiation = true;
-    }
-    return needsRenegotiation;
-  };
-
-  // Send SDP renegotiation offer or state update to Firestore so both caller and callee stay in sync
-  const updateCallSignalingState = async (
-    call: CallSession,
-    options: {
-      forceRenegotiate?: boolean;
-      iceRestart?: boolean;
-      videoEnabled?: boolean;
-      audioMuted?: boolean;
-      screenSharing?: boolean;
-      screenSurface?: 'monitor' | 'window' | 'browser';
-    }
-  ) => {
-    if (!firebaseUser) return;
-    const myUid = firebaseUser.uid;
-    const isCaller = call.callerId === myUid;
-    const pc = peerConnectionRef.current;
-
-    const nextCallerVideo = isCaller
-      ? (options.videoEnabled ?? !isVideoMutedRef.current)
-      : (call.callerVideoEnabled ?? (call.type === 'video'));
-    const nextCalleeVideo = !isCaller
-      ? (options.videoEnabled ?? !isVideoMutedRef.current)
-      : (call.calleeVideoEnabled ?? false);
-
-    const nextCallerAudioMuted = isCaller
-      ? (options.audioMuted ?? isAudioMutedRef.current)
-      : (call.callerAudioMuted ?? false);
-    const nextCalleeAudioMuted = !isCaller
-      ? (options.audioMuted ?? isAudioMutedRef.current)
-      : (call.calleeAudioMuted ?? false);
-
-    const nextCallerScreen = isCaller
-      ? (options.screenSharing ?? isScreenSharingRef.current)
-      : (call.callerScreenSharing ?? false);
-    const nextCalleeScreen = !isCaller
-      ? (options.screenSharing ?? isScreenSharingRef.current)
-      : (call.calleeScreenSharing ?? false);
-
-    const anyScreenSharing = Boolean(nextCallerScreen || nextCalleeScreen);
-
-    let nextOfferSdp = call.offerSdp;
-    let nextOfferType = call.offerType;
-    let nextAnswerSdp = call.answerSdp;
-    let nextAnswerType = call.answerType;
-    let nextOfferSenderId = call.offerSenderId || call.callerId;
-
-    if (
-      options.forceRenegotiate &&
-      pc &&
-      pc.signalingState !== 'closed' &&
-      (pc.signalingState === 'stable' || options.iceRestart)
-    ) {
-      try {
-        const offer = await pc.createOffer({
-          iceRestart: Boolean(options.iceRestart),
-          offerToReceiveAudio: true,
-          offerToReceiveVideo: true,
-        });
-        await pc.setLocalDescription(offer);
-        nextOfferSdp = (offer.sdp || '').slice(0, 30000);
-        nextOfferType = offer.type;
-        nextOfferSenderId = myUid;
-        // Clear answerSdp so the remote peer knows to generate a fresh SDP answer
-        nextAnswerSdp = '';
-        nextAnswerType = '';
-      } catch {
-        // ignore offer error
-      }
-    }
-
-    const updatePayload: Record<string, any> = {
-      isScreenSharing: anyScreenSharing,
-      callerVideoEnabled: nextCallerVideo,
-      calleeVideoEnabled: nextCalleeVideo,
-      callerAudioMuted: nextCallerAudioMuted,
-      calleeAudioMuted: nextCalleeAudioMuted,
-      callerScreenSharing: nextCallerScreen,
-      calleeScreenSharing: nextCalleeScreen,
-      offerSenderId: nextOfferSenderId,
-      offerSdp: nextOfferSdp,
-      offerType: nextOfferType,
-      answerSdp: nextAnswerSdp,
-      answerType: nextAnswerType,
-      updatedAt: serverTimestamp(),
-    };
-
-    if (options.screenSurface) {
-      updatePayload.screenShareSurface = options.screenSurface;
-    }
-
-    try {
-      await updateDoc(doc(db, 'calls', call.callId), updatePayload);
-    } catch {
-      // ignore transient firestore update race
-    }
-  };
-
-  const bindCallRealtimeSignaling = (
-    callId: string,
-    myUid: string,
-    peerUid: string,
-    pc: RTCPeerConnection,
-    inboundStream: MediaStream,
-    initialOfferSdp: string
-  ) => {
-    let lastHandledOfferSdp = initialOfferSdp;
-    let lastHandledAnswerSdp = '';
-
-    callUnsubRef.current = onSnapshot(doc(db, 'calls', callId), async snap => {
-      if (!snap.exists()) return;
-      const data = snap.data() as CallSession;
-      setActiveCall(data);
-      activeCallRef.current = data;
-
-      setGroupCallParticipants(prev =>
-        prev.map(item =>
-          item.callId === callId ? { ...item, status: data.status } : item
-        )
-      );
-
-      if (data.status === 'ended') {
-        cleanupCallResources();
-        return;
-      }
-
-      const offerSender = data.offerSenderId || data.callerId;
-
-      // Case 1: The remote peer sent a new SDP Offer (initial or mid-call renegotiation)
-      // In single-document Firestore signaling, the latest offerSdp in the doc wins; roll back any un-answered local offer on glare
-      if (
-        data.offerSdp &&
-        data.offerSdp !== lastHandledOfferSdp &&
-        offerSender !== myUid &&
-        !data.answerSdp
-      ) {
-        lastHandledOfferSdp = data.offerSdp;
-        try {
-          if (pc.signalingState !== 'stable') {
-            await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit);
-          }
-          await pc.setRemoteDescription(
-            new RTCSessionDescription({
-              type: 'offer',
-              sdp: data.offerSdp,
-            })
-          );
-          await flushPendingIceCandidates(pc);
-
-          const videoTransceiver = pc
-            .getTransceivers()
-            .find(
-              t =>
-                t.receiver.track?.kind === 'video' ||
-                t.sender.track?.kind === 'video'
-            );
-          if (videoTransceiver && videoTransceiver.direction !== 'sendrecv') {
-            videoTransceiver.direction = 'sendrecv';
-          }
-
-          const newAnswer = await pc.createAnswer();
-          await pc.setLocalDescription(newAnswer);
-          lastHandledAnswerSdp = newAnswer.sdp || '';
-
-          syncRemoteStreamFromPc(pc, inboundStream);
-
-          await updateDoc(doc(db, 'calls', callId), {
-            isScreenSharing: data.isScreenSharing,
-            callerVideoEnabled: data.callerVideoEnabled ?? false,
-            calleeVideoEnabled: data.calleeVideoEnabled ?? false,
-            callerAudioMuted: data.callerAudioMuted ?? false,
-            calleeAudioMuted: data.calleeAudioMuted ?? false,
-            callerScreenSharing: data.callerScreenSharing ?? false,
-            calleeScreenSharing: data.calleeScreenSharing ?? false,
-            offerSenderId: offerSender,
-            offerSdp: data.offerSdp,
-            offerType: data.offerType,
-            answerSdp: (newAnswer.sdp || '').slice(0, 30000),
-            answerType: newAnswer.type,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          console.error('Error handling renegotiation offer:', err);
-        }
-      }
-
-      // Case 2: The remote peer answered OUR SDP Offer (initial or mid-call renegotiation)
-      if (
-        data.answerSdp &&
-        data.answerSdp !== lastHandledAnswerSdp &&
-        offerSender === myUid &&
-        pc.signalingState === 'have-local-offer'
-      ) {
-        lastHandledAnswerSdp = data.answerSdp;
-        try {
-          await pc.setRemoteDescription(
-            new RTCSessionDescription({
-              type: 'answer',
-              sdp: data.answerSdp,
-            })
-          );
-          await flushPendingIceCandidates(pc);
-          syncRemoteStreamFromPc(pc, inboundStream);
-        } catch (err) {
-          console.error('Error setting remote answer SDP:', err);
-        }
-      }
-
-      // Always keep receiver tracks synced when signaling state changes
-      syncRemoteStreamFromPc(pc, inboundStream);
-    }, () => {});
-
-    const candQuery = query(
-      collection(db, 'calls', callId, 'candidates'),
-      where('callId', '==', callId),
-      where('recipientId', '==', myUid)
-    );
-    candidatesUnsubRef.current = onSnapshot(candQuery, snap => {
-      snap.docChanges().forEach(change => {
-        if (change.type === 'added') {
-          const candData = change.doc.data() as IceCandidateDoc;
-          if (candData.senderId !== myUid) {
-            const candidateInit: RTCIceCandidateInit = {
-              candidate: candData.candidate,
-              sdpMid: candData.sdpMid,
-              sdpMLineIndex: candData.sdpMLineIndex,
-            };
-            if (pc.remoteDescription) {
-              pc.addIceCandidate(new RTCIceCandidate(candidateInit)).catch(() => {});
-            } else {
-              pendingCandidatesRef.current.push(candidateInit);
-            }
-          }
-        }
-      });
-    }, () => {});
-
-    const scheduleAutoReconnectRetry = () => {
-      if (reconnectRetryTimerRef.current !== null) {
-        window.clearTimeout(reconnectRetryTimerRef.current);
-        reconnectRetryTimerRef.current = null;
-      }
-      if (!activeCallRef.current || activeCallRef.current.status === 'ended') return;
-      if (!isOnlineRef.current) return;
-
-      const attemptIdx = reconnectAttemptCountRef.current;
-      const delaysMs = [2500, 6000, 12000];
-      if (attemptIdx >= delaysMs.length) {
-        if (pc.connectionState === 'failed' || pc.iceConnectionState === 'failed') {
-          setCallConnectionState('failed');
-        }
-        return;
-      }
-
-      const waitMs = delaysMs[attemptIdx];
-      reconnectRetryTimerRef.current = window.setTimeout(() => {
-        reconnectRetryTimerRef.current = null;
-        if (
-          !activeCallRef.current ||
-          activeCallRef.current.status === 'ended' ||
-          peerConnectionRef.current !== pc
-        ) {
-          return;
-        }
-        const curState = pc.connectionState || pc.iceConnectionState;
-        if (curState === 'connected' || pc.iceConnectionState === 'completed') {
-          return;
-        }
-        reconnectAttemptCountRef.current += 1;
-        void reconnectCallRef.current?.(true);
-      }, waitMs);
-    };
-
-    const syncConnectionState = () => {
-      const cState = pc.connectionState || pc.iceConnectionState;
-      if (cState === 'connected' || pc.iceConnectionState === 'completed') {
-        if (reconnectRetryTimerRef.current !== null) {
-          window.clearTimeout(reconnectRetryTimerRef.current);
-          reconnectRetryTimerRef.current = null;
-        }
-        reconnectAttemptCountRef.current = 0;
-        iceRestartAttemptedRef.current = false;
-        if (!callConnectedAtMsRef.current) {
-          callConnectedAtMsRef.current = Date.now();
-        }
-        syncRemoteStreamFromPc(pc, inboundStream);
-        setCallConnectionState('connected');
-      } else if (cState === 'connecting' || pc.iceConnectionState === 'checking' || cState === 'new') {
-        setCallConnectionState('connecting');
-      } else if (cState === 'disconnected') {
-        setCallConnectionState('reconnecting');
-        if (!iceRestartAttemptedRef.current && activeCallRef.current?.status !== 'ended') {
-          iceRestartAttemptedRef.current = true;
-          if (isOnlineRef.current) {
-            void reconnectCallRef.current?.(true);
-          }
-        }
-        scheduleAutoReconnectRetry();
-      } else if (cState === 'failed') {
-        if (isOnlineRef.current && reconnectAttemptCountRef.current < 3) {
-          setCallConnectionState('reconnecting');
-          scheduleAutoReconnectRetry();
-        } else {
-          setCallConnectionState('failed');
-        }
-      } else if (cState === 'closed') {
-        setCallConnectionState('idle');
-      }
-    };
-
-    pc.onconnectionstatechange = syncConnectionState;
-    pc.oniceconnectionstatechange = syncConnectionState;
-    setCallConnectionState('connecting');
-  };
-
-  const startCall = async (type: 'audio' | 'video', targetChat?: Chat | null) => {
-    if (!firebaseUser || !profile) return;
-    if (!hasCloudAuth) {
-      throw new Error('Для онлайн-звонков войдите через Google в Настройках или подключите облачную синхронизацию.');
-    }
-    const chat = targetChat || activeChat;
-    if (!chat) {
-      throw new Error('Выберите чат или собеседника для начала звонка');
-    }
-
-    cleanupCallResources();
-    unlockCallAudioPlayback();
-
-    const myUid = firebaseUser.uid;
-    const isGroupOrChannel = chat.type === 'group' || chat.type === 'channel';
-    let groupPeerMembers: ChatMember[] = isGroupOrChannel && chat.chatId === activeChat?.chatId
-      ? activeChatMembers.filter(m => m.userId !== myUid)
-      : [];
-    if (isGroupOrChannel && groupPeerMembers.length === 0 && hasCloudAuth && !chat.chatId.startsWith('local_')) {
-      try {
-        const memSnap = await getDocs(
-          query(
-            collection(db, 'chats', chat.chatId, 'members'),
-            where('chatId', '==', chat.chatId),
-            limit(50)
-          )
-        );
-        groupPeerMembers = memSnap.docs
-          .map(d => d.data() as ChatMember)
-          .filter(m => m.userId && m.userId !== myUid);
-      } catch {
-        // ignore if restricted member list; fallback to chat ownerId below
-      }
-    }
-    let primaryCalleeId = '';
-    if (isGroupOrChannel && groupPeerMembers.length > 0) {
-      primaryCalleeId = groupPeerMembers[0].userId;
-    } else {
-      if (chat.peerUserId && chat.peerUserId !== myUid) {
-        primaryCalleeId = chat.peerUserId;
-      } else if (chat.ownerId && chat.ownerId !== myUid) {
-        primaryCalleeId = chat.ownerId;
-      } else {
-        const otherMember = activeChatMembers.find(m => m.userId && m.userId !== myUid);
-        if (otherMember?.userId) {
-          primaryCalleeId = otherMember.userId;
-        }
-      }
-      if (!primaryCalleeId && chat.chatId.startsWith('dm_')) {
-        const parts = chat.chatId.slice(3).split('_');
-        if (parts.length >= 2) {
-          const matchedUser = usersDirectory.find(
-            u => (u.uid.startsWith(parts[0]) || u.uid.startsWith(parts[1])) && u.uid !== myUid
-          );
-          if (matchedUser) {
-            primaryCalleeId = matchedUser.uid;
-          }
-        }
-      }
-    }
-
-    if (!primaryCalleeId || primaryCalleeId === myUid) {
-      throw new Error('Не удалось определить собеседника для звонка. Выберите контакт другого пользователя.');
-    }
-
-    const callId = sanitizeId(`call_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-
-    await requestNativeCallPermissions(type === 'video');
-    const stream = await acquireMediaStreamSafe(type === 'video', cameraFacingMode, selectedCameraId || undefined);
-    localStreamRef.current = stream;
-    cameraStreamRef.current = stream;
-    setLocalStream(stream);
-    setLocalCameraStream(stream);
-
-    const hasInitialVideo = type === 'video' && stream.getVideoTracks().length > 0;
-    setIsCallMinimized(false);
-    setIsAudioMuted(false);
-    setIsVideoMuted(!hasInitialVideo);
-    isVideoMutedRef.current = !hasInitialVideo;
-    void syncNativeSpeakerphone(isSpeakerOnRef.current);
-
-    const rtcConfig = await getDynamicRtcConfig();
-    const pc = new RTCPeerConnection(rtcConfig);
-    peerConnectionRef.current = pc;
-
-    const inboundStream = new MediaStream();
-    setRemoteStream(inboundStream);
-    attachPeerTrackListeners(pc, inboundStream);
-
-    stream.getTracks().forEach(track => {
-      pc.addTrack(track, stream);
-    });
-
-    // Always allocate a sendrecv audio transceiver even if mic acquisition failed so remote audio plays
-    if (stream.getAudioTracks().length === 0) {
-      pc.addTransceiver('audio', { direction: 'sendrecv' });
-    }
-
-    // Pre-allocate a sendrecv video transceiver even on audio calls so turning on camera or screen share is instant
-    if (stream.getVideoTracks().length === 0) {
-      pc.addTransceiver('video', { direction: 'sendrecv' });
-    }
-
-    let callDocCreated = false;
-    const queuedOutgoingCandidates: Array<{
-      candidateId: string;
-      callId: string;
-      senderId: string;
-      recipientId: string;
-      candidate: string;
-      sdpMid: string;
-      sdpMLineIndex: number;
-    }> = [];
-
-    const writeOutgoingCandidate = async (payload: {
-      candidateId: string;
-      callId: string;
-      senderId: string;
-      recipientId: string;
-      candidate: string;
-      sdpMid: string;
-      sdpMLineIndex: number;
-    }) => {
-      try {
-        await setDoc(doc(db, 'calls', callId, 'candidates', payload.candidateId), {
-          ...payload,
-          createdAt: serverTimestamp(),
-        });
-      } catch {
-        // Retry once after brief delay in case of transient network hiccup
-        await new Promise(resolve => window.setTimeout(resolve, 450));
-        await setDoc(doc(db, 'calls', callId, 'candidates', payload.candidateId), {
-          ...payload,
-          createdAt: serverTimestamp(),
-        }).catch(() => {});
-      }
-    };
-
-    pc.onicecandidate = event => {
-      if (event.candidate && event.candidate.candidate) {
-        const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-        const payload = {
-          candidateId: candId,
-          callId,
-          senderId: myUid,
-          recipientId: primaryCalleeId,
-          candidate: event.candidate.candidate.slice(0, 2000),
-          sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
-          sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
-        };
-        if (!callDocCreated) {
-          queuedOutgoingCandidates.push(payload);
-        } else {
-          void writeOutgoingCandidate(payload);
-        }
-      }
-    };
-
-    const offer = await pc.createOffer({
-      offerToReceiveAudio: true,
-      offerToReceiveVideo: true,
-    });
-    await pc.setLocalDescription(offer);
-
-    const isGroupOrChannelChat = chat.type === 'group' || chat.type === 'channel';
-    const callerTitle =
-      isGroupOrChannelChat
-        ? `${profile.displayName} (${chat.name})`.slice(0, 80)
-        : profile.displayName.slice(0, 80);
-
-    const callDoc: CallSession = {
-      callId,
-      chatId: chat.chatId,
-      callerId: myUid,
-      callerName: callerTitle,
-      callerAvatar: (isGroupOrChannelChat ? chat.avatarUrl || profile.avatarUrl : profile.avatarUrl).slice(0, 2000),
-      calleeId: primaryCalleeId,
-      type,
-      status: 'ringing',
-      isScreenSharing: false,
-      callerVideoEnabled: hasInitialVideo,
-      calleeVideoEnabled: false,
-      callerAudioMuted: false,
-      calleeAudioMuted: false,
-      callerScreenSharing: false,
-      calleeScreenSharing: false,
-      offerSenderId: myUid,
-      offerSdp: (offer.sdp || '').slice(0, 30000),
-      offerType: offer.type,
-      answerSdp: '',
-      answerType: '',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-
-    try {
-      await setDoc(doc(db, 'calls', callId), callDoc);
-      callDocCreated = true;
-      if (queuedOutgoingCandidates.length > 0) {
-        const toFlush = queuedOutgoingCandidates.splice(0, queuedOutgoingCandidates.length);
-        void Promise.allSettled(toFlush.map(item => writeOutgoingCandidate(item)));
-      }
-      setActiveCall(callDoc);
-      activeCallRef.current = callDoc;
-    } catch (err) {
-      cleanupCallResources();
-      handleFirestoreError(err, OperationType.CREATE, `calls/${callId}`);
-    }
-
-    if ((chat.type === 'group' || chat.type === 'channel') && groupPeerMembers.length > 0) {
-      const initialParticipants: GroupCallParticipant[] = groupPeerMembers.map((m, idx) => ({
-        uid: m.userId,
-        displayName: m.displayName,
-        avatarUrl: m.avatarUrl,
-        status: 'ringing',
-        callId: idx === 0 ? callId : sanitizeId(`${callId}_${idx}`),
-      }));
-      setGroupCallParticipants(initialParticipants);
-
-      for (let i = 1; i < initialParticipants.length; i++) {
-        const p = initialParticipants[i];
-        const extraDoc: CallSession = {
-          ...callDoc,
-          callId: p.callId,
-          calleeId: p.uid,
-        };
-        setDoc(doc(db, 'calls', p.callId), extraDoc).catch(() => {});
-        const unsubExtra = onSnapshot(
-          doc(db, 'calls', p.callId),
-          snap => {
-            if (!snap.exists()) return;
-            const d = snap.data() as CallSession;
-            setGroupCallParticipants(prev =>
-              prev.map(item =>
-                item.callId === p.callId ? { ...item, status: d.status } : item
-              )
-            );
-          },
-          () => {}
-        );
-        groupCallUnsubsRef.current.push(unsubExtra);
-      }
-    }
-
-    bindCallRealtimeSignaling(callId, myUid, primaryCalleeId, pc, inboundStream, offer.sdp || '');
-  };
-
-  const acceptIncomingCall = async () => {
-    if (!firebaseUser || !incomingCall || isAcceptingCallRef.current) return;
-    isAcceptingCallRef.current = true;
-    const myUid = firebaseUser.uid;
-    const call = incomingCall;
-    const callId = call.callId;
-
-    try {
-      cleanupCallResources();
-      unlockCallAudioPlayback();
-
-      await requestNativeCallPermissions(call.type === 'video');
-      const stream = await acquireMediaStreamSafe(call.type === 'video', cameraFacingMode, selectedCameraId || undefined);
-      localStreamRef.current = stream;
-      cameraStreamRef.current = stream;
-      setLocalStream(stream);
-      setLocalCameraStream(stream);
-
-      const hasInitialVideo = call.type === 'video' && stream.getVideoTracks().length > 0;
-      setIsCallMinimized(false);
-      callConnectedAtMsRef.current = Date.now();
-      setIsAudioMuted(false);
-      setIsVideoMuted(!hasInitialVideo);
-      isVideoMutedRef.current = !hasInitialVideo;
-      void syncNativeSpeakerphone(isSpeakerOnRef.current);
-
-      const rtcConfig = await getDynamicRtcConfig();
-      const pc = new RTCPeerConnection(rtcConfig);
-      peerConnectionRef.current = pc;
-
-      const inboundStream = new MediaStream();
-      setRemoteStream(inboundStream);
-      attachPeerTrackListeners(pc, inboundStream);
-
-      stream.getTracks().forEach(track => {
-        pc.addTrack(track, stream);
-      });
-
-      pc.onicecandidate = async event => {
-        if (event.candidate && event.candidate.candidate) {
-          const candId = sanitizeId(`cand_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
-          const payload = {
-            candidateId: candId,
-            callId,
-            senderId: myUid,
-            recipientId: call.callerId,
-            candidate: event.candidate.candidate.slice(0, 2000),
-            sdpMid: (event.candidate.sdpMid || '0').slice(0, 64),
-            sdpMLineIndex: event.candidate.sdpMLineIndex ?? 0,
-          };
-          try {
-            await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-              ...payload,
-              createdAt: serverTimestamp(),
-            });
-          } catch {
-            await new Promise(resolve => window.setTimeout(resolve, 450));
-            await setDoc(doc(db, 'calls', callId, 'candidates', candId), {
-              ...payload,
-              createdAt: serverTimestamp(),
-            }).catch(() => {});
-          }
-        }
-      };
-
-      await pc.setRemoteDescription(
-        new RTCSessionDescription({
-          type: 'offer',
-          sdp: call.offerSdp,
-        })
-      );
-      await flushPendingIceCandidates(pc);
-
-      // Ensure the audio transceiver is sendrecv and carries our live audio track
-      const audioTransceiver = pc
-        .getTransceivers()
-        .find(
-          t =>
-            t.receiver.track?.kind === 'audio' ||
-            t.sender.track?.kind === 'audio'
-        );
-      if (audioTransceiver) {
-        const myAudioTrack = stream.getAudioTracks()[0];
-        if (myAudioTrack && audioTransceiver.sender.track?.id !== myAudioTrack.id) {
-          await audioTransceiver.sender.replaceTrack(myAudioTrack).catch(() => {});
-        }
-        audioTransceiver.direction = 'sendrecv';
-      }
-
-      // Ensure the video transceiver is sendrecv so callee can also turn on camera or share screen anytime
-      const videoTransceiver = pc
-        .getTransceivers()
-        .find(
-          t =>
-            t.receiver.track?.kind === 'video' ||
-            t.sender.track?.kind === 'video'
-        );
-      if (videoTransceiver) {
-        const myVideoTrack = stream.getVideoTracks()[0];
-        if (myVideoTrack && videoTransceiver.sender.track?.id !== myVideoTrack.id) {
-          await videoTransceiver.sender.replaceTrack(myVideoTrack);
-        }
-        videoTransceiver.direction = 'sendrecv';
-      }
-
-      const answer = await pc.createAnswer();
-      await pc.setLocalDescription(answer);
-      syncRemoteStreamFromPc(pc, inboundStream);
-
-      try {
-        const updatedCall: CallSession = {
-          ...call,
-          status: 'connected',
-          callerVideoEnabled: call.callerVideoEnabled ?? (call.type === 'video'),
-          calleeVideoEnabled: hasInitialVideo,
-          callerAudioMuted: call.callerAudioMuted ?? false,
-          calleeAudioMuted: false,
-          callerScreenSharing: call.callerScreenSharing ?? call.isScreenSharing,
-          calleeScreenSharing: false,
-          offerSenderId: call.offerSenderId || call.callerId,
-          answerSdp: (answer.sdp || '').slice(0, 30000),
-          answerType: answer.type,
-        };
-        await updateDoc(doc(db, 'calls', callId), {
-          answerSdp: updatedCall.answerSdp,
-          answerType: updatedCall.answerType,
-          status: 'connected',
-          callerVideoEnabled: updatedCall.callerVideoEnabled,
-          calleeVideoEnabled: updatedCall.calleeVideoEnabled,
-          callerAudioMuted: updatedCall.callerAudioMuted,
-          calleeAudioMuted: updatedCall.calleeAudioMuted,
-          callerScreenSharing: updatedCall.callerScreenSharing,
-          calleeScreenSharing: updatedCall.calleeScreenSharing,
-          offerSenderId: updatedCall.offerSenderId,
-          updatedAt: serverTimestamp(),
-        });
-        setIncomingCall(null);
-        setActiveCall(updatedCall);
-        activeCallRef.current = updatedCall;
-      } catch (err) {
-        cleanupCallResources();
-        handleFirestoreError(err, OperationType.UPDATE, `calls/${callId}`);
-      }
-
-      bindCallRealtimeSignaling(callId, myUid, call.callerId, pc, inboundStream, call.offerSdp);
-    } catch (err) {
-      cleanupCallResources();
-      throw err;
-    } finally {
-      isAcceptingCallRef.current = false;
-    }
-  };
-
-  const declineOrEndCall = async () => {
-    const targetCall = activeCallRef.current || activeCall || incomingCall;
-    if (targetCall && targetCall.status !== 'ended') {
-      try {
-        await updateDoc(doc(db, 'calls', targetCall.callId), {
-          status: 'ended',
-          isScreenSharing: false,
-          callerScreenSharing: false,
-          calleeScreenSharing: false,
-          updatedAt: serverTimestamp(),
-        });
-      } catch {
-        // ignore
-      }
-    }
-    for (const p of groupCallParticipants) {
-      if (p.callId !== targetCall?.callId && p.status !== 'ended') {
-        updateDoc(doc(db, 'calls', p.callId), {
-          status: 'ended',
-          isScreenSharing: false,
-          callerScreenSharing: false,
-          calleeScreenSharing: false,
-          updatedAt: serverTimestamp(),
-        }).catch(() => {});
-      }
-    }
-    setIncomingCall(null);
-    cleanupCallResources();
-  };
-
-  const applyLocalAudioMuteState = async (targetMuted: boolean, syncToFirestore: boolean) => {
-    const pc = peerConnectionRef.current;
-    const currentCall = activeCallRef.current || activeCall;
-
-    const allLocalAudioTracks = [
-      ...(localStreamRef.current?.getAudioTracks() || []),
-      ...(cameraStreamRef.current?.getAudioTracks() || []),
-      ...(screenStreamRef.current?.getAudioTracks() || []),
-    ];
-
-    allLocalAudioTracks.forEach(track => {
-      track.enabled = !targetMuted;
-    });
-
-    if (pc) {
-      pc.getSenders().forEach(sender => {
-        if (sender.track && sender.track.kind === 'audio') {
-          sender.track.enabled = !targetMuted;
-        }
-      });
-
-      const primaryAudioTrack =
-        allLocalAudioTracks.find(t => t.readyState === 'live') || null;
-      const audioSender = pc.getSenders().find(s => s.track?.kind === 'audio');
-      if (!targetMuted && primaryAudioTrack && (!audioSender || audioSender.track?.readyState !== 'live' || audioSender.track?.id !== primaryAudioTrack.id)) {
-        const needsRenegotiation = await setOutgoingAudioTrack(pc, primaryAudioTrack);
-        if (needsRenegotiation && currentCall) {
-          await updateCallSignalingState(currentCall, {
-            forceRenegotiate: true,
-            audioMuted: false,
-          });
-        }
-      }
-    }
-
-    isAudioMutedRef.current = targetMuted;
-    setIsAudioMuted(targetMuted);
-
-    if (syncToFirestore && currentCall) {
-      await updateCallSignalingState(currentCall, {
-        forceRenegotiate: false,
-        audioMuted: targetMuted,
-      });
-    }
-  };
-
-  const toggleMuteAudio = () => {
-    const nextMuted = !isAudioMutedRef.current;
-    applyLocalAudioMuteState(nextMuted, true).catch(() => {});
-  };
-
-  const toggleMuteVideo = async () => {
-    const currentCall = activeCallRef.current || activeCall;
-    const pc = peerConnectionRef.current;
-
-    // If camera is currently ON -> turn ONLY the camera OFF (preserve user's microphone state)
-    if (!isVideoMutedRef.current) {
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getVideoTracks().forEach(track => {
-          track.enabled = false;
-          track.stop();
-          cameraStreamRef.current?.removeTrack(track);
-        });
-        setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
-      }
-
-      if (!isScreenSharingRef.current) {
-        if (localStreamRef.current) {
-          localStreamRef.current.getVideoTracks().forEach(track => {
-            track.enabled = false;
-            track.stop();
-            localStreamRef.current?.removeTrack(track);
-          });
-          setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
-        }
-        if (pc) {
-          await setOutgoingVideoTrack(pc, null);
-        }
-      }
-
-      setIsVideoMuted(true);
-      isVideoMutedRef.current = true;
-
-      if (currentCall) {
-        await updateCallSignalingState(currentCall, {
-          forceRenegotiate: false,
-          videoEnabled: false,
-          audioMuted: isAudioMutedRef.current,
-        });
-      }
-      return;
-    }
-
-    // Camera is currently OFF -> acquire fresh camera video stream and turn it ON
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-      const videoConstraints: MediaTrackConstraints = selectedCameraId
-        ? {
-            deviceId: { exact: selectedCameraId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { ideal: 30 },
-          }
-        : {
-            facingMode: { ideal: cameraFacingMode },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { ideal: 30 },
-          };
-
-      const camVideoOnly = await navigator.mediaDevices.getUserMedia({
-        video: videoConstraints,
-        audio: false,
-      });
-      const newVideoTrack = camVideoOnly.getVideoTracks()[0];
-      if (!newVideoTrack) return;
-
-      const existingAudioTracks =
-        cameraStreamRef.current?.getAudioTracks() ||
-        localStreamRef.current?.getAudioTracks() ||
-        [];
-      const updatedCameraStream = new MediaStream([...existingAudioTracks, newVideoTrack]);
-      cameraStreamRef.current = updatedCameraStream;
-      setLocalCameraStream(updatedCameraStream);
-
-      await refreshAvailableCameras();
-
-      setIsVideoMuted(false);
-      isVideoMutedRef.current = false;
-
-      // If not currently sharing screen, send the camera track over WebRTC and display in main localStream
-      if (!isScreenSharingRef.current) {
-        localStreamRef.current = updatedCameraStream;
-        setLocalStream(updatedCameraStream);
-
-        let needsRenegotiation = true;
-        if (pc) {
-          await setOutgoingVideoTrack(pc, newVideoTrack, updatedCameraStream);
-          needsRenegotiation = true;
-        }
-        if (currentCall) {
-          await updateCallSignalingState(currentCall, {
-            forceRenegotiate: needsRenegotiation,
-            videoEnabled: true,
-            audioMuted: isAudioMutedRef.current,
-          });
-        }
-      } else if (currentCall) {
-        await updateCallSignalingState(currentCall, {
-          forceRenegotiate: false,
-          videoEnabled: true,
-          audioMuted: isAudioMutedRef.current,
-        });
-      }
-    } catch {
-      // Fallback if exact deviceId failed
-      try {
-        const fallbackStream = await acquireMediaStreamSafe(true, cameraFacingMode);
-        const newVideoTrack = fallbackStream.getVideoTracks()[0];
-        if (!newVideoTrack) return;
-        const existingAudioTracks =
-          cameraStreamRef.current?.getAudioTracks() ||
-          localStreamRef.current?.getAudioTracks() ||
-          [];
-        if (existingAudioTracks.length > 0) {
-          fallbackStream.getAudioTracks().forEach(t => t.stop());
-        }
-        const merged = new MediaStream([
-          ...(existingAudioTracks.length > 0
-            ? existingAudioTracks
-            : fallbackStream.getAudioTracks().map(t => {
-                t.enabled = !isAudioMutedRef.current;
-                return t;
-              })),
-          newVideoTrack,
-        ]);
-        cameraStreamRef.current = merged;
-        setLocalCameraStream(merged);
-        setIsVideoMuted(false);
-        isVideoMutedRef.current = false;
-
-        if (!isScreenSharingRef.current) {
-          localStreamRef.current = merged;
-          setLocalStream(merged);
-          if (pc) {
-            await setOutgoingVideoTrack(pc, newVideoTrack, merged);
-          }
-        }
-        if (currentCall) {
-          await updateCallSignalingState(currentCall, {
-            forceRenegotiate: true,
-            videoEnabled: true,
-            audioMuted: isAudioMutedRef.current,
-          });
-        }
-      } catch {
-        // ignore if camera hardware unavailable
-      }
-    }
-  };
-
-  const switchCamera = async (targetDeviceId?: string) => {
-    const currentCall = activeCallRef.current || activeCall;
-    if (!currentCall) return;
-
-    const nextFacingMode: 'user' | 'environment' =
-      cameraFacingMode === 'user' ? 'environment' : 'user';
-    if (!targetDeviceId) {
-      setCameraFacingMode(nextFacingMode);
-    }
-
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
-
-      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-      const videoInputs = devices.filter(d => d.kind === 'videoinput');
-      setAvailableCameras(videoInputs);
-
-      const currentVideoTrack = cameraStreamRef.current?.getVideoTracks()[0];
-      const currentDeviceId = currentVideoTrack?.getSettings?.().deviceId || selectedCameraId;
-
-      let chosenDeviceId = targetDeviceId || '';
-      if (!chosenDeviceId && videoInputs.length > 1 && currentDeviceId) {
-        const idx = videoInputs.findIndex(d => d.deviceId === currentDeviceId);
-        const nextDevice = videoInputs[(idx + 1) % videoInputs.length];
-        if (nextDevice?.deviceId) {
-          chosenDeviceId = nextDevice.deviceId;
-        }
-      }
-
-      const buildConstraints = (useExactDevice: boolean): MediaTrackConstraints => {
-        if (useExactDevice && chosenDeviceId) {
-          return {
-            deviceId: { exact: chosenDeviceId },
-            width: { ideal: 1280 },
-            height: { ideal: 720 },
-            frameRate: { ideal: 30 },
-          };
-        }
-        return {
-          facingMode: { ideal: nextFacingMode },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 30 },
-        };
-      };
-
-      let newVideoStream: MediaStream;
-      try {
-        newVideoStream = await navigator.mediaDevices.getUserMedia({
-          video: buildConstraints(Boolean(chosenDeviceId)),
-          audio: false,
-        });
-      } catch {
-        newVideoStream = await navigator.mediaDevices.getUserMedia({
-          video: buildConstraints(false),
-          audio: false,
-        });
-      }
-
-      const newVideoTrack = newVideoStream.getVideoTracks()[0];
-      if (!newVideoTrack) return;
-
-      const resolvedSettings = newVideoTrack.getSettings?.();
-      if (resolvedSettings?.deviceId) {
-        setSelectedCameraId(resolvedSettings.deviceId);
-      }
-      if (resolvedSettings?.facingMode === 'environment' || resolvedSettings?.facingMode === 'user') {
-        setCameraFacingMode(resolvedSettings.facingMode);
-      }
-
-      // Stop old camera video tracks cleanly
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getVideoTracks().forEach(t => {
-          t.stop();
-          cameraStreamRef.current?.removeTrack(t);
-        });
-      }
-
-      const existingAudioTracks =
-        cameraStreamRef.current?.getAudioTracks() ||
-        localStreamRef.current?.getAudioTracks() ||
-        [];
-      const updatedCameraStream = new MediaStream([...existingAudioTracks, newVideoTrack]);
-      cameraStreamRef.current = updatedCameraStream;
-      setLocalCameraStream(updatedCameraStream);
-      setIsVideoMuted(false);
-      isVideoMutedRef.current = false;
-
-      const pc = peerConnectionRef.current;
-      if (!isScreenSharingRef.current) {
-        localStreamRef.current = updatedCameraStream;
-        setLocalStream(updatedCameraStream);
-        if (pc) {
-          await setOutgoingVideoTrack(pc, newVideoTrack, updatedCameraStream);
-        }
-        await updateCallSignalingState(currentCall, {
-          forceRenegotiate: true,
-          videoEnabled: true,
-        });
-      } else {
-        await updateCallSignalingState(currentCall, {
-          forceRenegotiate: false,
-          videoEnabled: true,
-        });
-      }
-    } catch {
-      // Fallback if camera switch fails on single-camera device
-    }
-  };
-
-  const switchMicrophone = async (targetDeviceId?: string) => {
-    const currentCall = activeCallRef.current || activeCall;
-    if (!currentCall || !navigator.mediaDevices?.getUserMedia) return;
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices().catch(() => []);
-      const audioInputs = devices.filter(d => d.kind === 'audioinput');
-      setAvailableMics(audioInputs);
-
-      let chosenId = targetDeviceId || '';
-      if (!chosenId && audioInputs.length > 1) {
-        const currentAudioTrack =
-          cameraStreamRef.current?.getAudioTracks()[0] ||
-          localStreamRef.current?.getAudioTracks()[0];
-        const currentId = currentAudioTrack?.getSettings?.().deviceId || selectedMicId;
-        const idx = audioInputs.findIndex(d => d.deviceId === currentId);
-        chosenId = audioInputs[(idx + 1) % audioInputs.length]?.deviceId || '';
-      }
-
-      const audioStream = await navigator.mediaDevices.getUserMedia({
-        audio: chosenId
-          ? {
-              deviceId: { exact: chosenId },
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            }
-          : {
-              echoCancellation: true,
-              noiseSuppression: true,
-              autoGainControl: true,
-            },
-        video: false,
-      });
-
-      const newAudioTrack = audioStream.getAudioTracks()[0];
-      if (!newAudioTrack) return;
-      newAudioTrack.enabled = !isAudioMutedRef.current;
-
-      const resolvedId = newAudioTrack.getSettings?.().deviceId || chosenId;
-      if (resolvedId) setSelectedMicId(resolvedId);
-
-      // Replace audio tracks on local streams cleanly
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getAudioTracks().forEach(t => {
-          t.stop();
-          cameraStreamRef.current?.removeTrack(t);
-        });
-        cameraStreamRef.current.addTrack(newAudioTrack);
-        setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
-      }
-      if (localStreamRef.current) {
-        localStreamRef.current.getAudioTracks().forEach(t => {
-          if (t.id !== newAudioTrack.id) {
-            t.stop();
-            localStreamRef.current?.removeTrack(t);
-          }
-        });
-        if (!localStreamRef.current.getAudioTracks().some(t => t.id === newAudioTrack.id)) {
-          localStreamRef.current.addTrack(newAudioTrack);
-        }
-        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
-      }
-
-      const pc = peerConnectionRef.current;
-      if (pc) {
-        const needsRenegotiation = await setOutgoingAudioTrack(pc, newAudioTrack);
-        if (needsRenegotiation) {
-          await updateCallSignalingState(currentCall, {
-            forceRenegotiate: true,
-            audioMuted: isAudioMutedRef.current,
-          });
-        }
-      }
-      setCallMicError(null);
-      await refreshAvailableMics();
-    } catch {
-      // ignore unavailable microphone switch
-    }
-  };
-
-  const retryMicrophoneAccess = async (): Promise<boolean> => {
-    const currentCall = activeCallRef.current || activeCall;
-    if (!currentCall || !navigator.mediaDevices?.getUserMedia) return false;
-    try {
-      await requestNativeCallPermissions(!isVideoMutedRef.current);
-      const audioStream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-        video: false,
-      });
-      const newAudioTrack = audioStream.getAudioTracks()[0];
-      if (!newAudioTrack) return false;
-      newAudioTrack.enabled = !isAudioMutedRef.current;
-      const resolvedId = newAudioTrack.getSettings?.().deviceId;
-      if (resolvedId) setSelectedMicId(resolvedId);
-
-      if (cameraStreamRef.current) {
-        cameraStreamRef.current.getAudioTracks().forEach(t => {
-          t.stop();
-          cameraStreamRef.current?.removeTrack(t);
-        });
-        cameraStreamRef.current.addTrack(newAudioTrack);
-        setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
-      }
-      if (localStreamRef.current) {
-        localStreamRef.current.getAudioTracks().forEach(t => {
-          if (t.id !== newAudioTrack.id) {
-            t.stop();
-            localStreamRef.current?.removeTrack(t);
-          }
-        });
-        if (!localStreamRef.current.getAudioTracks().some(t => t.id === newAudioTrack.id)) {
-          localStreamRef.current.addTrack(newAudioTrack);
-        }
-        setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
-      } else {
-        const fresh = new MediaStream([newAudioTrack]);
-        localStreamRef.current = fresh;
-        setLocalStream(fresh);
-      }
-
-      const pc = peerConnectionRef.current;
-      if (pc) {
-        const needsRenegotiation = await setOutgoingAudioTrack(pc, newAudioTrack);
-        if (needsRenegotiation) {
-          await updateCallSignalingState(currentCall, {
-            forceRenegotiate: true,
-            audioMuted: isAudioMutedRef.current,
-          });
-        }
-      }
-      setCallMicError(null);
-      await refreshAvailableMics();
-      return true;
-    } catch {
-      setCallMicError('Нет доступа к микрофону — разрешите доступ к микрофону в настройках браузера или устройства.');
-      return false;
-    }
-  };
-
-  const reconnectCall = async (forceIceRestart = true) => {
-    const pc = peerConnectionRef.current;
-    const currentCall = activeCallRef.current || activeCall;
-    if (!pc || !currentCall || currentCall.status === 'ended') return;
-    setCallConnectionState('reconnecting');
-    iceRestartAttemptedRef.current = true;
-    try {
-      const freshConfig = await getDynamicRtcConfig();
-      if (typeof pc.setConfiguration === 'function') {
-        try {
-          pc.setConfiguration(freshConfig);
-        } catch {
-          // ignore if ICE server update unsupported mid-session
-        }
-      }
-      pc.restartIce?.();
-      await updateCallSignalingState(currentCall, {
-        forceRenegotiate: true,
-        iceRestart: forceIceRestart,
-      });
-    } catch {
-      // ignore transient ICE restart race
-    }
-  };
-
-  const toggleSpeakerphone = () => {
-    const nextSpeaker = !isSpeakerOnRef.current;
-    isSpeakerOnRef.current = nextSpeaker;
-    setIsSpeakerOn(nextSpeaker);
-    void syncNativeSpeakerphone(nextSpeaker);
-  };
-
-  useEffect(() => {
-    reconnectCallRef.current = reconnectCall;
-    toggleMuteAudioRef.current = toggleMuteAudio;
-    toggleMuteVideoRef.current = toggleMuteVideo;
-    toggleSpeakerphoneRef.current = toggleSpeakerphone;
-    declineOrEndCallRef.current = declineOrEndCall;
-  });
-
-  // Sync active call state to Android Foreground Service, Windows Tray/Thumbar/PowerSaveBlocker & MediaSession
-  useEffect(() => {
-    if (!activeCall || activeCall.status === 'ended') {
-      void syncBackgroundCallPlatforms(null);
-      return;
-    }
-
-    const myUid = firebaseUser?.uid;
-    const isCallerSide = Boolean(myUid && activeCall.callerId === myUid);
-    const peerUid = isCallerSide ? activeCall.calleeId : activeCall.callerId;
-    const peerUser = usersDirectory.find(u => u.uid === peerUid);
-    const peerName =
-      groupCallParticipants.length > 1
-        ? activeCall.callerName
-        : peerUser?.displayName || activeCall.callerName || 'Собеседник';
-    const peerAvatar =
-      groupCallParticipants.length > 1
-        ? activeCall.callerAvatar
-        : peerUser?.avatarUrl || activeCall.callerAvatar || '';
-
-    const statusText =
-      activeCall.status === 'ringing'
-        ? 'Вызов...'
-        : callConnectionState === 'reconnecting'
-        ? 'Переподключение...'
-        : callConnectionState === 'connecting'
-        ? 'Соединение...'
-        : callConnectionState === 'failed'
-        ? 'Связь прервана'
-        : 'На связи';
-
-    const startedAtMs =
-      callConnectedAtMsRef.current ||
-      extractTimestampMs(activeCall.createdAt, activeCall.callId) ||
-      Date.now();
-
-    void syncBackgroundCallPlatforms(
-      {
-        callId: activeCall.callId,
-        peerName,
-        peerAvatar,
-        callType: activeCall.type,
-        status: activeCall.status,
-        statusText,
-        isAudioMuted,
-        isVideoMuted,
-        isSpeakerOn,
-        isScreenSharing,
-        startedAtMs,
-      },
-      {
-        onToggleMute: () => toggleMuteAudioRef.current?.(),
-        onToggleCamera: () => void toggleMuteVideoRef.current?.(),
-        onEndCall: () => void declineOrEndCallRef.current?.(),
-      }
-    );
-  }, [
-    activeCall,
-    firebaseUser?.uid,
-    usersDirectory,
-    groupCallParticipants.length,
-    callConnectionState,
-    isAudioMuted,
-    isVideoMuted,
-    isSpeakerOn,
-    isScreenSharing,
-  ]);
-
-  // Automatic WebRTC ICE restart when network connectivity is restored
-  useEffect(() => {
-    if (!isOnline) return;
-    const currentCall = activeCallRef.current;
-    const pc = peerConnectionRef.current;
-    if (!currentCall || currentCall.status === 'ended' || !pc) return;
-
-    const cState = pc.connectionState;
-    const iState = pc.iceConnectionState;
-    if (
-      cState !== 'connected' &&
-      iState !== 'connected' &&
-      iState !== 'completed'
-    ) {
-      iceRestartAttemptedRef.current = false;
-      reconnectAttemptCountRef.current = 0;
-      const timer = window.setTimeout(() => {
-        if (activeCallRef.current && peerConnectionRef.current === pc && isOnlineRef.current) {
-          void reconnectCallRef.current?.(true);
-        }
-      }, 400);
-      return () => window.clearTimeout(timer);
-    }
-  }, [isOnline, activeCall?.callId]);
-
-  // Recover mic track, audio element playback & ICE health on foreground resume / unlock / Windows power events + unload beacon
-  useEffect(() => {
-    const sendCallEndBeacon = () => {
-      const targetCall = activeCallRef.current;
-      if (!targetCall || targetCall.status === 'ended') return;
-      const token = latestIdTokenRef.current;
-      const extraIds = groupCallParticipantsRef.current
-        .map(p => p.callId)
-        .filter(id => id && id !== targetCall.callId);
-
-      if (token) {
-        try {
-          void fetch(resolveApiUrl('/api/calls/end-beacon'), {
-            method: 'POST',
-            keepalive: true,
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({
-              callId: targetCall.callId,
-              extraCallIds: extraIds,
-            }),
-          });
-        } catch {
-          // ignore network unload errors
-        }
-      }
-    };
-
-    const recoverAudioAndConnectionOnResume = async () => {
-      const currentCall = activeCallRef.current;
-      const pc = peerConnectionRef.current;
-      if (!currentCall || currentCall.status === 'ended') return;
-
-      // Re-acquire microphone track if OS suspended/killed it while app was paused in background
-      if (!isAudioMutedRef.current && navigator.mediaDevices?.getUserMedia) {
-        const currentTracks = [
-          ...(localStreamRef.current?.getAudioTracks() || []),
-          ...(cameraStreamRef.current?.getAudioTracks() || []),
-        ];
-        const hasLiveAudio = currentTracks.some(t => t.readyState === 'live');
-        if (!hasLiveAudio) {
-          try {
-            const recovered = await navigator.mediaDevices.getUserMedia({
-              audio: {
-                echoCancellation: true,
-                noiseSuppression: true,
-                autoGainControl: true,
-              },
-              video: false,
-            });
-            const newTrack = recovered.getAudioTracks()[0];
-            if (newTrack) {
-              newTrack.enabled = !isAudioMutedRef.current;
-              if (localStreamRef.current) {
-                localStreamRef.current.getAudioTracks().forEach(t => {
-                  try {
-                    t.stop();
-                  } catch {
-                    // ignore
-                  }
-                  localStreamRef.current?.removeTrack(t);
-                });
-                localStreamRef.current.addTrack(newTrack);
-                setLocalStream(new MediaStream(localStreamRef.current.getTracks()));
-              }
-              if (cameraStreamRef.current) {
-                cameraStreamRef.current.getAudioTracks().forEach(t => {
-                  try {
-                    t.stop();
-                  } catch {
-                    // ignore
-                  }
-                  cameraStreamRef.current?.removeTrack(t);
-                });
-                cameraStreamRef.current.addTrack(newTrack);
-                setLocalCameraStream(new MediaStream(cameraStreamRef.current.getTracks()));
-              }
-              if (pc) {
-                await setOutgoingAudioTrack(pc, newTrack);
-              }
-            }
-          } catch {
-            // ignore if hardware temporarily busy
-          }
-        }
-      }
-
-      window.dispatchEvent(new CustomEvent('mender:call-foreground-resume'));
-      void syncNativeSpeakerphone(isSpeakerOnRef.current);
-
-      const onlineNow = await (checkNetworkNowRef.current?.() ?? Promise.resolve(isOnlineRef.current));
-      if (onlineNow && pc) {
-        const cState = pc.connectionState;
-        const iState = pc.iceConnectionState;
-        if (
-          cState === 'disconnected' ||
-          cState === 'failed' ||
-          iState === 'disconnected' ||
-          iState === 'failed'
-        ) {
-          iceRestartAttemptedRef.current = false;
-          reconnectAttemptCountRef.current = 0;
-          void reconnectCallRef.current?.(true);
-        }
-      }
-    };
-
-    const unsubPlatform = subscribeNativeCallPlatformEvents({
-      onCallAction: action => {
-        if (action === 'toggle_mute') {
-          toggleMuteAudioRef.current?.();
-        } else if (action === 'toggle_speaker') {
-          toggleSpeakerphoneRef.current?.();
-        } else if (action === 'toggle_camera') {
-          void toggleMuteVideoRef.current?.();
-        } else if (action === 'end_call') {
-          void declineOrEndCallRef.current?.();
-        } else if (action === 'open_call') {
-          setIsCallMinimized(false);
-        } else if (action === 'app_quitting') {
-          sendCallEndBeacon();
-          void declineOrEndCallRef.current?.();
-        }
-      },
-      onPowerEvent: event => {
-        if (event === 'resume' || event === 'unlock-screen') {
-          void recoverAudioAndConnectionOnResume();
-        }
-      },
-      onTaskRemoved: () => {
-        sendCallEndBeacon();
-        cleanupCallResources();
-      },
-    });
-
-    const handleResumeEvent = () => {
-      void recoverAudioAndConnectionOnResume();
-    };
-
-    const handleBeforeUnload = () => {
-      sendCallEndBeacon();
-      void syncBackgroundCallPlatforms(null);
-    };
-
-    const handlePageHide = (e: PageTransitionEvent) => {
-      if (e.persisted) return; // Do NOT end call on bfcache/tab suspend — only real process unload
-      sendCallEndBeacon();
-      void syncBackgroundCallPlatforms(null);
-    };
-
-    window.addEventListener('mender:visibility-resume', handleResumeEvent);
-    window.addEventListener('beforeunload', handleBeforeUnload);
-    window.addEventListener('pagehide', handlePageHide);
-
-    return () => {
-      unsubPlatform();
-      window.removeEventListener('mender:visibility-resume', handleResumeEvent);
-      window.removeEventListener('beforeunload', handleBeforeUnload);
-      window.removeEventListener('pagehide', handlePageHide);
-    };
-  }, [cleanupCallResources]);
+  const acceptIncomingCall = useCallback(async () => {
+    if (!incomingCall) return;
+    await callManager.acceptIncomingCall(incomingCall);
+  }, [incomingCall]);
+
+  const declineOrEndCall = useCallback(async () => {
+    await callManager.declineOrEndCall(incomingCall);
+  }, [incomingCall]);
+
+  const toggleMuteAudio = callManager.toggleMuteAudio;
+  const toggleMuteVideo = callManager.toggleMuteVideo;
+  const switchCamera = callManager.switchCamera;
+  const switchMicrophone = callManager.switchMicrophone;
+  const retryMicrophoneAccess = callManager.retryMicrophoneAccess;
+  const reconnectCall = callManager.reconnectCall;
+  const toggleSpeakerphone = callManager.toggleSpeakerphone;
 
   // Live real-time listener for active call chat metadata & callChatEnabled flag
   useEffect(() => {
@@ -9888,147 +8148,9 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [hasCloudAuth, activeCallChatDirect, ownedChatsMap, peerChatsMap, memberFetchedChatsMap, publicChatsMap, chats]
   );
 
-  const stopScreenShare = useCallback(async () => {
-    const currentCall = activeCallRef.current || activeCall;
-    const pc = peerConnectionRef.current;
-
-    if (screenStreamRef.current) {
-      screenStreamRef.current.getTracks().forEach(t => {
-        t.onended = null;
-        t.stop();
-      });
-      screenStreamRef.current = null;
-    }
-    setLocalScreenStream(null);
-    setIsScreenSharing(false);
-    isScreenSharingRef.current = false;
-
-    const camVideoTrack =
-      !isVideoMutedRef.current
-        ? cameraStreamRef.current?.getVideoTracks().find(t => t.readyState === 'live') || null
-        : null;
-
-    const audioTracks =
-      cameraStreamRef.current?.getAudioTracks() ||
-      localStreamRef.current?.getAudioTracks() ||
-      [];
-
-    if (camVideoTrack) {
-      const restoredStream = new MediaStream([...audioTracks, camVideoTrack]);
-      localStreamRef.current = restoredStream;
-      setLocalStream(restoredStream);
-      if (pc) {
-        await setOutgoingVideoTrack(pc, camVideoTrack, restoredStream);
-      }
-    } else {
-      const audioOnlyStream = new MediaStream([...audioTracks]);
-      localStreamRef.current = audioOnlyStream;
-      setLocalStream(audioOnlyStream);
-      if (pc) {
-        await setOutgoingVideoTrack(pc, null);
-      }
-    }
-
-    if (currentCall) {
-      await updateCallSignalingState(currentCall, {
-        forceRenegotiate: true,
-        screenSharing: false,
-        videoEnabled: Boolean(camVideoTrack),
-      });
-    }
-  }, [activeCall]);
-
-  const startScreenShare = async (options?: ScreenShareOptions): Promise<boolean> => {
-    const currentCall = activeCallRef.current || activeCall;
-    if (!currentCall) return false;
-    const pc = peerConnectionRef.current;
-
-    try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-        return false;
-      }
-
-      const targetWidth = options?.resolution === '720p' ? 1280 : 1920;
-      const targetHeight = options?.resolution === '720p' ? 720 : 1080;
-      const targetFps = options?.fps || 30;
-      const surface = options?.surface || 'monitor';
-
-      const displayMediaConstraints: DisplayMediaStreamOptions = {
-        video: {
-          displaySurface: surface,
-          width: { ideal: targetWidth, max: 1920 },
-          height: { ideal: targetHeight, max: 1080 },
-          frameRate: { ideal: targetFps, max: 60 },
-        } as MediaTrackConstraints,
-        audio: options?.includeSystemAudio !== false,
-      };
-
-      const displayStream = await navigator.mediaDevices.getDisplayMedia(displayMediaConstraints);
-      const screenTrack = displayStream.getVideoTracks()[0];
-      if (!screenTrack) return false;
-
-      if ('contentHint' in screenTrack) {
-        try {
-          screenTrack.contentHint = targetFps >= 60 ? 'motion' : 'detail';
-        } catch {
-          // ignore
-        }
-      }
-
-      // Stop previous screen stream if switching screen source live
-      if (screenStreamRef.current) {
-        screenStreamRef.current.getTracks().forEach(t => {
-          t.onended = null;
-          t.stop();
-        });
-      }
-
-      screenStreamRef.current = displayStream;
-      setLocalScreenStream(displayStream);
-
-      const micAudioTracks =
-        cameraStreamRef.current?.getAudioTracks() ||
-        localStreamRef.current?.getAudioTracks() ||
-        [];
-      const combinedStream = new MediaStream([...micAudioTracks, screenTrack]);
-      localStreamRef.current = combinedStream;
-      setLocalStream(combinedStream);
-
-      if (pc) {
-        await setOutgoingVideoTrack(pc, screenTrack, combinedStream);
-      }
-
-      screenTrack.onended = () => {
-        stopScreenShare().catch(() => {});
-      };
-
-      setIsScreenSharing(true);
-      isScreenSharingRef.current = true;
-
-      await updateCallSignalingState(currentCall, {
-        forceRenegotiate: true,
-        screenSharing: true,
-        screenSurface: surface,
-      });
-
-      return true;
-    } catch {
-      // User canceled native screen picker or permission denied
-      return false;
-    }
-  };
-
-  const toggleScreenShare = async (options?: ScreenShareOptions): Promise<boolean> => {
-    if (!isScreenSharingRef.current) {
-      return await startScreenShare(options);
-    } else if (options) {
-      // Switching screen source while already sharing
-      return await startScreenShare(options);
-    } else {
-      await stopScreenShare();
-      return false;
-    }
-  };
+  const stopScreenShare = callManager.stopScreenShare;
+  const startScreenShare = callManager.startScreenShare;
+  const toggleScreenShare = callManager.toggleScreenShare;
 
   return (
     <ChatContext.Provider

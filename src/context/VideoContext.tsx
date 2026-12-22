@@ -1721,6 +1721,21 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         mediaOptions.mediaFile.name,
         450000
       );
+      if (!finalMediaUrl || finalMediaUrl.startsWith('idb://') || finalMediaUrl.startsWith('blob:')) {
+        throw new StorageUploadError(
+          'Не удалось загрузить медиафайл комментария в Firebase Storage.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+    } else if (finalMediaUrl && (finalMediaUrl.startsWith('idb://') || finalMediaUrl.startsWith('blob:'))) {
+      throw new StorageUploadError(
+        'Нельзя прикреплять локальную ссылку к комментарию.',
+        'invalid',
+        false,
+        'local_url'
+      );
     }
 
     const commentId = sanitizeId(`vcom_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`);
