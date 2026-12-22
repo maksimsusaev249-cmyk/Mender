@@ -34,12 +34,40 @@ import {
 import { sanitizeId } from '../utils/crypto';
 import {
   uploadVideoWithProgress,
+  uploadToStorageResumable,
   uploadMediaFile,
   validateCoverImageFile,
   listOfflineVideoIds,
+  listOfflineVideoMeta,
+  saveOfflineMediaMeta,
   cacheMediaUrlForOffline,
   resolvePlayableMediaUrl,
+  isCloudHttpUrl,
+  StorageUploadError,
+  compressImageToDataUrl,
 } from '../utils/media';
+import {
+  VideoUploadQueueItem,
+  enqueueVideoUpload,
+  flushVideoUploadQueue,
+  isNetworkOnlineNow,
+  listVideoUploads,
+  registerVideoUploadProcessor,
+  removeVideoUpload,
+  retryVideoUploadItem,
+  VIDEO_UPLOAD_QUEUE_EVENT,
+} from '../utils/videoUploadQueue';
+import { migrateLegacyVideos } from '../utils/legacyIdbMigration';
+
+export class VideoQueuedError extends Error {
+  public readonly queueId: string;
+  public readonly isQueuedOffline = true;
+  constructor(message: string, queueId: string) {
+    super(message);
+    this.name = 'VideoQueuedError';
+    this.queueId = queueId;
+  }
+}
 import { saveBlobOnDesktopOrBrowser } from '../utils/electron';
 import {
   saveOfflineSnapshot,
@@ -106,6 +134,10 @@ interface VideoContextType {
   videoNotifications: VideoNotification[];
   unreadNotificationsCount: number;
   offlineVideoIds: Record<string, boolean>;
+  offlineSavedVideos: MenderVideo[];
+  queuedUploads: VideoUploadQueueItem[];
+  retryQueuedUpload: (queueId: string) => Promise<void>;
+  cancelQueuedUpload: (queueId: string) => Promise<void>;
   refreshOfflineVideoIds: () => Promise<void>;
   accessContext: VideoAccessContext;
   // Navigation state inside Mender Video
@@ -217,6 +249,8 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [myPlaylists, setMyPlaylists] = useState<VideoPlaylist[]>([]);
   const [videoNotifications, setVideoNotifications] = useState<VideoNotification[]>([]);
   const [offlineVideoIds, setOfflineVideoIds] = useState<Record<string, boolean>>({});
+  const [offlineSavedSnapshots, setOfflineSavedSnapshots] = useState<MenderVideo[]>([]);
+  const [queuedUploads, setQueuedUploads] = useState<VideoUploadQueueItem[]>([]);
 
   const [videoSubView, setVideoSubView] = useState<VideoSubView>('home');
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
@@ -239,17 +273,61 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   );
 
   const refreshOfflineVideoIds = useCallback(async () => {
-    const ids = await listOfflineVideoIds();
+    const [ids, metas] = await Promise.all([listOfflineVideoIds(), listOfflineVideoMeta()]);
     const map: Record<string, boolean> = {};
     ids.forEach(id => {
       map[id] = true;
     });
+    const snapshots: MenderVideo[] = [];
+    for (const meta of metas) {
+      if ((meta.kind === 'video' || meta.kind === 'reel') && meta.docSnapshot && map[meta.id]) {
+        const snap = meta.docSnapshot as unknown as MenderVideo;
+        if (snap && snap.videoId) {
+          snapshots.push(snap);
+        }
+      }
+    }
     setOfflineVideoIds(map);
+    setOfflineSavedSnapshots(snapshots);
   }, []);
+
+  const refreshQueuedUploads = useCallback(async () => {
+    const uid = firebaseUser?.uid;
+    const list = await listVideoUploads(uid || undefined);
+    setQueuedUploads(list.filter(i => i.kind === 'video'));
+  }, [firebaseUser?.uid]);
 
   useEffect(() => {
     void refreshOfflineVideoIds();
+    const handleOfflineChanged = () => {
+      void refreshOfflineVideoIds();
+    };
+    window.addEventListener('mender:offline-media-changed', handleOfflineChanged);
+    return () => {
+      window.removeEventListener('mender:offline-media-changed', handleOfflineChanged);
+    };
   }, [refreshOfflineVideoIds]);
+
+  useEffect(() => {
+    void refreshQueuedUploads();
+    const handleQueueChanged = () => {
+      void refreshQueuedUploads();
+    };
+    window.addEventListener(VIDEO_UPLOAD_QUEUE_EVENT, handleQueueChanged);
+    return () => {
+      window.removeEventListener(VIDEO_UPLOAD_QUEUE_EVENT, handleQueueChanged);
+    };
+  }, [refreshQueuedUploads]);
+
+  const retryQueuedUpload = useCallback(async (queueId: string) => {
+    await retryVideoUploadItem(queueId);
+    await refreshQueuedUploads();
+  }, [refreshQueuedUploads]);
+
+  const cancelQueuedUpload = useCallback(async (queueId: string) => {
+    await removeVideoUpload(queueId);
+    await refreshQueuedUploads();
+  }, [refreshQueuedUploads]);
 
   const refreshVideosFeed = useCallback(async () => {
     const uid = hasCloudAuth ? firebaseUser?.uid : null;
@@ -715,6 +793,7 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const allAccessibleVideos: MenderVideo[] = React.useMemo(() => {
     const map = new Map<string, MenderVideo>();
+    offlineSavedSnapshots.forEach(v => map.set(v.videoId, v));
     publicVideos.forEach(v => map.set(v.videoId, v));
     selectedAccessVideos.forEach(v => map.set(v.videoId, v));
     relationVideos.forEach(v => map.set(v.videoId, v));
@@ -722,17 +801,183 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     myVideos.forEach(v => map.set(v.videoId, v));
     const viewerUid = firebaseUser?.uid || null;
     return Array.from(map.values())
-      .filter(v => canWatchVideo(v, viewerUid, accessContext))
+      .filter(v => offlineVideoIds[v.videoId] || canWatchVideo(v, viewerUid, accessContext))
       .sort((a, b) => extractTsMs(b.createdAt, b.videoId) - extractTsMs(a.createdAt, a.videoId));
   }, [
+    offlineSavedSnapshots,
     publicVideos,
     selectedAccessVideos,
     relationVideos,
     fetchedLikedExtraVideos,
     myVideos,
+    offlineVideoIds,
     firebaseUser?.uid,
     accessContext,
   ]);
+
+  const offlineSavedVideos: MenderVideo[] = React.useMemo(
+    () => allAccessibleVideos.filter(v => Boolean(offlineVideoIds[v.videoId])),
+    [allAccessibleVideos, offlineVideoIds]
+  );
+
+  // Trigger non-destructive legacy idb:// video migration when online
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid || !myVideos.length) return;
+    const hasLegacy = myVideos.some(v => v.authorId === firebaseUser.uid && v.videoUrl?.startsWith('idb://'));
+    if (!hasLegacy) return;
+    void migrateLegacyVideos(
+      firebaseUser.uid,
+      myVideos.map(v => ({
+        videoId: v.videoId,
+        authorId: v.authorId,
+        videoUrl: v.videoUrl,
+        thumbnailUrl: v.thumbnailUrl,
+        mimeType: v.mimeType,
+        title: v.title,
+        isReel: isReelVideo(v),
+      }))
+    );
+  }, [hasCloudAuth, firebaseUser?.uid, myVideos]);
+
+  // Register background queue processor for offline video/reel uploads
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid) return;
+    const uid = firebaseUser.uid;
+
+    registerVideoUploadProcessor('video', async (item, helpers) => {
+      const m = item.metadata as {
+        videoId: string;
+        authorName: string;
+        authorUsername: string;
+        authorAvatar: string;
+        title: string;
+        description: string;
+        category: string;
+        hashtags: string[];
+        thumbnailUrl: string;
+        duration: number;
+        status: 'draft' | 'published';
+        visibility: VisibilityType;
+        contentType: VideoContentType;
+        isReel: boolean;
+        privacy: VideoPrivacySettings;
+        isEdit?: boolean;
+      };
+
+      const videoId = sanitizeId(m.videoId || item.id);
+      let finalThumbnailUrl = String(m.thumbnailUrl || '').slice(0, 750000);
+      if (item.coverBlob) {
+        try {
+          const safeCover = (item.coverFileName || 'cover.jpg').replace(/[^a-zA-Z0-9._-]/g, '_');
+          finalThumbnailUrl = await uploadToStorageResumable(
+            `mender_videos/${uid}/${videoId}_cover_${safeCover}`,
+            item.coverBlob,
+            item.coverBlob.type || 'image/jpeg'
+          );
+        } catch {
+          finalThumbnailUrl = await compressImageToDataUrl(item.coverBlob, 720, 0.72, 220000);
+        }
+      }
+
+      const fileObj = new File([item.fileBlob], item.fileName, { type: item.mimeType || 'video/mp4' });
+      const cloudUrl = await uploadVideoWithProgress(
+        fileObj,
+        uid,
+        videoId,
+        pct => void helpers.setProgress(pct),
+        finalThumbnailUrl
+      );
+
+      if (!isCloudHttpUrl(cloudUrl)) {
+        throw new StorageUploadError(
+          'Firebase Storage не вернул облачный URL для видео.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+
+      const videoDoc: MenderVideo = {
+        videoId,
+        authorId: uid,
+        authorName: (m.authorName || profile?.displayName || 'Пользователь').slice(0, 80),
+        authorUsername: (m.authorUsername || profile?.username || 'user').slice(0, 40),
+        authorAvatar: (m.authorAvatar || profile?.avatarUrl || '').slice(0, 2000),
+        title: (m.title || item.title).slice(0, 140),
+        description: (m.description || '').slice(0, 4000),
+        category: (m.category || 'Технологии и IT').slice(0, 60),
+        hashtags: Array.isArray(m.hashtags) ? m.hashtags : [],
+        videoUrl: cloudUrl,
+        thumbnailUrl: finalThumbnailUrl.slice(0, 800000),
+        duration: Math.max(1, Math.min(86400, Math.round(m.duration || 10))),
+        sizeBytes: item.sizeBytes,
+        mimeType: (item.mimeType || 'video/mp4').slice(0, 64),
+        status: m.status || 'published',
+        visibility: m.visibility || 'public',
+        contentType: m.contentType || 'video',
+        isReel: Boolean(m.isReel),
+        watchAccess: m.privacy?.watchAccess || 'everyone',
+        watchAllowedUserIds: sanitizeAllowedUserIds(m.privacy?.watchAllowedUserIds || []),
+        commentAccess: m.privacy?.commentAccess || 'everyone',
+        commentAllowedUserIds: sanitizeAllowedUserIds(m.privacy?.commentAllowedUserIds || []),
+        shareAccess: m.privacy?.shareAccess || 'everyone',
+        downloadAccess: m.privacy?.downloadAccess || 'everyone',
+        commentMediaAccess: m.privacy?.commentMediaAccess || 'everyone',
+        commentMediaAllowedUserIds: sanitizeAllowedUserIds(m.privacy?.commentMediaAllowedUserIds || []),
+        viewsCount: 0,
+        likesCount: 0,
+        commentsCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+
+      const videoRef = doc(db, 'mender_videos', videoId);
+      if (m.isEdit) {
+        await updateDoc(videoRef, {
+          title: videoDoc.title,
+          description: videoDoc.description,
+          category: videoDoc.category,
+          hashtags: videoDoc.hashtags,
+          videoUrl: videoDoc.videoUrl,
+          thumbnailUrl: videoDoc.thumbnailUrl,
+          duration: videoDoc.duration,
+          sizeBytes: videoDoc.sizeBytes,
+          mimeType: videoDoc.mimeType,
+          status: videoDoc.status,
+          visibility: videoDoc.visibility,
+          contentType: videoDoc.contentType,
+          isReel: videoDoc.isReel,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(videoRef, videoDoc);
+      }
+
+      await saveOfflineMediaMeta({
+        id: videoId,
+        localKey: `offline_vid_${videoId}`,
+        kind: videoDoc.isReel ? 'reel' : 'video',
+        title: videoDoc.title,
+        remoteUrl: cloudUrl,
+        mimeType: videoDoc.mimeType,
+        sizeBytes: videoDoc.sizeBytes,
+        posterDataUrl: videoDoc.thumbnailUrl,
+        duration: videoDoc.duration,
+        authorName: videoDoc.authorName,
+        savedAtMs: Date.now(),
+        docSnapshot: sanitizeForSnapshot({
+          ...videoDoc,
+          createdAt: { seconds: Math.floor(Date.now() / 1000) },
+          updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+        }) as unknown as Record<string, unknown>,
+      });
+
+      await refreshOfflineVideoIds();
+      return { remoteUrl: cloudUrl };
+    });
+
+    void flushVideoUploadQueue(uid);
+  }, [hasCloudAuth, firebaseUser?.uid, profile?.displayName, profile?.username, profile?.avatarUrl, refreshOfflineVideoIds]);
 
   const regularVideos: MenderVideo[] = React.useMemo(
     () => allAccessibleVideos.filter(v => !isReelVideo(v)),
@@ -830,37 +1075,6 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (params.onProgress) params.onProgress(Math.max(0, Math.min(100, Math.round(p))));
     };
 
-    let finalThumbnailUrl = (params.thumbnailUrl || '').slice(0, 750000);
-    if (params.customCoverFile) {
-      const coverErr = validateCoverImageFile(params.customCoverFile);
-      if (coverErr) throw new Error(coverErr);
-      finalThumbnailUrl = await uploadMediaFile(
-        params.customCoverFile,
-        uid,
-        'posts',
-        params.customCoverFile.name,
-        280000
-      );
-    }
-
-    let finalVideoUrl = params.existingVideo?.videoUrl || '';
-    let sizeBytes = params.existingVideo?.sizeBytes || 0;
-    let mimeType = params.existingVideo?.mimeType || 'video/mp4';
-
-    if (params.file) {
-      sizeBytes = Math.min(200000000, params.file.size);
-      mimeType = (params.file.type || 'video/mp4').slice(0, 64);
-      finalVideoUrl = await uploadVideoWithProgress(
-        params.file,
-        uid,
-        videoId,
-        pct => reportProgress(Math.round(pct * 0.9)),
-        finalThumbnailUrl
-      );
-    } else {
-      reportProgress(85);
-    }
-
     const cleanTags = Array.from(
       new Set(
         params.hashtags
@@ -888,6 +1102,112 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         };
     const resolvedVisibility: VisibilityType =
       params.status === 'draft' ? 'private' : watchAccessToVisibility(privacy.watchAccess);
+
+    let finalThumbnailUrl = (params.thumbnailUrl || '').slice(0, 750000);
+    if (params.customCoverFile) {
+      const coverErr = validateCoverImageFile(params.customCoverFile);
+      if (coverErr) throw new Error(coverErr);
+    }
+
+    const enqueueForLater = async (reasonMsg: string) => {
+      const qItem = await enqueueVideoUpload({
+        id: `vq_vid_${videoId}`,
+        uid,
+        kind: 'video',
+        title: cleanTitle,
+        fileBlob: params.file!,
+        fileName: params.file!.name,
+        mimeType: params.file!.type || 'video/mp4',
+        coverBlob: params.customCoverFile || null,
+        coverFileName: params.customCoverFile?.name,
+        lastError: reasonMsg,
+        metadata: {
+          videoId,
+          authorName: profile.displayName.slice(0, 80),
+          authorUsername: profile.username.slice(0, 40),
+          authorAvatar: profile.avatarUrl.slice(0, 2000),
+          title: cleanTitle,
+          description: (params.description || '').trim().slice(0, 4000),
+          category: (params.category || 'Технологии и IT').trim().slice(0, 60),
+          hashtags: cleanTags,
+          thumbnailUrl: finalThumbnailUrl,
+          duration: Math.max(1, Math.min(86400, Math.round(params.duration || 10))),
+          status: params.status,
+          visibility: resolvedVisibility,
+          contentType,
+          isReel: contentType === 'reel',
+          privacy,
+          isEdit: Boolean(params.existingVideo),
+        },
+      });
+      await refreshQueuedUploads();
+      throw new VideoQueuedError(reasonMsg, qItem.id);
+    };
+
+    if (params.file && !(await isNetworkOnlineNow())) {
+      await enqueueForLater(
+        'Нет интернета. Видео сохранено в очередь и автоматически загрузится в облако после восстановления сети.'
+      );
+    }
+
+    if (params.customCoverFile) {
+      try {
+        const safeCover = params.customCoverFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        finalThumbnailUrl = await uploadToStorageResumable(
+          `mender_videos/${uid}/${videoId}_cover_${safeCover}`,
+          params.customCoverFile,
+          params.customCoverFile.type || 'image/jpeg'
+        );
+      } catch (coverErr) {
+        if (params.file && coverErr instanceof StorageUploadError && coverErr.code === 'offline') {
+          await enqueueForLater(
+            'Нет интернета. Видео сохранено в очередь и автоматически загрузится в облако после восстановления сети.'
+          );
+        }
+        finalThumbnailUrl = await compressImageToDataUrl(params.customCoverFile, 720, 0.72, 220000);
+      }
+    }
+
+    let finalVideoUrl = params.existingVideo?.videoUrl || '';
+    let sizeBytes = params.existingVideo?.sizeBytes || 0;
+    let mimeType = params.existingVideo?.mimeType || 'video/mp4';
+
+    if (params.file) {
+      sizeBytes = Math.min(200000000, params.file.size);
+      mimeType = (params.file.type || 'video/mp4').slice(0, 64);
+      try {
+        finalVideoUrl = await uploadVideoWithProgress(
+          params.file,
+          uid,
+          videoId,
+          pct => reportProgress(Math.round(pct * 0.94)),
+          finalThumbnailUrl
+        );
+      } catch (err) {
+        const isRetryableStorageErr =
+          err instanceof StorageUploadError && (err.code === 'offline' || err.retryable);
+        if (isRetryableStorageErr) {
+          await enqueueForLater(
+            err.code === 'offline'
+              ? 'Нет интернета. Видео сохранено в очередь и загрузится автоматически после восстановления сети.'
+              : `${err.message} Видео сохранено в очередь для повторной загрузки.`
+          );
+        }
+        throw err;
+      }
+    } else {
+      reportProgress(85);
+    }
+
+    // Strict guard: never persist idb:// as a published video URL
+    if (!finalVideoUrl || finalVideoUrl.startsWith('idb://') || (!isCloudHttpUrl(finalVideoUrl) && params.file)) {
+      throw new StorageUploadError(
+        'Не удалось получить облачный URL из Firebase Storage. Публикация не завершена.',
+        'unknown',
+        true,
+        'no_cloud_url'
+      );
+    }
 
     const videoDoc: MenderVideo = {
       videoId,
@@ -963,6 +1283,28 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         });
       } else {
         await setDoc(videoRef, videoDoc);
+      }
+
+      if (params.file) {
+        await saveOfflineMediaMeta({
+          id: videoId,
+          localKey: `offline_vid_${videoId}`,
+          kind: videoDoc.isReel ? 'reel' : 'video',
+          title: videoDoc.title,
+          remoteUrl: videoDoc.videoUrl,
+          mimeType: videoDoc.mimeType,
+          sizeBytes: videoDoc.sizeBytes,
+          posterDataUrl: videoDoc.thumbnailUrl,
+          duration: videoDoc.duration,
+          authorName: videoDoc.authorName,
+          savedAtMs: Date.now(),
+          docSnapshot: sanitizeForSnapshot({
+            ...videoDoc,
+            createdAt: { seconds: Math.floor(Date.now() / 1000) },
+            updatedAt: { seconds: Math.floor(Date.now() / 1000) },
+          }) as unknown as Record<string, unknown>,
+        });
+        await refreshOfflineVideoIds();
       }
       reportProgress(100);
       return videoDoc;
@@ -1788,6 +2130,10 @@ export const VideoProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         videoNotifications,
         unreadNotificationsCount,
         offlineVideoIds,
+        offlineSavedVideos,
+        queuedUploads,
+        retryQueuedUpload,
+        cancelQueuedUpload,
         refreshOfflineVideoIds,
         accessContext,
         videoSubView,

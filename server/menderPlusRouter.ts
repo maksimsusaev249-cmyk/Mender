@@ -786,6 +786,12 @@ export async function handleMenderPlusRoute(params: {
     if (!mediaUrl || mediaUrl.length > 950000) {
       return jsonResp({ error: 'Медиафайл не выбран или не удалось обработать источник' }, 400);
     }
+    if (mediaUrl.toLowerCase().startsWith('idb://')) {
+      return jsonResp(
+        { error: 'Нельзя публиковать локальную ссылку idb://. Загрузите медиафайл в Firebase Storage.' },
+        400
+      );
+    }
 
     const userPub = await storage.getDoc(`users/${uid}`);
     const callerStatus = await resolveUserMenderPlusStatus(storage, uid, nowMs);
@@ -908,6 +914,42 @@ export async function handleMenderPlusRoute(params: {
   }
 
   // -----------------------------------------------------------------------
+  // POST /api/mender-plus/stories/migrate-url
+  // -----------------------------------------------------------------------
+  if (pathname === '/api/mender-plus/stories/migrate-url') {
+    const storyId = String(body.storyId || '').trim();
+    const mediaUrl = String(body.mediaUrl || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,128}$/.test(storyId)) {
+      return jsonResp({ error: 'Некорректный идентификатор истории' }, 400);
+    }
+    if (!mediaUrl || mediaUrl.length > 950000 || !/^https?:\/\//i.test(mediaUrl)) {
+      return jsonResp({ error: 'Требуется корректный облачный URL (https://)' }, 400);
+    }
+    const story = await storage.getDoc(`mender_stories/${storyId}`);
+    if (!story) {
+      return jsonResp({ error: 'История не найдена' }, 404);
+    }
+    let canEdit = String(story.authorId || '') === uid;
+    if (!canEdit && story.ownerType === 'channel') {
+      const chat = await storage.getDoc(`chats/${story.ownerId}`);
+      canEdit = Boolean(chat && String(chat.ownerId || '') === uid);
+    } else if (!canEdit && story.ownerType === 'community') {
+      const comm = await storage.getDoc(`communities/${story.ownerId}`);
+      canEdit = Boolean(comm && String(comm.ownerId || '') === uid);
+    }
+    if (!canEdit) {
+      return jsonResp({ error: 'Нет прав на обновление этой истории' }, 403);
+    }
+    const updated = {
+      ...story,
+      mediaUrl,
+      updatedAt: SERVER_TIMESTAMP_SENTINEL,
+    };
+    await storage.setDoc(`mender_stories/${storyId}`, updated);
+    return jsonResp({ ok: true, storyId, mediaUrl });
+  }
+
+  // -----------------------------------------------------------------------
   // POST /api/mender-plus/highlights/save (Create or edit Highlight — Mender+ only)
   // -----------------------------------------------------------------------
   if (pathname === '/api/mender-plus/highlights/save') {
@@ -967,6 +1009,37 @@ export async function handleMenderPlusRoute(params: {
       if (existing && (existing.ownerType !== ownerType || existing.ownerId !== ownerId)) {
         return jsonResp({ error: 'Подборка принадлежит другому объекту' }, 403);
       }
+    }
+
+    const existingLegacyUrls = new Set<string>();
+    if (existing) {
+      if (typeof existing.coverUrl === 'string' && existing.coverUrl.toLowerCase().startsWith('idb://')) {
+        existingLegacyUrls.add(existing.coverUrl);
+      }
+      if (Array.isArray(existing.items)) {
+        for (const it of existing.items) {
+          if (it && typeof it.mediaUrl === 'string' && it.mediaUrl.toLowerCase().startsWith('idb://')) {
+            existingLegacyUrls.add(it.mediaUrl);
+          }
+        }
+      }
+    }
+
+    if (coverUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(coverUrl)) {
+      return jsonResp(
+        { error: 'Нельзя сохранять локальную ссылку idb:// для обложки подборки. Загрузите файл в Firebase Storage.' },
+        400
+      );
+    }
+
+    const hasNewIdbItem = items.some(
+      (it: any) => it.mediaUrl.toLowerCase().startsWith('idb://') && !existingLegacyUrls.has(it.mediaUrl)
+    );
+    if (hasNewIdbItem) {
+      return jsonResp(
+        { error: 'Нельзя сохранять локальную ссылку idb:// в «Актуальное». Загрузите видео в Firebase Storage.' },
+        400
+      );
     }
 
     const resolvedCover = coverUrl || items[0]?.mediaUrl || '';

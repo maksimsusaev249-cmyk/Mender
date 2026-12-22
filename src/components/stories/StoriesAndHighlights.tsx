@@ -15,14 +15,32 @@ import {
   Star,
   Search,
   Shield,
+  Download,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { resolveApiUrl } from '../../utils/api';
 import {
   getSyncCachedMediaUrl,
+  isCloudHttpUrl,
+  isIdbUrl,
   resolvePlayableMediaUrl,
+  StorageUploadError,
   uploadUnrestrictedMediaWithProgress,
 } from '../../utils/media';
+import {
+  toggleOfflineVideo,
+  useUnifiedVideoSource,
+} from '../../utils/unifiedMediaPlayback';
+import {
+  enqueueVideoUpload,
+  flushVideoUploadQueue,
+  isNetworkOnlineNow,
+  registerVideoUploadProcessor,
+} from '../../utils/videoUploadQueue';
+import {
+  migrateLegacyHighlights,
+  migrateLegacyStories,
+} from '../../utils/legacyIdbMigration';
 import type {
   StoryHighlight,
   StoryHighlightItem,
@@ -108,14 +126,41 @@ function extractInlinePosterFromIdb(rawUrl?: string | null): string {
 const ResolvedStoryMedia: React.FC<{
   mediaUrl: string;
   mediaType: 'image' | 'video';
+  mediaId?: string;
+  kind?: 'story' | 'highlight';
   alt?: string;
   className?: string;
   controls?: boolean;
   autoPlay?: boolean;
   muted?: boolean;
-}> = ({ mediaUrl, mediaType, alt = '', className = '', controls = false, autoPlay = false, muted = false }) => {
-  const src = useResolvedMediaSrc(mediaUrl);
-  const poster = useMemo(() => extractInlinePosterFromIdb(mediaUrl), [mediaUrl]);
+}> = ({
+  mediaUrl,
+  mediaType,
+  mediaId,
+  kind = 'story',
+  alt = '',
+  className = '',
+  controls = false,
+  autoPlay = false,
+  muted = false,
+}) => {
+  const unified = useUnifiedVideoSource({
+    id: mediaType === 'video' ? mediaId : undefined,
+    remoteUrl: mediaUrl,
+    kind,
+  });
+  const legacyImgSrc = useResolvedMediaSrc(mediaType === 'image' ? mediaUrl : '');
+  const src = mediaType === 'video' ? unified.url : legacyImgSrc;
+  const poster = useMemo(() => unified.poster || extractInlinePosterFromIdb(mediaUrl), [unified.poster, mediaUrl]);
+
+  if (mediaType === 'video' && unified.sourceType === 'missing_local') {
+    return (
+      <div className={`flex flex-col items-center justify-center bg-[#111318] text-white/80 p-4 text-center gap-1 ${className}`}>
+        <Lock className="w-5 h-5 text-white/60" />
+        <span className="text-xs font-semibold">Локальный файл недоступен на этом устройстве</span>
+      </div>
+    );
+  }
 
   if (!src && mediaType === 'video') {
     return poster ? (
@@ -217,10 +262,12 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
   const [showComposer, setShowComposer] = useState(false);
   const [mediaType, setMediaType] = useState<'video' | 'image'>('video');
   const [mediaUrl, setMediaUrl] = useState('');
+  const [pendingStoryFile, setPendingStoryFile] = useState<File | null>(null);
   const [caption, setCaption] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [uploadingMediaPct, setUploadingMediaPct] = useState<number | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [savingOfflineStoryId, setSavingOfflineStoryId] = useState<string | null>(null);
 
   const [viewerGroupIdx, setViewerGroupIdx] = useState<number | null>(null);
   const [viewerStoryIdx, setViewerStoryIdx] = useState(0);
@@ -257,6 +304,88 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
   useEffect(() => {
     void loadStories();
   }, [loadStories]);
+
+  // Register background processor for queued offline stories
+  useEffect(() => {
+    if (!profile?.uid) return;
+    const myUid = profile.uid;
+    registerVideoUploadProcessor('story', async (item, helpers) => {
+      const m = item.metadata as {
+        ownerType: StoryOwnerType;
+        ownerId: string;
+        authorName?: string;
+        authorAvatar?: string;
+        caption?: string;
+      };
+      const fileObj = new File([item.fileBlob], item.fileName, { type: item.mimeType || 'video/mp4' });
+      const uploaded = await uploadUnrestrictedMediaWithProgress(
+        fileObj,
+        myUid,
+        'stories',
+        pct => void helpers.setProgress(pct)
+      );
+      if (!isCloudHttpUrl(uploaded.url)) {
+        throw new StorageUploadError(
+          'Firebase Storage не вернул облачный URL для истории.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+      const headers = await getSyncAuthHeader();
+      const res = await fetch(resolveApiUrl('/api/mender-plus/stories/publish'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({
+          ownerType: m.ownerType || 'user',
+          ownerId: m.ownerId || myUid,
+          authorName: m.authorName || profile.displayName,
+          authorAvatar: m.authorAvatar || profile.avatarUrl,
+          mediaType: uploaded.mediaType,
+          mediaUrl: uploaded.url,
+          caption: m.caption || '',
+        }),
+      });
+      if (!res.ok) {
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        throw new Error(data.error || 'Не удалось опубликовать историю из очереди');
+      }
+      void loadStories();
+      return { remoteUrl: uploaded.url };
+    });
+    void flushVideoUploadQueue(myUid);
+  }, [profile?.uid, profile?.displayName, profile?.avatarUrl, getSyncAuthHeader, loadStories]);
+
+  // Non-destructive legacy idb:// story migration
+  useEffect(() => {
+    if (!profile?.uid || !stories.length) return;
+    const hasLegacy = stories.some(s => s.authorId === profile.uid && isIdbUrl(s.mediaUrl));
+    if (!hasLegacy) return;
+    void migrateLegacyStories(
+      profile.uid,
+      stories.map(s => ({
+        id: s.storyId,
+        authorId: s.authorId,
+        mediaUrl: s.mediaUrl,
+        mediaType: s.mediaType === 'video' ? 'video' : 'image',
+      })),
+      async (storyId, newCloudUrl) => {
+        const headers = await getSyncAuthHeader();
+        const res = await fetch(resolveApiUrl('/api/mender-plus/stories/migrate-url'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({ storyId, mediaUrl: newCloudUrl }),
+        });
+        if (res.ok) {
+          setStories(prev =>
+            prev.map(st => (st.storyId === storyId ? { ...st, mediaUrl: newCloudUrl } : st))
+          );
+          return true;
+        }
+        return false;
+      }
+    );
+  }, [profile?.uid, stories, getSyncAuthHeader]);
 
   const groupedStories = useMemo(() => {
     const map = new Map<
@@ -298,6 +427,16 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
     e.target.value = '';
     if (!file) return;
     setErrorMsg(null);
+    const isVid = file.type.startsWith('video/') || /\.(mp4|webm|ogg|mov|mkv|m4v|avi)$/i.test(file.name);
+    setMediaType(isVid ? 'video' : 'image');
+
+    if (!(await isNetworkOnlineNow())) {
+      setPendingStoryFile(file);
+      setMediaUrl('');
+      setErrorMsg('Нет интернета. Нажмите «Опубликовать», чтобы сохранить историю в очередь загрузки.');
+      return;
+    }
+
     setUploadingMediaPct(5);
     try {
       const result = await uploadUnrestrictedMediaWithProgress(
@@ -306,10 +445,18 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
         'stories',
         pct => setUploadingMediaPct(pct)
       );
+      setPendingStoryFile(null);
       setMediaType(result.mediaType);
       setMediaUrl(result.url);
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Не удалось загрузить файл');
+      if (err instanceof StorageUploadError && (err.code === 'offline' || err.retryable)) {
+        setPendingStoryFile(file);
+        setErrorMsg(
+          'Нет стабильного соединения. Нажмите «Опубликовать», чтобы сохранить историю в очередь и загрузить позже.'
+        );
+      } else {
+        setErrorMsg(err?.message || 'Не удалось загрузить файл');
+      }
     } finally {
       setUploadingMediaPct(null);
     }
@@ -317,8 +464,43 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
 
   const handlePublish = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (pendingStoryFile && !mediaUrl.trim()) {
+      setSubmitting(true);
+      setErrorMsg(null);
+      try {
+        await enqueueVideoUpload({
+          uid: profile?.uid || effectiveOwnerId || 'user',
+          kind: 'story',
+          title: caption.trim().slice(0, 60) || 'История',
+          fileBlob: pendingStoryFile,
+          fileName: pendingStoryFile.name,
+          mimeType: pendingStoryFile.type || (mediaType === 'video' ? 'video/mp4' : 'image/jpeg'),
+          lastError: 'Ожидает подключения к интернету…',
+          metadata: {
+            ownerType,
+            ownerId: effectiveOwnerId,
+            authorName: profile?.displayName,
+            authorAvatar: profile?.avatarUrl,
+            caption: caption.trim(),
+          },
+        });
+        setPendingStoryFile(null);
+        setCaption('');
+        setErrorMsg('История сохранена в очередь и опубликуется автоматически после восстановления сети.');
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Не удалось сохранить историю в очередь');
+      } finally {
+        setSubmitting(false);
+      }
+      return;
+    }
+
     if (!mediaUrl.trim()) {
       setErrorMsg('Выберите видео/фото или вставьте ссылку на медиа.');
+      return;
+    }
+    if (isIdbUrl(mediaUrl.trim())) {
+      setErrorMsg('Нельзя публиковать локальную ссылку idb://. Загрузите файл в Firebase Storage.');
       return;
     }
     setSubmitting(true);
@@ -353,6 +535,7 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
       setStories(prev => [data.story!, ...prev]);
       if (data.quota) setQuota(data.quota);
       setMediaUrl('');
+      setPendingStoryFile(null);
       setCaption('');
       setShowComposer(false);
       void refreshMenderPlusStatus();
@@ -639,6 +822,30 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
                 </div>
               </div>
               <div className="flex items-center gap-1.5">
+                {activeStory.mediaType === 'video' && (
+                  <button
+                    type="button"
+                    disabled={savingOfflineStoryId === activeStory.storyId}
+                    onClick={async () => {
+                      setSavingOfflineStoryId(activeStory.storyId);
+                      await toggleOfflineVideo({
+                        id: activeStory.storyId,
+                        remoteUrl: activeStory.mediaUrl,
+                        kind: 'story',
+                        title: activeStory.caption || activeGroup.targetName,
+                      });
+                      setSavingOfflineStoryId(null);
+                    }}
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-emerald-600/80 flex items-center justify-center cursor-pointer"
+                    title="Сохранить историю офлайн / удалить из кэша"
+                  >
+                    {savingOfflineStoryId === activeStory.storyId ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <Download className="w-4 h-4" />
+                    )}
+                  </button>
+                )}
                 {profile?.uid === activeStory.authorId && (
                   <button
                     type="button"
@@ -662,6 +869,8 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
             <div className="relative flex-1 bg-black flex items-center justify-center min-h-[320px]">
               <ResolvedStoryMedia
                 key={activeStory.storyId}
+                mediaId={activeStory.storyId}
+                kind="story"
                 mediaUrl={activeStory.mediaUrl}
                 mediaType={activeStory.mediaType === 'video' ? 'video' : 'image'}
                 alt={activeStory.caption || 'Story'}
@@ -768,6 +977,57 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
   useEffect(() => {
     void loadHighlights();
   }, [loadHighlights]);
+
+  // Non-destructive legacy idb:// highlight migration
+  useEffect(() => {
+    if (!profile?.uid || !highlights.length || !canEdit) return;
+    const hasLegacy = highlights.some(
+      h =>
+        h.ownerId === ownerId &&
+        (isIdbUrl(h.coverUrl) || (h.items || []).some(it => isIdbUrl(it.mediaUrl)))
+    );
+    if (!hasLegacy) return;
+    void migrateLegacyHighlights(
+      profile.uid,
+      highlights.map(h => ({
+        id: h.highlightId,
+        ownerId: h.ownerId,
+        title: h.title,
+        coverUrl: h.coverUrl,
+        items: (h.items || []).map(it => ({
+          id: it.storyId,
+          mediaUrl: it.mediaUrl,
+          mediaType: it.mediaType === 'video' ? 'video' : 'image',
+          caption: it.caption,
+        })),
+      })),
+      async payload => {
+        const headers = await getSyncAuthHeader();
+        const res = await fetch(resolveApiUrl('/api/mender-plus/highlights/save'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', ...headers },
+          body: JSON.stringify({
+            highlightId: payload.highlightId,
+            ownerType,
+            ownerId,
+            title: payload.title,
+            coverUrl: payload.coverUrl,
+            items: payload.items.map((it, idx) => ({
+              storyId: it.id || `hl_item_${idx}`,
+              mediaUrl: it.mediaUrl,
+              mediaType: it.mediaType,
+              caption: it.caption || '',
+            })),
+          }),
+        });
+        if (res.ok) {
+          void loadHighlights();
+          return true;
+        }
+        return false;
+      }
+    );
+  }, [profile?.uid, highlights, canEdit, ownerId, ownerType, getSyncAuthHeader, loadHighlights]);
 
   const openCreateModal = () => {
     setErr(null);
@@ -1411,13 +1671,34 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
                     : 'Пустая подборка'}
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setViewingHighlight(null)}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5">
+                {viewingHighlight.items[viewingItemIdx]?.mediaType === 'video' && (
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const it = viewingHighlight.items[viewingItemIdx];
+                      if (!it) return;
+                      await toggleOfflineVideo({
+                        id: it.storyId || `${viewingHighlight.highlightId}_${viewingItemIdx}`,
+                        remoteUrl: it.mediaUrl,
+                        kind: 'highlight',
+                        title: viewingHighlight.title,
+                      });
+                    }}
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-emerald-600/80 flex items-center justify-center cursor-pointer"
+                    title="Сохранить видео подборки офлайн / удалить из кэша"
+                  >
+                    <Download className="w-4 h-4" />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setViewingHighlight(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="relative flex-1 bg-black flex items-center justify-center min-h-[300px]">
@@ -1428,6 +1709,11 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
               ) : (
                 <ResolvedStoryMedia
                   key={`${viewingHighlight.highlightId}_${viewingItemIdx}`}
+                  mediaId={
+                    viewingHighlight.items[viewingItemIdx]?.storyId ||
+                    `${viewingHighlight.highlightId}_${viewingItemIdx}`
+                  }
+                  kind="highlight"
                   mediaUrl={viewingHighlight.items[viewingItemIdx]?.mediaUrl || ''}
                   mediaType={viewingHighlight.items[viewingItemIdx]?.mediaType === 'video' ? 'video' : 'image'}
                   alt={viewingHighlight.title}

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { useVideo } from '../../context/VideoContext';
+import { useVideo, VideoQueuedError } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
 import { MenderVideo, VideoCategory, VideoContentType, VisibilityType } from '../../types';
 import {
@@ -356,6 +356,15 @@ export const VideoUploadStudio: React.FC = () => {
         }
       }
     } catch (err: any) {
+      if (err instanceof VideoQueuedError || err?.isQueuedOffline) {
+        updateQueueItem(item.queueId, it => ({
+          ...it,
+          isUploading: false,
+          uploadProgress: 0,
+          errorMsg: err?.message || 'Видео сохранено в очередь и загрузится при появлении сети.',
+        }));
+        return;
+      }
       updateQueueItem(item.queueId, it => ({
         ...it,
         isUploading: false,

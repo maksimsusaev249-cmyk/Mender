@@ -39,6 +39,10 @@ export const MenderVideoView: React.FC = () => {
     regularVideos,
     reels,
     myVideos,
+    offlineSavedVideos,
+    queuedUploads,
+    retryQueuedUpload,
+    cancelQueuedUpload,
     allAccessibleVideos,
     publicPlaylists,
     myPlaylists,
@@ -75,7 +79,7 @@ export const MenderVideoView: React.FC = () => {
 
   const [selectedCategory, setSelectedCategory] = useState<string>('Все');
   const [searchQuery, setSearchQuery] = useState<string>('');
-  const [myVideosFilter, setMyVideosFilter] = useState<'all' | 'published' | 'draft'>('all');
+  const [myVideosFilter, setMyVideosFilter] = useState<'all' | 'published' | 'draft' | 'offline'>('all');
 
   // Notifications dropdown
   const [showNotifPanel, setShowNotifPanel] = useState(false);
@@ -110,11 +114,14 @@ export const MenderVideoView: React.FC = () => {
 
   const visibleReels = reels.filter(r => !isUserBlocked(r.authorId));
 
-  const filteredMyVideos = myVideos.filter(v => {
-    if (myVideosFilter === 'published') return v.status === 'published';
-    if (myVideosFilter === 'draft') return v.status === 'draft';
-    return true;
-  });
+  const filteredMyVideos =
+    myVideosFilter === 'offline'
+      ? offlineSavedVideos
+      : myVideos.filter(v => {
+          if (myVideosFilter === 'published') return v.status === 'published';
+          if (myVideosFilter === 'draft') return v.status === 'draft';
+          return true;
+        });
 
   const handleCreateNewPlaylist = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -436,6 +443,52 @@ export const MenderVideoView: React.FC = () => {
           )}
         </div>
 
+        {/* Queued / Uploading Offline Videos Banner (only shown when non-empty) */}
+        {queuedUploads.length > 0 && (
+          <div className="bg-amber-50 border border-amber-200 rounded-xl px-3.5 py-2.5 space-y-2">
+            <div className="text-xs font-bold text-amber-900">
+              Очередь загрузки видео ({queuedUploads.length}) — публикация завершится после получения облачного URL
+            </div>
+            <div className="space-y-1.5">
+              {queuedUploads.map(q => (
+                <div
+                  key={q.id}
+                  className="flex flex-wrap items-center justify-between gap-2 bg-white border border-amber-200/80 rounded-lg px-3 py-1.5 text-xs"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="font-semibold text-[#19191A] truncate">{q.title}</div>
+                    <div className="text-[11px] text-[#818C99] truncate">
+                      {q.status === 'uploading'
+                        ? `Загрузка в Firebase Storage: ${q.progress}%`
+                        : q.status === 'failed'
+                        ? q.lastError || 'Ошибка загрузки — нажмите «Повторить»'
+                        : 'Ожидает подключения к интернету…'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {q.status !== 'uploading' && (
+                      <button
+                        type="button"
+                        onClick={() => void retryQueuedUpload(q.id)}
+                        className="px-2.5 py-1 rounded-md bg-[#0077FF] text-white text-[11px] font-semibold cursor-pointer"
+                      >
+                        Повторить
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => void cancelQueuedUpload(q.id)}
+                      className="px-2 py-1 rounded-md bg-[#F0F2F5] text-[#818C99] hover:text-[#E64646] text-[11px] font-semibold cursor-pointer"
+                    >
+                      Убрать
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
         {/* Route SubViews */}
         {videoSubView === 'upload' && <VideoUploadStudio />}
 
@@ -500,6 +553,17 @@ export const MenderVideoView: React.FC = () => {
                   }`}
                 >
                   Черновики ({myVideos.filter(v => v.status === 'draft').length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMyVideosFilter('offline')}
+                  className={`flex-1 sm:flex-initial px-3 py-1.5 rounded-md text-xs font-semibold cursor-pointer whitespace-nowrap text-center ${
+                    myVideosFilter === 'offline'
+                      ? 'bg-white text-emerald-700 shadow-2xs'
+                      : 'text-[#818C99]'
+                  }`}
+                >
+                  Офлайн ({offlineSavedVideos.length})
                 </button>
               </div>
             </div>

@@ -52,6 +52,7 @@ import {
 import { sanitizeId, deriveUidFromEmail, verifyPinHash } from '../utils/crypto';
 import {
   uploadMediaFile,
+  uploadPostVideoWithProgress,
   uploadWallpaperWithProgress,
   deleteStorageWallpaper,
   cacheMediaUrlForOffline,
@@ -59,7 +60,17 @@ import {
   getSyncCachedMediaUrl,
   compressImageToDataUrl,
   prepareStickerDataUrl,
+  isCloudHttpUrl,
+  isIdbUrl,
+  StorageUploadError,
 } from '../utils/media';
+import {
+  enqueueVideoUpload,
+  flushVideoUploadQueue,
+  isNetworkOnlineNow,
+  registerVideoUploadProcessor,
+} from '../utils/videoUploadQueue';
+import { migrateLegacyPosts } from '../utils/legacyIdbMigration';
 import {
   OfflineOutboxMessage,
   enqueueOutboxMessage,
@@ -7233,22 +7244,94 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? Math.floor(680000 / Math.max(1, filesToUpload.length + preUploaded.length))
         : 380000;
 
-    const uploadedFileItems: PostMediaItem[] = await Promise.all(
-      filesToUpload.map(async (file): Promise<PostMediaItem> => {
-        const url = await uploadMediaFile(
-          file,
-          myUid,
-          'posts',
-          file.name,
-          maxCharsPerFile
-        );
-        const isVid =
-          file.type.startsWith('video/') ||
-          /\.(mp4|webm|mov|mkv)$/i.test(file.name);
-        const type: 'image' | 'video' = isVid ? 'video' : 'image';
-        return { url: url.slice(0, 800000), type };
-      })
+    const hasVideoFile = filesToUpload.some(
+      file =>
+        file.type.startsWith('video/') ||
+        /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name)
     );
+
+    const queuePostForLater = async (reasonMsg: string) => {
+      const primaryVideo =
+        filesToUpload.find(
+          file =>
+            file.type.startsWith('video/') ||
+            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name)
+        ) || filesToUpload[0];
+      if (!primaryVideo) return;
+      await enqueueVideoUpload({
+        id: `vq_post_${postId}`,
+        uid: myUid,
+        kind: 'post',
+        title: params.content.trim().slice(0, 60) || 'Публикация с видео',
+        fileBlob: primaryVideo,
+        fileName: primaryVideo.name,
+        mimeType: primaryVideo.type || 'video/mp4',
+        lastError: reasonMsg,
+        metadata: {
+          postId,
+          content: params.content.trim().slice(0, 3000),
+          visibility: params.visibility || 'public',
+          mediaLayout: params.mediaLayout || 'carousel',
+          folderId: params.folderId || null,
+          preUploadedMedia: preUploaded,
+          extraFiles: filesToUpload
+            .filter(f => f !== primaryVideo)
+            .map(f => ({ blob: f, name: f.name, type: f.type })),
+        },
+      });
+      throw new Error(reasonMsg);
+    };
+
+    if (hasVideoFile && !(await isNetworkOnlineNow())) {
+      await queuePostForLater(
+        'Нет интернета. Публикация с видео сохранена в очередь и отправится после восстановления сети.'
+      );
+      return;
+    }
+
+    let uploadedFileItems: PostMediaItem[] = [];
+    try {
+      uploadedFileItems = await Promise.all(
+        filesToUpload.map(async (file, idx): Promise<PostMediaItem> => {
+          const isVid =
+            file.type.startsWith('video/') ||
+            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(file.name);
+          const url = isVid
+            ? await uploadPostVideoWithProgress(file, myUid, `${postId}_${idx}`)
+            : await uploadMediaFile(
+                file,
+                myUid,
+                'posts',
+                file.name,
+                maxCharsPerFile
+              );
+          if (isVid && (!url || isIdbUrl(url) || !isCloudHttpUrl(url))) {
+            throw new StorageUploadError(
+              'Не удалось получить облачную ссылку Firebase Storage для видео.',
+              'unknown',
+              true,
+              'no_cloud_url'
+            );
+          }
+          const type: 'image' | 'video' = isVid ? 'video' : 'image';
+          return { url: url.slice(0, 800000), type };
+        })
+      );
+    } catch (err) {
+      if (
+        hasVideoFile &&
+        err instanceof StorageUploadError &&
+        (err.code === 'offline' || err.retryable)
+      ) {
+        await queuePostForLater(
+          err.code === 'offline'
+            ? 'Нет интернета. Публикация с видео сохранена в очередь и отправится автоматически при появлении сети.'
+            : `${err.message} Публикация сохранена в очередь для повторной отправки.`
+        );
+        return;
+      }
+      throw err;
+    }
 
     const uploadedItems: PostMediaItem[] = [...uploadedFileItems, ...preUploaded].slice(0, 9);
 
@@ -7364,6 +7447,106 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleFirestoreError(err, OperationType.CREATE, `posts/${postId}`);
     }
   };
+
+  // Register background upload queue processor for offline News posts with video
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid || !profile) return;
+    const myUid = firebaseUser.uid;
+
+    registerVideoUploadProcessor('post', async (item, helpers) => {
+      const m = item.metadata as {
+        postId: string;
+        content: string;
+        visibility: VisibilityType;
+        mediaLayout: 'carousel' | 'grid';
+        folderId?: string | null;
+        preUploadedMedia?: PostMediaItem[];
+        extraFiles?: Array<{ blob: Blob; name: string; type: string }>;
+      };
+      const postId = sanitizeId(m.postId || item.id);
+      const primaryFile = new File([item.fileBlob], item.fileName, {
+        type: item.mimeType || 'video/mp4',
+      });
+      const primaryCloudUrl = await uploadPostVideoWithProgress(
+        primaryFile,
+        myUid,
+        `${postId}_0`,
+        pct => void helpers.setProgress(pct)
+      );
+      if (!isCloudHttpUrl(primaryCloudUrl)) {
+        throw new StorageUploadError(
+          'Firebase Storage не вернул облачный URL для видео поста.',
+          'unknown',
+          true,
+          'no_cloud_url'
+        );
+      }
+
+      const uploadedItems: PostMediaItem[] = [{ url: primaryCloudUrl, type: 'video' }];
+      if (Array.isArray(m.extraFiles)) {
+        for (let idx = 0; idx < m.extraFiles.length; idx++) {
+          const ef = m.extraFiles[idx];
+          const isVid =
+            ef.type?.startsWith('video/') ||
+            /\.(mp4|webm|mov|mkv|m4v|ogg)$/i.test(ef.name || '');
+          const f = new File([ef.blob], ef.name || `media_${idx}`, { type: ef.type || undefined });
+          const url = isVid
+            ? await uploadPostVideoWithProgress(f, myUid, `${postId}_${idx + 1}`)
+            : await uploadMediaFile(f, myUid, 'posts', f.name, 380000);
+          uploadedItems.push({ url: url.slice(0, 800000), type: isVid ? 'video' : 'image' });
+        }
+      }
+      if (Array.isArray(m.preUploadedMedia)) {
+        uploadedItems.push(...m.preUploadedMedia.filter(p => p?.url && !isIdbUrl(p.url)));
+      }
+      const finalItems = uploadedItems.slice(0, 9);
+      const primaryUrl = finalItems.length === 1 ? finalItems[0].url : '';
+      const primaryType: 'none' | 'image' | 'video' = finalItems[0]?.type || 'none';
+
+      await setDoc(doc(db, 'posts', postId), {
+        postId,
+        authorId: myUid,
+        authorName: profile.displayName.slice(0, 80),
+        authorUsername: profile.username.slice(0, 40),
+        authorAvatar: profile.avatarUrl.slice(0, 2000),
+        visibility: m.visibility || 'public',
+        content: (m.content || '').slice(0, 3000),
+        mediaUrl: primaryUrl.slice(0, 800000),
+        mediaType: primaryType,
+        mediaItems: finalItems.length === 1 ? [] : finalItems,
+        mediaLayout: m.mediaLayout || 'carousel',
+        likesCount: 0,
+        commentsCount: 0,
+        repostsCount: 0,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      return { remoteUrl: primaryCloudUrl };
+    });
+
+    void flushVideoUploadQueue(myUid);
+  }, [hasCloudAuth, firebaseUser?.uid, profile]);
+
+  // Non-destructive legacy idb:// post migration when authenticated & online
+  useEffect(() => {
+    if (!hasCloudAuth || !firebaseUser?.uid || !posts.length) return;
+    const hasLegacy = posts.some(
+      p =>
+        p.authorId === firebaseUser.uid &&
+        (isIdbUrl(p.mediaUrl) || (Array.isArray(p.mediaItems) && p.mediaItems.some(i => isIdbUrl(i.url))))
+    );
+    if (!hasLegacy) return;
+    void migrateLegacyPosts(
+      firebaseUser.uid,
+      posts.map(p => ({
+        postId: p.postId,
+        authorId: p.authorId,
+        mediaUrl: p.mediaUrl,
+        mediaType: p.mediaType,
+        mediaItems: p.mediaItems,
+      }))
+    );
+  }, [hasCloudAuth, firebaseUser?.uid, posts]);
 
   const editPost = async (postId: string, newContent: string) => {
     if (!firebaseUser) return;

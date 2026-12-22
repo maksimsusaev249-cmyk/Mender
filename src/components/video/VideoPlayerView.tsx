@@ -4,6 +4,8 @@ import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { MenderVideo, MenderVideoComment } from '../../types';
 import { resolvePlayableMediaUrl } from '../../utils/media';
+import { useUnifiedVideoSource } from '../../utils/unifiedMediaPlayback';
+import { sanitizeForSnapshot } from '../../utils/offlineSync';
 import { formatVideoDate, formatVideoDuration, VideoCard } from './VideoCard';
 import { UniversalVideoPlayer } from './UniversalVideoPlayer';
 import { ShareVideoModal } from './ShareVideoModal';
@@ -91,7 +93,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   const video = allAccessibleVideos.find(v => v.videoId === activeVideoId) || null;
   const activePlaylist = allAccessiblePlaylists.find(p => p.playlistId === activePlaylistId) || null;
 
-  const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string>('');
+  const unifiedVideo = useUnifiedVideoSource({
+    id: video?.videoId,
+    remoteUrl: video?.videoUrl,
+    kind: video && isReelVideo(video) ? 'reel' : 'video',
+    poster: video?.thumbnailUrl,
+  });
   const [resolvedPosterUrl, setResolvedPosterUrl] = useState<string>('');
   const [commentText, setCommentText] = useState('');
   const [replyingTo, setReplyingTo] = useState<MenderVideoComment | null>(null);
@@ -123,15 +130,12 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
   useEffect(() => {
     if (!video) return;
     let active = true;
-    resolvePlayableMediaUrl(video.videoUrl, video.videoId).then(url => {
-      if (active) setResolvedVideoUrl(url);
-    });
     if (video.thumbnailUrl) {
       resolvePlayableMediaUrl(video.thumbnailUrl).then(tUrl => {
         if (active) setResolvedPosterUrl(tUrl);
       });
     } else {
-      setResolvedPosterUrl('');
+      setResolvedPosterUrl(unifiedVideo.poster || '');
     }
 
     // Record deduplicated unique view (never duplicates on page reload)
@@ -317,18 +321,30 @@ export const VideoPlayerView: React.FC<VideoPlayerViewProps> = ({ onOpenPlaylist
         {/* Main Column: Player + Info + Author + Comments */}
         <div className="xl:col-span-8 space-y-4">
           {/* Universal Cross-Device Video Player (iOS, Android, WebView, Desktop + Offline Cache) */}
-          {resolvedVideoUrl ? (
+          {unifiedVideo.url ? (
             <UniversalVideoPlayer
               key={video.videoId}
               videoId={video.videoId}
-              src={resolvedVideoUrl}
+              src={unifiedVideo.url}
               rawVideoUrl={video.videoUrl}
-              poster={resolvedPosterUrl || undefined}
+              poster={resolvedPosterUrl || unifiedVideo.poster || undefined}
               mimeType={video.mimeType || 'video/mp4'}
               durationHint={video.duration}
               autoPlay
               title={video.title}
+              authorName={video.authorName}
+              kind={isReelVideo(video) ? 'reel' : 'video'}
+              sourceType={unifiedVideo.sourceType}
+              docSnapshot={sanitizeForSnapshot(video) as unknown as Record<string, unknown>}
             />
+          ) : unifiedVideo.sourceType === 'missing_local' ? (
+            <div className="bg-[#111318] rounded-2xl overflow-hidden aspect-video border border-[#E1E3E6] shadow-xs flex flex-col items-center justify-center p-6 text-center gap-2 text-white">
+              <p className="text-sm font-semibold">Локальный файл недоступен на этом устройстве</p>
+              <p className="text-xs text-white/70 max-w-md">
+                {unifiedVideo.missingLocalMessage ||
+                  'Эта старая публикация была сохранена только в памяти исходного устройства. Публикация сохранена и не удалена.'}
+              </p>
+            </div>
           ) : (
             <div className="bg-black rounded-2xl overflow-hidden aspect-video border border-[#E1E3E6] shadow-xs flex items-center justify-center text-white/70 text-xs">
               Загрузка видеопотока...

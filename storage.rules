@@ -38,7 +38,7 @@ service firebase.storage {
     function isSafeVideoContentType() {
       return request.resource != null
         && request.resource.contentType != null
-        && request.resource.contentType.matches('video/(mp4|webm|quicktime|x-matroska|ogg)');
+        && request.resource.contentType.matches('video/(mp4|webm|quicktime|x-matroska|ogg|x-m4v)');
     }
 
     function isSafeAudioContentType() {
@@ -111,7 +111,7 @@ service firebase.storage {
 
     match /mender_posts/{userId}/{fileName} {
       allow read: if isSignedIn() && isValidId(userId);
-      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidChatMedia();
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && (isValidChatMedia() || isValidMenderVideo());
       allow delete: if isVerified() && isOwner(userId);
     }
 
@@ -142,6 +142,18 @@ service firebase.storage {
     match /mender_community_media/{userId}/{fileName} {
       allow read: if isSignedIn() && isValidId(userId);
       allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && (isSafeImageContentType() || isSafeVideoContentType()) && request.resource.size <= 25 * 1024 * 1024;
+      allow delete: if isVerified() && isOwner(userId);
+    }
+
+    match /mender_stories/{userId}/{fileName} {
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidMenderVideo();
+      allow delete: if isVerified() && isOwner(userId);
+    }
+
+    match /mender_highlights/{userId}/{fileName} {
+      allow read: if isSignedIn() && isValidId(userId);
+      allow create, update: if isVerified() && isOwner(userId) && isSafeFileName(fileName) && isValidMenderVideo();
       allow delete: if isVerified() && isOwner(userId);
     }
 

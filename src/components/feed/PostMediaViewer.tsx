@@ -1,11 +1,15 @@
 import React, { useState, useEffect, useCallback } from 'react';
-import { ChevronLeft, ChevronRight, LayoutGrid, GalleryHorizontal, Maximize2 } from 'lucide-react';
+import { ChevronLeft, ChevronRight, LayoutGrid, GalleryHorizontal, Maximize2, Download, Check, Loader2 } from 'lucide-react';
 import { Post, PostMediaItem } from '../../types';
 import {
   getSyncCachedMediaUrl,
   resolvePlayableMediaUrl,
   cacheMediaUrlForOffline,
 } from '../../utils/media';
+import {
+  toggleOfflineVideo,
+  useUnifiedVideoSource,
+} from '../../utils/unifiedMediaPlayback';
 import { MediaLightbox, MediaLightboxItem } from '../common/MediaLightbox';
 
 interface PostMediaViewerProps {
@@ -14,34 +18,49 @@ interface PostMediaViewerProps {
 
 const ResolvedMediaElement: React.FC<{
   item: PostMediaItem;
+  mediaId?: string;
   className?: string;
   isGridThumb?: boolean;
   onImageClick?: (resolvedUrl: string) => void;
-}> = ({ item, className = '', isGridThumb = false, onImageClick }) => {
-  const [resolvedUrl, setResolvedUrl] = useState<string>(() =>
+}> = ({ item, mediaId, className = '', isGridThumb = false, onImageClick }) => {
+  const unified = useUnifiedVideoSource({
+    id: item.type === 'video' ? mediaId : undefined,
+    remoteUrl: item.url,
+    kind: 'post',
+  });
+  const [resolvedImgUrl, setResolvedImgUrl] = useState<string>(() =>
     getSyncCachedMediaUrl(item.url)
   );
+  const [savingOffline, setSavingOffline] = useState(false);
 
   useEffect(() => {
+    if (item.type === 'video') return;
     let mounted = true;
     resolvePlayableMediaUrl(item.url).then(url => {
-      if (mounted && url) setResolvedUrl(url);
+      if (mounted && url) setResolvedImgUrl(url);
     });
     if (
       item.url &&
       /^https?:\/\//i.test(item.url) &&
       (typeof navigator === 'undefined' || navigator.onLine)
     ) {
-      cacheMediaUrlForOffline(
-        item.url,
-        undefined,
-        item.type === 'video' ? 'video/mp4' : 'image/jpeg'
-      ).catch(() => {});
+      cacheMediaUrlForOffline(item.url, undefined, 'image/jpeg').catch(() => {});
     }
     return () => {
       mounted = false;
     };
   }, [item.url, item.type]);
+
+  const resolvedUrl = item.type === 'video' ? unified.url : resolvedImgUrl;
+
+  if (item.type === 'video' && unified.sourceType === 'missing_local') {
+    return (
+      <div className={`bg-[#111318] text-white/80 flex flex-col items-center justify-center p-4 text-center gap-1.5 ${className}`}>
+        <span className="text-xs font-semibold">Локальный файл недоступен на этом устройстве</span>
+        <span className="text-[11px] text-white/60">Публикация сохранена и не удалена.</span>
+      </div>
+    );
+  }
 
   if (!resolvedUrl) return null;
 
@@ -53,6 +72,7 @@ const ResolvedMediaElement: React.FC<{
       return (
         <video
           src={resolvedUrl}
+          poster={unified.poster || undefined}
           className={className}
           muted
           playsInline
@@ -62,18 +82,58 @@ const ResolvedMediaElement: React.FC<{
         </video>
       );
     }
+    const handleToggleOffline = async (e: React.MouseEvent) => {
+      e.stopPropagation();
+      if (savingOffline || !mediaId) return;
+      setSavingOffline(true);
+      await toggleOfflineVideo({
+        id: mediaId,
+        remoteUrl: item.url,
+        kind: 'post',
+        poster: unified.poster || undefined,
+      });
+      setSavingOffline(false);
+    };
     return (
-      <video
-        key={resolvedUrl}
-        src={resolvedUrl}
-        controls
-        playsInline
-        preload="metadata"
-        className={className}
-      >
-        <source src={resolvedUrl} type="video/mp4" />
-        <source src={resolvedUrl} type="video/webm" />
-      </video>
+      <div className="relative w-full h-full">
+        <video
+          key={resolvedUrl}
+          src={resolvedUrl}
+          poster={unified.poster || undefined}
+          controls
+          playsInline
+          preload="metadata"
+          className={className}
+        >
+          <source src={resolvedUrl} type="video/mp4" />
+          <source src={resolvedUrl} type="video/webm" />
+        </video>
+        {mediaId && (
+          <button
+            type="button"
+            onClick={handleToggleOffline}
+            title={
+              unified.isSavedOffline
+                ? 'Сохранено офлайн (нажмите, чтобы удалить)'
+                : 'Сохранить видео для просмотра без интернета'
+            }
+            className={`absolute top-2 right-2 z-10 px-2 py-1 rounded-lg text-[10px] font-semibold flex items-center gap-1 backdrop-blur-xs cursor-pointer ${
+              unified.isSavedOffline
+                ? 'bg-emerald-600/90 text-white'
+                : 'bg-black/60 hover:bg-black/80 text-white border border-white/15'
+            }`}
+          >
+            {savingOffline ? (
+              <Loader2 className="w-3 h-3 animate-spin" />
+            ) : unified.isSavedOffline ? (
+              <Check className="w-3 h-3" />
+            ) : (
+              <Download className="w-3 h-3" />
+            )}
+            <span>{unified.isSavedOffline ? 'Офлайн' : 'Кэш'}</span>
+          </button>
+        )}
+      </div>
     );
   }
 
@@ -151,6 +211,7 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
         <div className="relative w-full rounded-xl overflow-hidden bg-[#F5F6F8] border border-[#E1E3E6] group">
           <ResolvedMediaElement
             item={single}
+            mediaId={`${post.postId}_0`}
             onImageClick={
               single.type === 'video' ? undefined : () => void openPhotoLightbox(0)
             }
@@ -238,6 +299,7 @@ export const PostMediaViewer: React.FC<PostMediaViewerProps> = ({ post }) => {
           <div className="w-full h-80 sm:h-96 flex items-center justify-center bg-[#EDEFEF]">
             <ResolvedMediaElement
               item={activeItem}
+              mediaId={`${post.postId}_${safeIndex}`}
               onImageClick={
                 activeItem.type === 'video'
                   ? undefined

@@ -21,6 +21,7 @@ import {
   saveVideoForOffline,
   removeVideoFromOffline,
 } from '../../utils/media';
+import { OFFLINE_MEDIA_CHANGED_EVENT } from '../../utils/unifiedMediaPlayback';
 
 interface UniversalVideoPlayerProps {
   videoId: string;
@@ -31,6 +32,10 @@ interface UniversalVideoPlayerProps {
   durationHint?: number;
   autoPlay?: boolean;
   title?: string;
+  authorName?: string;
+  kind?: 'video' | 'reel' | 'story' | 'highlight' | 'post';
+  sourceType?: 'local_offline' | 'cloud' | 'missing_local' | 'empty';
+  docSnapshot?: Record<string, unknown>;
 }
 
 const SPEED_OPTIONS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -44,6 +49,10 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
   durationHint = 0,
   autoPlay = true,
   title,
+  authorName,
+  kind = 'video',
+  sourceType,
+  docSnapshot,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -89,13 +98,26 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
     }, 3200);
   }, []);
 
+  const [offlineError, setOfflineError] = useState<string | null>(null);
+
   useEffect(() => {
     let active = true;
-    isVideoSavedOffline(videoId, rawVideoUrl || src).then(saved => {
-      if (active) setSavedOffline(saved);
-    });
+    const syncSaved = () => {
+      isVideoSavedOffline(videoId, rawVideoUrl || src).then(saved => {
+        if (active) setSavedOffline(saved);
+      });
+    };
+    syncSaved();
+    const onChanged = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ videoId?: string }>).detail;
+      if (!detail?.videoId || detail.videoId === videoId) {
+        syncSaved();
+      }
+    };
+    window.addEventListener(OFFLINE_MEDIA_CHANGED_EVENT, onChanged);
     return () => {
       active = false;
+      window.removeEventListener(OFFLINE_MEDIA_CHANGED_EVENT, onChanged);
     };
   }, [videoId, rawVideoUrl, src]);
 
@@ -351,19 +373,41 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
 
   const handleToggleOfflineCache = async () => {
     if (savingOffline) return;
+    setOfflineError(null);
     if (savedOffline) {
       await removeVideoFromOffline(videoId);
       setSavedOffline(false);
       return;
     }
+    const targetUrl = rawVideoUrl || src;
+    if (!targetUrl) {
+      setOfflineError('Нет ссылки на видео.');
+      return;
+    }
     setSavingOffline(true);
-    setOfflineProgress(10);
-    const ok = await saveVideoForOffline(videoId, rawVideoUrl || src, pct =>
-      setOfflineProgress(pct)
+    setOfflineProgress(2);
+    const ok = await saveVideoForOffline(
+      videoId,
+      targetUrl,
+      pct => setOfflineProgress(pct),
+      {
+        kind,
+        title,
+        remoteUrl: /^https?:\/\//i.test(targetUrl) ? targetUrl : '',
+        mimeType,
+        posterDataUrl: poster,
+        duration: durationHint || duration,
+        authorName,
+        docSnapshot,
+      }
     );
     setSavingOffline(false);
     if (ok) {
       setSavedOffline(true);
+      setOfflineError(null);
+    } else {
+      setOfflineError('Не удалось сохранить видео офлайн');
+      window.setTimeout(() => setOfflineError(null), 3500);
     }
   };
 
@@ -485,40 +529,47 @@ export const UniversalVideoPlayer: React.FC<UniversalVideoPlayerProps> = ({
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={e => {
-            e.stopPropagation();
-            void handleToggleOfflineCache();
-          }}
-          className={`pointer-events-auto px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 backdrop-blur-xs transition-all cursor-pointer ${
-            savedOffline
-              ? 'bg-emerald-600/90 text-white border border-emerald-400/40'
-              : 'bg-black/65 hover:bg-black/80 text-white border border-white/15'
-          }`}
-          title={
-            savedOffline
-              ? 'Видео сохранено в памяти устройства и работает без интернета (нажмите, чтобы удалить из офлайн-кэша)'
-              : 'Сохранить видео на устройство для просмотра без интернета'
-          }
-        >
-          {savingOffline ? (
-            <>
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              <span>Кэш {offlineProgress}%</span>
-            </>
-          ) : savedOffline ? (
-            <>
-              <Check className="w-3.5 h-3.5" />
-              <span>Доступно офлайн</span>
-            </>
-          ) : (
-            <>
-              <Download className="w-3.5 h-3.5" />
-              <span>Сохранить офлайн</span>
-            </>
+        <div className="flex flex-col items-end gap-1 pointer-events-auto">
+          <button
+            type="button"
+            onClick={e => {
+              e.stopPropagation();
+              void handleToggleOfflineCache();
+            }}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold flex items-center gap-1.5 backdrop-blur-xs transition-all cursor-pointer ${
+              savedOffline
+                ? 'bg-emerald-600/90 text-white border border-emerald-400/40'
+                : 'bg-black/65 hover:bg-black/80 text-white border border-white/15'
+            }`}
+            title={
+              savedOffline
+                ? 'Видео сохранено в памяти устройства и воспроизводится локально без интернета (нажмите, чтобы удалить)'
+                : 'Сохранить видео на устройство для просмотра без интернета'
+            }
+          >
+            {savingOffline ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Кэш {offlineProgress}%</span>
+              </>
+            ) : savedOffline ? (
+              <>
+                <Check className="w-3.5 h-3.5" />
+                <span>{sourceType === 'local_offline' ? 'Офлайн · локально' : 'Доступно офлайн'}</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-3.5 h-3.5" />
+                <span>Сохранить офлайн</span>
+              </>
+            )}
+          </button>
+          {offlineError && (
+            <span className="px-2 py-0.5 rounded bg-rose-600/90 text-white text-[10px] font-semibold shadow">
+              {offlineError}
+            </span>
           )}
-        </button>
+        </div>
       </div>
 
       {/* Double-Tap Seek Ripple Feedback (-10s / +10s) */}

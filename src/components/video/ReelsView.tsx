@@ -25,12 +25,18 @@ import {
   Loader2,
   RefreshCw,
   ArrowDown,
+  MoreVertical,
 } from 'lucide-react';
 import { MenderVideo, MenderVideoComment } from '../../types';
 import { useVideo } from '../../context/VideoContext';
 import { useAuth } from '../../context/AuthContext';
 import { useChat } from '../../context/ChatContext';
 import { resolvePlayableMediaUrl } from '../../utils/media';
+import {
+  toggleOfflineVideo,
+  useUnifiedVideoSource,
+} from '../../utils/unifiedMediaPlayback';
+import { sanitizeForSnapshot } from '../../utils/offlineSync';
 import { usePullToRefresh } from '../../utils/usePullToRefresh';
 import {
   getCommentAccessResult,
@@ -81,11 +87,20 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
   const { firebaseUser, isSubscribed, toggleSubscription } = useAuth();
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
-  const [src, setSrc] = useState('');
+  const unifiedReel = useUnifiedVideoSource({
+    id: reel.videoId,
+    remoteUrl: reel.videoUrl,
+    kind: 'reel',
+    poster: reel.thumbnailUrl,
+  });
+  const src = unifiedReel.url;
   const [poster, setPoster] = useState('');
   const [isPlaying, setIsPlaying] = useState(false);
   const [progressPct, setProgressPct] = useState(0);
   const [downloading, setDownloading] = useState(false);
+  const [savingOffline, setSavingOffline] = useState(false);
+  const [showMoreMenu, setShowMoreMenu] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
 
   const isLiked = Boolean(videoLikesByMe[reel.videoId]);
   const isOwner = Boolean(firebaseUser?.uid && reel.authorId === firebaseUser.uid);
@@ -97,18 +112,17 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
 
   useEffect(() => {
     let alive = true;
-    resolvePlayableMediaUrl(reel.videoUrl, reel.videoId).then(url => {
-      if (alive && url) setSrc(url);
-    });
     if (reel.thumbnailUrl) {
       resolvePlayableMediaUrl(reel.thumbnailUrl).then(url => {
         if (alive && url) setPoster(url);
       });
+    } else if (unifiedReel.poster) {
+      setPoster(unifiedReel.poster);
     }
     return () => {
       alive = false;
     };
-  }, [reel.videoUrl, reel.videoId, reel.thumbnailUrl]);
+  }, [reel.thumbnailUrl, unifiedReel.poster]);
 
   useEffect(() => {
     const vid = videoRef.current;
@@ -136,8 +150,32 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
       vid.pause();
       vid.currentTime = 0;
       setIsPlaying(false);
+      setShowMoreMenu(false);
     }
   }, [isActive, src, reel, recordUniqueVideoView]);
+
+  useEffect(() => {
+    if (!showMoreMenu) return;
+    const handleOutsideClick = (e: MouseEvent | TouchEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setShowMoreMenu(false);
+      }
+    };
+    const handleEscape = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setShowMoreMenu(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    document.addEventListener('touchstart', handleOutsideClick);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick);
+      document.removeEventListener('touchstart', handleOutsideClick);
+      window.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [showMoreMenu]);
 
   const handleTogglePlay = () => {
     const vid = videoRef.current;
@@ -166,6 +204,25 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
     else onToast(res.error || 'Не удалось скачать рилс');
   };
 
+  const handleToggleOffline = async () => {
+    if (savingOffline) return;
+    setSavingOffline(true);
+    const res = await toggleOfflineVideo({
+      id: reel.videoId,
+      remoteUrl: reel.videoUrl,
+      kind: 'reel',
+      title: reel.title,
+      authorName: reel.authorName,
+      poster: poster || reel.thumbnailUrl,
+      duration: reel.duration,
+      mimeType: reel.mimeType,
+      docSnapshot: sanitizeForSnapshot(reel) as unknown as Record<string, unknown>,
+    });
+    setSavingOffline(false);
+    if (res.error) onToast(res.error);
+    else onToast(res.saved ? 'Рилс сохранён для просмотра без интернета' : 'Рилс удалён из офлайн-кэша');
+  };
+
   return (
     <div className="relative w-full h-full bg-black flex items-center justify-center overflow-hidden select-none">
       {src ? (
@@ -187,6 +244,11 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           onPause={() => setIsPlaying(false)}
           className="w-full h-full object-cover"
         />
+      ) : unifiedReel.sourceType === 'missing_local' ? (
+        <div className="w-full h-full flex flex-col items-center justify-center bg-[#0F172A] text-white/80 p-6 text-center gap-2">
+          <Lock className="w-7 h-7 text-white/60" />
+          <p className="text-xs font-semibold">Локальный файл недоступен на этом устройстве</p>
+        </div>
       ) : poster ? (
         <img src={poster} alt={reel.title} className="w-full h-full object-cover" />
       ) : (
@@ -282,53 +344,129 @@ const ReelSlide: React.FC<ReelSlideProps> = ({
           <span className="text-[10px] font-semibold drop-shadow">Поделиться</span>
         </button>
 
-        {/* Download */}
-        <button
-          type="button"
-          onClick={() => void handleDownload()}
-          disabled={downloading}
-          className={`flex flex-col items-center gap-1 cursor-pointer ${
-            !downloadCheck.allowed ? 'opacity-50' : ''
-          }`}
-          title={downloadCheck.allowed ? 'Скачать рилс' : downloadCheck.reason}
-        >
-          <span className="w-11 h-11 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center transition-colors">
-            {downloading ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : downloadCheck.allowed ? (
-              <Download className="w-5 h-5" />
-            ) : (
-              <Lock className="w-4 h-4 text-white/75" />
-            )}
-          </span>
-          <span className="text-[10px] font-semibold drop-shadow">Скачать</span>
-        </button>
-
-        {/* Add to playlist */}
-        <button
-          type="button"
-          onClick={() => onOpenPlaylistModal(reel)}
-          className="flex flex-col items-center gap-1 cursor-pointer"
-          title="В плейлист"
-        >
-          <span className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center transition-colors">
-            <ListPlus className="w-4 h-4" />
-          </span>
-        </button>
-
-        {/* Author edit */}
-        {isOwner && (
+        {/* More menu (Download, Offline cache, Playlist, Edit) */}
+        <div ref={moreMenuRef} className="relative flex flex-col items-center">
           <button
             type="button"
-            onClick={() => openUploadStudio(reel, 'reel')}
+            onClick={() => setShowMoreMenu(prev => !prev)}
             className="flex flex-col items-center gap-1 cursor-pointer"
-            title="Настройки и приватность рилса"
+            title="Ещё"
+            aria-label="Дополнительные действия"
+            aria-expanded={showMoreMenu}
+            aria-haspopup="menu"
           >
-            <span className="w-10 h-10 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-xs flex items-center justify-center transition-colors">
-              <Pencil className="w-4 h-4" />
+            <span
+              className={`relative w-11 h-11 rounded-full backdrop-blur-xs flex items-center justify-center transition-colors ${
+                showMoreMenu
+                  ? 'bg-white/25 text-white'
+                  : 'bg-black/45 hover:bg-black/65 text-white'
+              }`}
+            >
+              <MoreVertical className="w-5 h-5" />
+              {unifiedReel.isSavedOffline && (
+                <span
+                  className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-black/60"
+                  aria-hidden="true"
+                />
+              )}
             </span>
           </button>
-        )}
+
+          {showMoreMenu && (
+            <div
+              role="menu"
+              onClick={e => e.stopPropagation()}
+              className="absolute right-full mr-2.5 bottom-0 min-w-[196px] py-1.5 rounded-2xl bg-[#16181D]/95 backdrop-blur-md border border-white/15 shadow-2xl text-white z-40"
+            >
+              {/* Download */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  void handleDownload();
+                }}
+                disabled={downloading}
+                className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-xs font-semibold hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  !downloadCheck.allowed ? 'opacity-60' : ''
+                }`}
+                title={downloadCheck.allowed ? 'Скачать рилс' : downloadCheck.reason}
+              >
+                {downloading ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : downloadCheck.allowed ? (
+                  <Download className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Lock className="w-4 h-4 text-white/75 shrink-0" />
+                )}
+                <span>Скачать</span>
+              </button>
+
+              {/* Save Offline */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  void handleToggleOffline();
+                }}
+                disabled={savingOffline}
+                className={`w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-xs font-semibold hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap disabled:opacity-50 ${
+                  unifiedReel.isSavedOffline ? 'text-emerald-400' : ''
+                }`}
+                title={
+                  unifiedReel.isSavedOffline
+                    ? 'Сохранено офлайн (нажмите, чтобы удалить)'
+                    : 'Сохранить для просмотра без интернета'
+                }
+              >
+                {savingOffline ? (
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                ) : unifiedReel.isSavedOffline ? (
+                  <Check className="w-4 h-4 shrink-0" />
+                ) : (
+                  <Download className="w-4 h-4 shrink-0" />
+                )}
+                <span>{unifiedReel.isSavedOffline ? 'Сохранено офлайн' : 'Кэш (офлайн)'}</span>
+              </button>
+
+              {/* Add to playlist */}
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowMoreMenu(false);
+                  onOpenPlaylistModal(reel);
+                }}
+                className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-xs font-semibold hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
+                title="В плейлист"
+              >
+                <ListPlus className="w-4 h-4 shrink-0" />
+                <span>В плейлист</span>
+              </button>
+
+              {/* Author edit */}
+              {isOwner && (
+                <>
+                  <div className="my-1 border-t border-white/10" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setShowMoreMenu(false);
+                      openUploadStudio(reel, 'reel');
+                    }}
+                    className="w-full px-3.5 py-2.5 flex items-center gap-2.5 text-left text-xs font-semibold hover:bg-white/10 transition-colors cursor-pointer whitespace-nowrap"
+                    title="Настройки и приватность рилса"
+                  >
+                    <Pencil className="w-4 h-4 shrink-0" />
+                    <span>Редактировать</span>
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Bottom Author & Caption Info */}

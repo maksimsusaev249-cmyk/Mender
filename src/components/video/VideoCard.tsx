@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { MenderVideo } from '../../types';
 import { resolvePlayableMediaUrl } from '../../utils/media';
+import { resolveUnifiedVideoSource, OFFLINE_MEDIA_CHANGED_EVENT } from '../../utils/unifiedMediaPlayback';
 import {
   Play,
   Eye,
@@ -13,6 +14,7 @@ import {
   VolumeX,
   Clapperboard,
   Lock,
+  Check,
 } from 'lucide-react';
 import { isReelVideo, getWatchAccessLabel } from '../../utils/videoPrivacy';
 
@@ -64,11 +66,29 @@ export const VideoCard: React.FC<VideoCardProps> = ({
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string>('');
   const [isHovering, setIsHovering] = useState(false);
   const [isPlayingPreview, setIsPlayingPreview] = useState(false);
+  const [isSavedOffline, setIsSavedOffline] = useState(false);
   const hoverTimeoutRef = useRef<number | null>(null);
   const previewVideoRef = useRef<HTMLVideoElement | null>(null);
 
   useEffect(() => {
     let active = true;
+    const checkOffline = () => {
+      void resolveUnifiedVideoSource({
+        id: video.videoId,
+        remoteUrl: video.videoUrl,
+        kind: isReelVideo(video) ? 'reel' : 'video',
+      }).then(res => {
+        if (active) setIsSavedOffline(res.isSavedOffline);
+      });
+    };
+    checkOffline();
+    const onOfflineChanged = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ videoId?: string }>).detail;
+      if (!detail?.videoId || detail.videoId === video.videoId) {
+        checkOffline();
+      }
+    };
+    window.addEventListener(OFFLINE_MEDIA_CHANGED_EVENT, onOfflineChanged);
     if (video.thumbnailUrl) {
       resolvePlayableMediaUrl(video.thumbnailUrl).then(url => {
         if (active) setResolvedThumb(url);
@@ -81,16 +101,21 @@ export const VideoCard: React.FC<VideoCardProps> = ({
     }
     return () => {
       active = false;
+      window.removeEventListener(OFFLINE_MEDIA_CHANGED_EVENT, onOfflineChanged);
     };
-  }, [video.thumbnailUrl, video.videoUrl]);
+  }, [video.videoId, video.thumbnailUrl, video.videoUrl]);
 
   const handleMouseEnter = () => {
     setIsHovering(true);
     if (hoverTimeoutRef.current) window.clearTimeout(hoverTimeoutRef.current);
     hoverTimeoutRef.current = window.setTimeout(async () => {
-      const url = resolvedVideoUrl || (await resolvePlayableMediaUrl(video.videoUrl, video.videoId));
-      if (url) {
-        setResolvedVideoUrl(url);
+      const res = await resolveUnifiedVideoSource({
+        id: video.videoId,
+        remoteUrl: video.videoUrl,
+        kind: isReelVideo(video) ? 'reel' : 'video',
+      });
+      if (res.url) {
+        setResolvedVideoUrl(res.url);
         setIsPlayingPreview(true);
       }
     }, 220);
@@ -147,6 +172,16 @@ export const VideoCard: React.FC<VideoCardProps> = ({
           <div className="w-full h-full flex flex-col items-center justify-center bg-gradient-to-br from-[#1E293B] to-[#0F172A] text-white/70 gap-2 p-4 text-center">
             <Film className="w-9 h-9 text-[#0077FF]" />
             <span className="text-xs font-medium line-clamp-1">{video.title}</span>
+          </div>
+        )}
+
+        {isSavedOffline && (
+          <div
+            className="absolute top-2 left-2 z-10 px-1.5 py-0.5 rounded bg-emerald-600/90 text-white text-[9px] font-bold inline-flex items-center gap-0.5"
+            title="Видео сохранено локально для просмотра без интернета"
+          >
+            <Check className="w-2.5 h-2.5" />
+            <span>Офлайн</span>
           </div>
         )}
 
