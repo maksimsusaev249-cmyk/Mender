@@ -1049,11 +1049,11 @@ export const MenuHubView: React.FC = () => {
   return (
     <div
       {...pullHandlers}
-      className={`flex-1 overflow-y-auto p-3 sm:p-6 select-none transition-colors duration-200 ${
-        isDark ? 'bg-[#18191A] text-[#E1E3E6]' : 'bg-[#EDEEF0] text-[#19191A]'
+      className={`flex-1 overflow-y-auto px-3 py-3.5 sm:p-5 select-none transition-colors duration-200 ${
+        isDark ? 'bg-[#111215] text-[#F2F4F8]' : 'bg-[#F7F9FC] text-[#18191C]'
       }`}
     >
-      <div className="max-w-5xl mx-auto space-y-5 pb-8">
+      <div className="max-w-5xl mx-auto space-y-4 pb-8">
         <PullToRefreshBanner
           pullDistance={pullDistance}
           isPullRefreshing={isPullRefreshing}
@@ -1061,55 +1061,55 @@ export const MenuHubView: React.FC = () => {
         />
         {/* Clean Profile Header */}
         <div
-          className={`rounded-2xl border p-4 sm:p-5 flex items-center justify-between gap-3 flex-wrap ${
+          className={`rounded-2xl border p-3.5 sm:p-4 flex items-center justify-between gap-3 flex-wrap sm:flex-nowrap ${
             isDark ? 'bg-[#191B1F] border-[#262930]' : 'bg-white border-[#ECEFF4]'
           }`}
         >
           <div
             onClick={() => openSettingsSection('profile')}
-            className="flex items-center gap-3.5 cursor-pointer group min-w-0"
+            className="flex items-center gap-3 cursor-pointer group min-w-0 flex-1"
           >
             {profile?.avatarUrl ? (
               <img
                 src={profile.avatarUrl}
                 alt={profile.displayName}
-                className="w-12 h-12 rounded-2xl object-cover shrink-0 transition-transform group-hover:scale-[1.03]"
+                className="w-12 h-12 rounded-full object-cover shrink-0 transition-transform group-hover:scale-[1.03]"
               />
             ) : (
-              <div className="w-12 h-12 rounded-2xl bg-[#0077FF] text-white font-bold text-lg flex items-center justify-center shrink-0">
+              <div className="w-12 h-12 rounded-full bg-[#0077FF] text-white font-bold text-lg flex items-center justify-center shrink-0">
                 {profile?.displayName?.charAt(0) || 'M'}
               </div>
             )}
             <div className="min-w-0">
-              <h1 className="text-base sm:text-lg font-bold tracking-tight group-hover:text-[#0077FF] transition-colors truncate">
+              <h1 className="text-[16px] sm:text-lg font-bold tracking-tight group-hover:text-[#0077FF] transition-colors truncate">
                 {profile?.displayName || 'Меню Mender'}
               </h1>
-              <p className="text-xs text-[#717B8C] truncate">
+              <p className="text-xs text-[#717B8C] dark:text-[#8E96A4] truncate">
                 @{profile?.username} <span aria-hidden="true">·</span> {APP_VERSION_FULL}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto">
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
-              className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+              className="flex-1 sm:flex-none min-h-[38px] px-3.5 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap"
               title="Сканировать QR-код для входа на компьютере"
             >
-              <QrCode className="w-3.5 h-3.5" />
+              <QrCode className="w-3.5 h-3.5 shrink-0" />
               <span>QR-вход ПК</span>
             </button>
             <button
               type="button"
               onClick={() => openSettingsSection('profile')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors ${
+              className={`flex-1 sm:flex-none min-h-[38px] px-3.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap ${
                 isDark
-                  ? 'bg-[#22252A] hover:bg-[#2C3037] text-[#F2F4F8]'
+                  ? 'bg-[#22252A] hover:bg-[#2C303A] text-[#F2F4F8]'
                   : 'bg-[#F3F5F8] hover:bg-[#E9EDF3] text-[#18191C]'
               }`}
             >
-              <User className="w-3.5 h-3.5" />
+              <User className="w-3.5 h-3.5 shrink-0" />
               <span>Профиль</span>
             </button>
           </div>
@@ -1140,25 +1140,26 @@ export const MenuHubView: React.FC = () => {
 
         {/* УНИВЕРСАЛЬНАЯ СТРОКА ПОИСКА В МЕНЮ */}
         <div
-          className={`rounded-2xl border p-4 space-y-3 shadow-xs ${
-            isDark ? 'bg-[#242526] border-[#363738]' : 'bg-white border-[#E1E3E6]'
+          className={`rounded-2xl border p-3.5 sm:p-4 space-y-2.5 ${
+            isDark ? 'bg-[#191B1F] border-[#262930]' : 'bg-white border-[#ECEFF4]'
           }`}
         >
           <div className="relative flex items-center">
-            <Search className="w-4 h-4 text-[#0077FF] absolute left-3.5 pointer-events-none" />
+            <Search className="w-4 h-4 text-[#0077FF] dark:text-[#4DA3FF] absolute left-3.5 pointer-events-none" />
             <input
               ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
-              placeholder="Поиск людей, чатов, сообществ, видео и записей..."
-              className="v7-input pl-10 pr-9 text-xs sm:text-sm py-2.5"
+              placeholder="Поиск по Mender…"
+              className="v7-input v7-input-search text-[14px] sm:text-xs py-2.5 rounded-xl"
             />
             {searchQuery && (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="absolute right-3 p-1 rounded-full text-[#818C99] hover:text-[#19191A] cursor-pointer"
+                className="absolute right-2.5 p-1 rounded-full text-[#818C99] hover:text-[#18191C] dark:hover:text-white cursor-pointer"
+                aria-label="Очистить поиск"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1166,18 +1167,18 @@ export const MenuHubView: React.FC = () => {
           </div>
 
           {/* Search Filter Tabs */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar">
             {searchCategories.map(cat => (
               <button
                 key={cat.id}
                 type="button"
                 onClick={() => setSearchCategory(cat.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                className={`min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                   searchCategory === cat.id
                     ? 'bg-[#0077FF] text-white'
                     : isDark
-                    ? 'bg-[#2C2D30] text-[#A0A4AB] hover:text-white'
-                    : 'bg-[#F0F2F5] text-[#5C6470] hover:text-[#19191A]'
+                    ? 'bg-[#22252A] text-[#949CA8] hover:text-[#F2F4F8]'
+                    : 'bg-[#F3F5F8] text-[#626D7A] hover:text-[#18191C]'
                 }`}
               >
                 {cat.label}
@@ -1531,18 +1532,26 @@ export const MenuHubView: React.FC = () => {
           )}
         </div>
 
-        {/* 2. РАЗДЕЛЫ MENDER */}
-        <div className="space-y-6">
+        {/* 2. РАЗДЕЛЫ MENDER — сгруппированные списки на мобильных и сбалансированная сетка на ПК */}
+        <div className="space-y-5">
           {hubGroups.map(group => (
-            <section key={group.id} className="space-y-2.5">
+            <section key={group.id} className="space-y-2">
               <div className="flex items-baseline justify-between gap-2 px-1">
-                <h2 className="text-sm font-bold tracking-tight">{group.title}</h2>
-                <span className="text-[11px] text-[#717B8C] tabular-nums">
+                <h2 className="text-[12px] font-semibold uppercase tracking-wider text-[#717B8C] dark:text-[#8E96A4]">
+                  {group.title}
+                </h2>
+                <span className="text-[11px] text-[#8E96A4]/80 truncate hidden sm:inline">
                   {group.subtitle}
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-2.5 sm:gap-3">
+              <div
+                className={`rounded-2xl border overflow-hidden divide-y sm:border-0 sm:bg-transparent sm:rounded-none sm:overflow-visible sm:divide-y-0 sm:grid sm:grid-cols-2 lg:grid-cols-3 sm:gap-2.5 ${
+                  isDark
+                    ? 'bg-[#191B1F] border-[#262930] divide-[#23262E]'
+                    : 'bg-white border-[#ECEFF4] divide-[#ECEFF4]'
+                }`}
+              >
                 {group.items.map(card => {
                   const Icon = card.icon;
                   return (
@@ -1550,36 +1559,35 @@ export const MenuHubView: React.FC = () => {
                       key={card.id}
                       type="button"
                       onClick={card.onClick}
-                      className={`mender-card-interactive p-3.5 sm:p-4 rounded-2xl border text-left flex flex-col gap-3 cursor-pointer ${
+                      className={`w-full min-h-[56px] px-3.5 py-2.5 text-left flex items-center gap-3 cursor-pointer transition-colors sm:rounded-2xl sm:border sm:p-3.5 ${
                         isDark
-                          ? 'bg-[#191B1F] hover:bg-[#202329] border-[#262930]'
-                          : 'bg-white hover:border-[#0077FF]/35 border-[#ECEFF4]'
+                          ? 'hover:bg-[#1E2128] sm:bg-[#191B1F] sm:hover:bg-[#20232B] sm:border-[#262930]'
+                          : 'hover:bg-[#F7F9FC] sm:bg-white sm:hover:border-[#0077FF]/35 sm:border-[#ECEFF4]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2 w-full">
-                        <div
-                          className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
-                        >
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <ChevronRight className="w-4 h-4 text-[#818C99]/70 shrink-0" />
+                      <div
+                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${card.color}`}
+                      >
+                        <Icon className="w-[18px] h-[18px]" />
                       </div>
 
-                      <div className="space-y-0.5 w-full min-w-0">
-                        <div className="flex items-baseline gap-1.5 min-w-0">
-                          <span className="text-[13.5px] font-bold leading-snug truncate">
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="text-[14px] font-semibold leading-snug truncate">
                             {card.title}
                           </span>
                           {card.badge && (
-                            <span className="text-[10px] font-semibold text-[#0077FF] shrink-0">
+                            <span className="text-[10px] font-semibold text-[#0077FF] dark:text-[#4DA3FF] shrink-0">
                               {card.badge}
                             </span>
                           )}
                         </div>
-                        <div className="text-[11.5px] text-[#717B8C] truncate">
+                        <div className="text-xs text-[#717B8C] dark:text-[#8E96A4] truncate">
                           {card.meta || card.subtitle}
                         </div>
                       </div>
+
+                      <ChevronRight className="w-4 h-4 text-[#8E96A4]/60 shrink-0" />
                     </button>
                   );
                 })}

@@ -42,6 +42,7 @@ import {
   migrateLegacyHighlights,
   migrateLegacyStories,
 } from '../../utils/legacyIdbMigration';
+import { isLocalModeEnabled } from '../../utils/appMode';
 import type {
   StoryHighlight,
   StoryHighlightItem,
@@ -392,6 +393,15 @@ export const StoriesStrip: React.FC<StoriesStripProps> = ({
     setErrorMsg(null);
     const isVid = isVideoFileOrBlob(file);
     setMediaType(isVid ? 'video' : 'image');
+
+    if (isLocalModeEnabled()) {
+      setPendingStoryFile(file);
+      setMediaUrl('');
+      setErrorMsg(
+        'Включён локальный режим. Нажмите «Опубликовать», чтобы сохранить историю в локальную очередь до перехода в облачный режим.'
+      );
+      return;
+    }
 
     if (!(await isNetworkOnlineNow())) {
       setPendingStoryFile(file);
@@ -1129,6 +1139,13 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     if (!file) return;
     setErr(null);
 
+    if (isLocalModeEnabled()) {
+      setPendingCoverFile(file);
+      setCoverUrlInput('');
+      setErr('Включён локальный режим. Обложка сохранится в локальную очередь до перехода в облачный режим.');
+      return;
+    }
+
     if (!(await isNetworkOnlineNow())) {
       setPendingCoverFile(file);
       setCoverUrlInput('');
@@ -1172,6 +1189,18 @@ export const HighlightsStrip: React.FC<HighlightsStripProps> = ({
     e.target.value = '';
     if (files.length === 0) return;
     setErr(null);
+
+    if (isLocalModeEnabled()) {
+      const queuedMeta = files.map(file => ({
+        file,
+        caption: newItemCaption.trim(),
+        mediaType: (isVideoFileOrBlob(file) ? 'video' : 'image') as 'image' | 'video',
+      }));
+      setPendingItemFiles(prev => [...prev, ...queuedMeta]);
+      setNewItemCaption('');
+      setErr(`Включён локальный режим. Файлы (${files.length}) сохранятся в локальную очередь до перехода в облачный режим.`);
+      return;
+    }
 
     if (!(await isNetworkOnlineNow())) {
       const queuedMeta = files.map(file => ({

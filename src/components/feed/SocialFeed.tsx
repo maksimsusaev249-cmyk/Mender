@@ -361,7 +361,7 @@ export const SocialFeed: React.FC = () => {
   return (
     <div
       {...bindPullToRefresh}
-      className="flex-1 bg-[#F7F9FC] overflow-y-auto p-3 sm:p-5 space-y-4 select-none text-[#18191C] transition-colors duration-300"
+      className="flex-1 bg-[#F7F9FC] dark:bg-[#111215] overflow-y-auto px-3 py-3.5 sm:p-5 space-y-3.5 select-none text-[#18191C] dark:text-[#F2F4F8] transition-colors duration-200"
     >
       <div className="max-w-[680px] mx-auto">
         <PullToRefreshBanner
@@ -373,69 +373,82 @@ export const SocialFeed: React.FC = () => {
       </div>
       <div className="max-w-[680px] mx-auto">
         {/* Top Header */}
-        <div className="flex items-center justify-between mb-3">
-          <h1 className="text-lg sm:text-xl font-bold tracking-tight text-[#18191C]">Новости</h1>
+        <div className="flex items-center justify-between px-0.5 mb-2.5">
+          <h1 className="text-xl font-bold tracking-tight text-[#18191C] dark:text-[#F2F4F8]">
+            Новости
+          </h1>
           <button
             type="button"
             onClick={() => setShowSearch(prev => !prev)}
-            className="min-w-[40px] min-h-[40px] md:min-w-[36px] md:min-h-[36px] rounded-xl text-[#717B8C] hover:text-[#18191C] hover:bg-[#EBEEF3] transition-colors cursor-pointer flex items-center justify-center"
+            className={`min-w-[38px] min-h-[38px] md:min-w-[36px] md:min-h-[36px] rounded-xl transition-colors cursor-pointer flex items-center justify-center ${
+              showSearch
+                ? 'bg-[#EBF3FF] dark:bg-[#0077FF]/18 text-[#0077FF] dark:text-[#4DA3FF]'
+                : 'text-[#717B8C] dark:text-[#8E96A4] hover:text-[#18191C] dark:hover:text-[#F2F4F8] hover:bg-[#EBEEF3] dark:hover:bg-[#22252A]'
+            }`}
             title="Поиск по новостям"
             aria-label="Поиск по новостям"
           >
-            <Search className="w-4.5 h-4.5" />
+            <Search className="w-[18px] h-[18px]" />
           </button>
         </div>
 
         {showSearch && (
-          <div className="mb-3">
+          <div className="relative flex items-center mb-3">
+            <Search className="w-4 h-4 text-[#8E96A4] absolute left-3.5 pointer-events-none" />
             <input
               type="text"
               value={searchQuery}
               onChange={e => setSearchQuery(e.target.value)}
               placeholder="Поиск записей или людей…"
-              className="v7-input"
+              className="v7-input v7-input-search rounded-xl bg-white dark:bg-[#191B1F] border border-[#ECEFF4] dark:border-[#262930]"
               autoFocus
             />
           </div>
         )}
 
-        {/* Tabs: Рекомендации | Подписки | Залайканные */}
-        <div className="flex items-center gap-5 sm:gap-7 border border-[#ECEFF4] mb-3.5 bg-white/95 px-4 pt-2 rounded-2xl overflow-x-auto no-scrollbar">
+        {/* Flat Underline Tabs: Интересное | Подписки | Понравилось */}
+        <div className="flex items-center gap-6 border-b border-[#ECEFF4] dark:border-[#262930] mb-3.5 px-0.5 overflow-x-auto no-scrollbar">
           <button
             type="button"
             onClick={() => setFeedTab('recommended')}
-            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
-              feedTab === 'recommended' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
+            className={`min-h-[40px] pb-2.5 pt-1 text-[13px] font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
+              feedTab === 'recommended'
+                ? 'text-[#0077FF] dark:text-[#4DA3FF]'
+                : 'text-[#717B8C] dark:text-[#8E96A4] hover:text-[#18191C] dark:hover:text-[#F2F4F8]'
             }`}
           >
             Интересное
             {feedTab === 'recommended' && (
-              <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-[#0077FF]" />
+              <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-[#0077FF] dark:bg-[#4DA3FF]" />
             )}
           </button>
           <button
             type="button"
             onClick={() => setFeedTab('subscriptions')}
-            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
-              feedTab === 'subscriptions' ? 'text-[#0077FF]' : 'text-[#717B8C] hover:text-[#18191C]'
+            className={`min-h-[40px] pb-2.5 pt-1 text-[13px] font-semibold transition-colors relative cursor-pointer whitespace-nowrap shrink-0 ${
+              feedTab === 'subscriptions'
+                ? 'text-[#0077FF] dark:text-[#4DA3FF]'
+                : 'text-[#717B8C] dark:text-[#8E96A4] hover:text-[#18191C] dark:hover:text-[#F2F4F8]'
             }`}
           >
             Подписки
             {feedTab === 'subscriptions' && (
-              <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-[#0077FF]" />
+              <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-[#0077FF] dark:bg-[#4DA3FF]" />
             )}
           </button>
           <button
             type="button"
             onClick={() => setFeedTab('liked')}
-            className={`min-h-[40px] pb-2.5 text-[13px] sm:text-xs font-semibold transition-colors relative cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              feedTab === 'liked' ? 'text-[#E64646]' : 'text-[#717B8C] hover:text-[#18191C]'
+            className={`min-h-[40px] pb-2.5 pt-1 text-[13px] font-semibold transition-colors relative cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              feedTab === 'liked'
+                ? 'text-[#E64646] dark:text-[#FB7185]'
+                : 'text-[#717B8C] dark:text-[#8E96A4] hover:text-[#18191C] dark:hover:text-[#F2F4F8]'
             }`}
           >
             <Heart className="w-3.5 h-3.5 fill-current shrink-0" />
             <span>Понравилось</span>
             {feedTab === 'liked' && (
-              <span className="absolute bottom-0 left-0 right-0 h-0.5 rounded-full bg-[#E64646]" />
+              <span className="absolute bottom-0 left-0 right-0 h-[2px] rounded-full bg-[#E64646] dark:bg-[#FB7185]" />
             )}
           </button>
         </div>
@@ -448,30 +461,35 @@ export const SocialFeed: React.FC = () => {
           <WhatsNewComposer />
         </div>
 
-
-
         {/* Posts Stream */}
         <div className="space-y-3">
           {visiblePosts.length === 0 && !(feedTab === 'subscriptions' && isSubscribedToOfficial) ? (
-            <div className="bg-white/95 border border-[#ECEFF4] rounded-2xl p-6 text-center text-[#717B8C] space-y-3 shadow-[0_2px_10px_rgba(15,23,42,0.025)]">
-              <h3 className="text-sm font-semibold text-[#19191A]">
+            <div className="bg-white dark:bg-[#191B1F] border border-[#ECEFF4] dark:border-[#262930] rounded-2xl px-6 py-9 text-center space-y-2.5">
+              <div className="w-11 h-11 rounded-2xl bg-[#F3F5F8] dark:bg-[#22252A] text-[#717B8C] dark:text-[#8E96A4] flex items-center justify-center mx-auto">
+                {feedTab === 'liked' ? (
+                  <Heart className="w-5 h-5" />
+                ) : (
+                  <MessageSquare className="w-5 h-5" />
+                )}
+              </div>
+              <h3 className="text-sm font-semibold text-[#18191C] dark:text-[#F2F4F8]">
                 {feedTab === 'subscriptions'
                   ? 'Нет записей от ваших подписок'
                   : feedTab === 'liked'
                   ? 'Вы ещё не лайкнули ни одной записи'
                   : 'Записей в ленте пока нет'}
               </h3>
-              <p className="text-xs">
+              <p className="text-xs text-[#717B8C] dark:text-[#8E96A4] max-w-xs mx-auto leading-relaxed">
                 {feedTab === 'subscriptions'
                   ? 'Подпишитесь на Официальное сообщество Mender, чтобы следить за новостями и новыми версиями!'
-                  : 'Опубликуйте первую запись с фото или видео — она сразу появится в новостях!'}
+                  : 'Опубликуйте первую запись с фото или видео — она сразу появится в новостях.'}
               </p>
               {feedTab === 'subscriptions' && !isSubscribedToOfficial && (
-                <div className="pt-1 flex flex-wrap items-center justify-center gap-2">
+                <div className="pt-2 flex flex-wrap items-center justify-center gap-2">
                   <button
                     type="button"
                     onClick={() => toggleSubscription(OFFICIAL_MENDER_COMMUNITY_ID, 'channel')}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] text-white text-xs font-semibold cursor-pointer transition-colors"
                   >
                     <UserPlus className="w-4 h-4" />
                     <span>Подписаться на сообщество Mender</span>
@@ -479,7 +497,7 @@ export const SocialFeed: React.FC = () => {
                   <button
                     type="button"
                     onClick={openOfficialMenderCommunity}
-                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#EBF3FF] hover:bg-[#DCEBFF] text-[#0077FF] text-xs font-semibold cursor-pointer"
+                    className="inline-flex items-center gap-1.5 min-h-[38px] px-4 rounded-xl bg-[#EBF3FF] dark:bg-[#0077FF]/18 hover:bg-[#DCEBFF] text-[#0077FF] dark:text-[#4DA3FF] text-xs font-semibold cursor-pointer transition-colors"
                   >
                     <ExternalLink className="w-4 h-4" />
                     <span>Открыть сообщество Mender</span>
@@ -498,10 +516,10 @@ export const SocialFeed: React.FC = () => {
                 <div
                   key={post.postId}
                   id={`post-${post.postId}`}
-                  className={`bg-white/95 border rounded-2xl p-4 space-y-3 shadow-[0_2px_12px_rgba(15,23,42,0.025)] transition-all ${
+                  className={`bg-white dark:bg-[#191B1F] border rounded-2xl p-4 space-y-3 transition-all ${
                     highlightedPostId === post.postId
                       ? 'border-[#0077FF] ring-2 ring-[#0077FF]/25'
-                      : 'border-[#ECEFF4]'
+                      : 'border-[#ECEFF4] dark:border-[#262930]'
                   }`}
                 >
                   {/* Author header */}
@@ -615,7 +633,7 @@ export const SocialFeed: React.FC = () => {
                   {post.repostOfPostId && (
                     <div
                       onClick={() => jumpToPostOrComment(post.repostOfPostId!)}
-                      className="rounded-xl border border-[#DCE4EE] bg-[#F7F9FC] hover:bg-[#EFF4FA] p-3 space-y-2 cursor-pointer transition-colors"
+                      className="rounded-xl border border-[#DCE4EE] dark:border-[#2A2F39] bg-[#F7F9FC] dark:bg-[#22252A] hover:bg-[#EFF4FA] dark:hover:bg-[#282C34] p-3 space-y-2 cursor-pointer transition-colors"
                     >
                       <div className="flex items-center gap-2 text-xs">
                         <Repeat2 className="w-3.5 h-3.5 text-[#0077FF] shrink-0" />
@@ -728,9 +746,9 @@ export const SocialFeed: React.FC = () => {
 
                   {/* Выпадающий блок комментариев */}
                   {Boolean(openCommentsPostIds[post.postId]) && (
-                    <div className="space-y-2.5 pt-2.5 border-t border-[#ECEFF4]">
+                    <div className="space-y-2.5 pt-2.5 border-t border-[#ECEFF4] dark:border-[#262930]">
                       {comments.length > 0 ? (
-                        <div className="bg-[#F7F9FC] rounded-xl p-3 border border-[#ECEFF4] space-y-2.5">
+                        <div className="bg-[#F7F9FC] dark:bg-[#14161B] rounded-xl p-3 border border-[#ECEFF4] dark:border-[#262930] space-y-2.5">
                           {comments.map((comment: PostComment) => {
                             const isMyComment = Boolean(
                               profile?.uid && comment.authorId === profile.uid
@@ -755,7 +773,7 @@ export const SocialFeed: React.FC = () => {
                                   className="w-7 h-7 rounded-full object-cover shrink-0 mt-0.5 cursor-pointer"
                                   title={`Открыть профиль ${comment.authorName}`}
                                 />
-                                <div className="flex-1 bg-white rounded-xl p-2.5 border border-[#ECEFF4]">
+                                <div className="flex-1 bg-white dark:bg-[#191B1F] rounded-xl p-2.5 border border-[#ECEFF4] dark:border-[#262930]">
                                   <div className="flex items-center justify-between gap-2 mb-1">
                                     <div className="flex items-center gap-1.5 min-w-0">
                                       <span

@@ -73,6 +73,7 @@ import {
   relayWriteBatch,
   relayReadCollection,
 } from '../utils/serverFailover';
+import { isLocalModeEnabled } from '../utils/appMode';
 
 export const CLIENT_DIALOG_PREFIX = 'client_comm:';
 
@@ -1883,7 +1884,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         updatedAt: '__SERVER_TIMESTAMP__',
       };
 
-      const canUseFirestore = Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
+      const canUseFirestore =
+        !isLocalModeEnabled() && Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
 
       if (canUseFirestore) {
         const reqRef = doc(db, 'communities', communityId, 'join_requests', firebaseUser.uid);
@@ -2080,7 +2082,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     async (communityId: string, targetUserId: string, decision: 'approved' | 'rejected') => {
       if (!firebaseUser) return;
       const reqRef = doc(db, 'communities', communityId, 'join_requests', targetUserId);
-      const canUseFirestore = Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
+      const canUseFirestore =
+        !isLocalModeEnabled() && Boolean(auth.currentUser) && getBackendMode() !== 'server_failover';
 
       let reqData: CommunityJoinRequest | undefined =
         selectedJoinRequests.find((r) => r.userId === targetUserId) ||
@@ -3181,7 +3184,8 @@ export const CommunityProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         msgId
       );
 
-      const hasCloudAuth = Boolean(auth.currentUser && auth.currentUser.uid === firebaseUser.uid);
+      const hasCloudAuth =
+        !isLocalModeEnabled() && Boolean(auth.currentUser && auth.currentUser.uid === firebaseUser.uid);
 
       const safeClientName =
         (profile.displayName || profile.username || 'Клиент').trim().slice(0, 80) || 'Клиент';

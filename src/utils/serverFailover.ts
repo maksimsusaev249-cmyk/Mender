@@ -1,6 +1,7 @@
 import { auth, db } from '../firebase';
 import { doc, getDocFromServer, setDoc, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
 import { resolveApiUrl } from './api';
+import { isLocalModeEnabled } from './appMode';
 
 export type BackendTransportMode = 'firebase' | 'server_failover';
 
@@ -243,6 +244,7 @@ function normalizeServerDocForReplay(data: Record<string, any> | undefined): Rec
 }
 
 export async function flushRelayOpsToFirebase(): Promise<void> {
+  if (isLocalModeEnabled()) return;
   if (!auth.currentUser) return;
   const ops = loadPendingRelayOps();
   if (ops.length === 0) return;
@@ -272,6 +274,7 @@ export async function flushRelayOpsToFirebase(): Promise<void> {
 }
 
 export async function probeFirebaseHealth(): Promise<boolean> {
+  if (isLocalModeEnabled()) return false;
   if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
   const start = performance.now();
   const currentUid = auth.currentUser?.uid;
@@ -302,6 +305,7 @@ export async function probeFirebaseHealth(): Promise<boolean> {
 export async function relayWriteBatch(ops: RelayBatchOp[]): Promise<boolean> {
   if (ops.length === 0) return true;
   enqueuePendingRelayOps(ops);
+  if (isLocalModeEnabled()) return false;
 
   const authHeaders = await getBearerAuthHeader();
   if (!authHeaders.Authorization) return false;
@@ -326,6 +330,7 @@ export async function relayReadCollection<T = Record<string, any>>(
   collectionPath: string,
   maxItems = 100
 ): Promise<T[]> {
+  if (isLocalModeEnabled()) return [];
   const authHeaders = await getBearerAuthHeader();
   if (!authHeaders.Authorization) return [];
 

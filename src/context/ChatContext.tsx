@@ -114,6 +114,7 @@ import {
   relayWriteBatch,
   relayReadCollection,
 } from '../utils/serverFailover';
+import { isLocalModeEnabled } from '../utils/appMode';
 import {
   callManager,
   type GroupCallParticipant,
@@ -4237,6 +4238,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const syncOfflineOutboxNow = useCallback(async () => {
+    if (isLocalModeEnabled()) return;
     if (!firebaseUser || !profileRef.current || !hasCloudAuth) return;
     if (!isOnlineRef.current && typeof navigator !== 'undefined' && !navigator.onLine) return;
     if (isFlushingOutboxRef.current) return;
@@ -4558,6 +4560,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const syncLocalStateWithServer = useCallback(
     async (opts?: { pushPendingOnly?: boolean }): Promise<boolean> => {
+      if (isLocalModeEnabled()) return false;
       const uid = firebaseUser?.uid;
       if (!uid || isSyncingServerStateRef.current) return false;
       if (typeof navigator !== 'undefined' && !navigator.onLine) return false;
@@ -4877,6 +4880,11 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         const onlineNow = await checkNetworkNow();
+        if (isLocalModeEnabled()) {
+          setVisibilityTick(t => t + 1);
+          window.dispatchEvent(new CustomEvent('mender:app-refreshed'));
+          return;
+        }
         const uid = firebaseUser?.uid;
 
         if (onlineNow && uid && hasCloudAuth) {
@@ -5164,12 +5172,12 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
   // Automatically synchronize data on app entry, resume, reconnect, and periodic visible heartbeat
   useEffect(() => {
     if (!firebaseUser?.uid || !profileRef.current) return;
-    if (autoSyncEnabled) {
+    if (autoSyncEnabled && !isLocalModeEnabled()) {
       void refreshPageDataNow();
     }
 
     const handleResume = () => {
-      if (autoSyncEnabled) {
+      if (autoSyncEnabled && !isLocalModeEnabled()) {
         void refreshPageDataNow();
       }
     };
@@ -5180,7 +5188,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     window.addEventListener('mender:api-origin-changed', handleResume);
 
     const periodicTimer =
-      autoSyncEnabled && isOnline && (hasCloudAuth || Boolean(relaySyncToken))
+      autoSyncEnabled && !isLocalModeEnabled() && isOnline && (hasCloudAuth || Boolean(relaySyncToken))
         ? window.setInterval(() => {
             if (typeof document !== 'undefined' && document.hidden) return;
             void refreshPageDataNow();

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ChatProvider, useChat } from './context/ChatContext';
 import { VideoProvider, useVideo } from './context/VideoContext';
@@ -62,6 +62,8 @@ import {
   Laptop,
   Cloud,
   CloudOff,
+  MoreVertical,
+  Settings,
 } from 'lucide-react';
 import { Capacitor } from '@capacitor/core';
 import { App as CapApp } from '@capacitor/app';
@@ -117,6 +119,7 @@ const MainMessenger: React.FC = () => {
     pendingRecoveryRequests,
     respondToRecoveryRequest,
     isCloudSession,
+    localMode,
     isRelayLocalSession,
     backendHealth,
     refreshBackendHealth,
@@ -164,6 +167,29 @@ const MainMessenger: React.FC = () => {
   const [connectorSyncBusy, setConnectorSyncBusy] = useState(false);
   const [connectorNotice, setConnectorNotice] = useState<string | null>(null);
   const [inviteParam, setInviteParam] = useState<string | null>(null);
+  const [showHeaderMenu, setShowHeaderMenu] = useState(false);
+  const headerMenuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!showHeaderMenu) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      const target = e.target as Node | null;
+      if (headerMenuRef.current && target && !headerMenuRef.current.contains(target)) {
+        setShowHeaderMenu(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowHeaderMenu(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [showHeaderMenu]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -619,7 +645,7 @@ const MainMessenger: React.FC = () => {
           </span>
         </button>
 
-        {/* Zone 3: Mobile Compact Search + Connector & Auto-Sync + Theme Switcher & Profile */}
+        {/* Zone 3: Mobile Compact Search + Three-dots menu */}
         <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
           <button
             type="button"
@@ -631,100 +657,205 @@ const MainMessenger: React.FC = () => {
             <Search className="w-[18px] h-[18px]" />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowConnectorModal(true)}
-            className={`relative min-h-[40px] min-w-[40px] md:min-h-[36px] md:min-w-[36px] px-2 sm:px-2.5 rounded-xl flex items-center justify-center gap-1.5 text-xs font-semibold cursor-pointer transition-colors ${
-              !isOnline
-                ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20'
-                : !isCloudSession
-                ? 'bg-amber-500/12 text-amber-700 hover:bg-amber-500/20'
-                : isAutoSyncing || isSyncingOutbox
-                ? 'bg-[#EBF3FF] text-[#0077FF]'
-                : 'hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
-            }`}
-            title="Подключалка: синхронизация, сеть и подключение устройств по QR"
-            aria-label="Подключалка и автосинхронизация"
-          >
-            {isAutoSyncing || isSyncingOutbox || isCheckingNetwork ? (
-              <RefreshCw className="w-4 h-4 text-[#0077FF] animate-spin shrink-0" />
-            ) : !isOnline ? (
-              <WifiOff className="w-4 h-4 text-amber-600 shrink-0" />
-            ) : (
-              <QrCode className="w-4 h-4 shrink-0" />
-            )}
-            {(!isOnline || !isCloudSession) && (
-              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
-            )}
-            <span className="hidden lg:inline whitespace-nowrap">
-              {isAutoSyncing || isSyncingOutbox
-                ? 'Синхр…'
-                : !isOnline
-                ? 'Офлайн'
-                : !isCloudSession
-                ? 'Локально'
-                : autoSyncEnabled
-                ? 'Автосинхр.'
-                : 'Подключить'}
-            </span>
-            {pendingOutboxCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-[#0077FF] text-white text-[10px] font-bold leading-4 tabular-nums">
-                {pendingOutboxCount}
-              </span>
-            )}
-          </button>
+          <div className="relative" ref={headerMenuRef}>
+            <button
+              type="button"
+              onClick={() => setShowHeaderMenu(prev => !prev)}
+              className={`relative w-10 h-10 md:w-9 md:h-9 rounded-xl flex items-center justify-center cursor-pointer transition-colors ${
+                showHeaderMenu
+                  ? 'bg-[#EBF3FF] text-[#0077FF]'
+                  : 'hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C]'
+              }`}
+              title="Меню"
+              aria-label="Открыть меню"
+              aria-expanded={showHeaderMenu}
+              aria-haspopup="menu"
+            >
+              <MoreVertical className="w-[18px] h-[18px]" />
+              {!localMode && (!isOnline || !isCloudSession) ? (
+                <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-amber-500" />
+              ) : pendingOutboxCount > 0 ? (
+                <span className="absolute top-2 right-2 w-1.5 h-1.5 rounded-full bg-[#0077FF]" />
+              ) : null}
+            </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              const nextMode =
-                themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'custom' : 'light';
-              setThemeMode(nextMode);
-            }}
-            className="w-10 h-10 md:w-9 md:h-9 rounded-xl hover:bg-[#F3F5F8] text-[#717B8C] hover:text-[#18191C] flex items-center justify-center cursor-pointer transition-colors"
-            title={
-              themeMode === 'light'
-                ? 'Светлая тема (нажмите для Тёмной)'
-                : themeMode === 'dark'
-                ? 'Тёмная тема (нажмите для Своей)'
-                : 'Свой фон (нажмите для Светлой)'
-            }
-            aria-label="Переключить тему"
-          >
-            {themeMode === 'light' && <Sun className="w-[18px] h-[18px] md:w-[17px] md:h-[17px]" />}
-            {themeMode === 'dark' && <Moon className="w-[18px] h-[18px] md:w-[17px] md:h-[17px]" />}
-            {themeMode === 'custom' && <Palette className="w-[18px] h-[18px] md:w-[17px] md:h-[17px] text-[#0077FF]" />}
-          </button>
+            {showHeaderMenu && (
+              <div
+                role="menu"
+                className="absolute right-0 top-full mt-1.5 w-64 rounded-2xl bg-white border border-[#E1E3E6] shadow-xl p-1.5 z-50 space-y-0.5"
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    try {
+                      sessionStorage.setItem('mender_pending_settings_section', 'profile');
+                    } catch {
+                      // ignore
+                    }
+                    setActiveTab('settings');
+                    window.setTimeout(() => {
+                      window.dispatchEvent(
+                        new CustomEvent('mender:profile-section', { detail: 'profile' })
+                      );
+                    }, 0);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+                >
+                  <Avatar
+                    src={profile?.avatarUrl}
+                    name={profile?.displayName || 'Профиль'}
+                    className="w-8 h-8 rounded-full shrink-0"
+                  />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-bold text-[#19191A] truncate">
+                      {profile?.displayName || 'Мой профиль'}
+                    </div>
+                    <div className="text-[11px] text-[#717B8C] truncate">
+                      {profile?.username ? `@${profile.username}` : 'Открыть профиль'}
+                    </div>
+                  </div>
+                </button>
 
-          {themeMode === 'custom' && (
-            <input
-              type="color"
-              value={customThemeBgColor}
-              onChange={e => setCustomThemeBgColor(e.target.value)}
-              className="w-7 h-7 rounded-lg cursor-pointer border border-[#ECEFF4] bg-transparent"
-              title="Выбрать свой цвет фона"
-            />
-          )}
+                <div className="h-px bg-[#ECEFF4] my-1" />
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTab('settings');
-              window.dispatchEvent(new CustomEvent('mender:profile-section', { detail: 'profile' }));
-            }}
-            className="min-h-[40px] min-w-[40px] md:min-h-[36px] flex items-center justify-center gap-2 p-1 md:pr-2.5 rounded-xl hover:bg-[#F3F5F8] cursor-pointer transition-colors"
-            title="Мой профиль"
-            aria-label="Мой профиль"
-          >
-            <Avatar
-              src={profile?.avatarUrl}
-              name={profile?.displayName || 'Профиль'}
-              className="w-8 h-8 md:w-7 md:h-7 rounded-full"
-            />
-            <span className="text-[13px] font-semibold max-w-[110px] truncate hidden md:inline text-[#18191C]">
-              {profile?.displayName?.split(' ')[0] || 'Профиль'}
-            </span>
-          </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    try {
+                      sessionStorage.setItem('mender_pending_settings_section', 'sessions');
+                    } catch {
+                      // ignore
+                    }
+                    setActiveTab('settings');
+                    window.setTimeout(() => {
+                      window.dispatchEvent(
+                        new CustomEvent('mender:profile-section', { detail: 'sessions' })
+                      );
+                    }, 0);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-[#0077FF]/10 text-[#0077FF] flex items-center justify-center shrink-0">
+                    {localMode ? (
+                      <Laptop className="w-4 h-4" />
+                    ) : !isOnline ? (
+                      <WifiOff className="w-4 h-4 text-amber-600" />
+                    ) : (
+                      <Cloud className="w-4 h-4" />
+                    )}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#19191A]">
+                      Данные и подключение
+                    </div>
+                    <div className="text-[11px] text-[#717B8C] truncate">
+                      {localMode
+                        ? 'Локальный режим'
+                        : !isOnline
+                        ? 'Облачный режим · Офлайн'
+                        : isCloudSession
+                        ? 'Облако подключено'
+                        : 'Облако · нужен вход'}
+                    </div>
+                  </div>
+                  {pendingOutboxCount > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-[#0077FF] text-white text-[10px] font-bold leading-none tabular-nums shrink-0">
+                      {pendingOutboxCount}
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    setShowConnectorModal(true);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-[#06B6D4]/12 text-[#06B6D4] flex items-center justify-center shrink-0">
+                    <QrCode className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#19191A]">
+                      Синхронизация и QR
+                    </div>
+                    <div className="text-[11px] text-[#717B8C] truncate">
+                      {isAutoSyncing || isSyncingOutbox
+                        ? 'Идёт синхронизация…'
+                        : 'Быстрая проверка и привязка'}
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const nextMode =
+                      themeMode === 'light' ? 'dark' : themeMode === 'dark' ? 'custom' : 'light';
+                    setThemeMode(nextMode);
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-[#F59E0B]/12 text-[#D97706] flex items-center justify-center shrink-0">
+                    {themeMode === 'light' && <Sun className="w-4 h-4" />}
+                    {themeMode === 'dark' && <Moon className="w-4 h-4" />}
+                    {themeMode === 'custom' && <Palette className="w-4 h-4 text-[#0077FF]" />}
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold text-[#19191A]">
+                      Тема оформления
+                    </div>
+                    <div className="text-[11px] text-[#717B8C]">
+                      {themeMode === 'light'
+                        ? 'Светлая'
+                        : themeMode === 'dark'
+                        ? 'Тёмная'
+                        : 'Свой фон'}
+                    </div>
+                  </div>
+                </button>
+
+                {themeMode === 'custom' && (
+                  <div className="px-2.5 py-1.5 flex items-center justify-between gap-2 text-[11px] text-[#717B8C]">
+                    <span>Цвет фона</span>
+                    <input
+                      type="color"
+                      value={customThemeBgColor}
+                      onChange={e => setCustomThemeBgColor(e.target.value)}
+                      className="w-7 h-6 rounded-md cursor-pointer border border-[#ECEFF4] bg-transparent"
+                      title="Выбрать свой цвет фона"
+                    />
+                  </div>
+                )}
+
+                <div className="h-px bg-[#ECEFF4] my-1" />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setShowHeaderMenu(false);
+                    setActiveTab('settings');
+                  }}
+                  className="w-full px-2.5 py-2 rounded-xl hover:bg-[#F5F6F8] flex items-center gap-2.5 text-left cursor-pointer transition-colors"
+                >
+                  <div className="w-8 h-8 rounded-lg bg-[#F3F5F8] text-[#626D7A] flex items-center justify-center shrink-0">
+                    <Settings className="w-4 h-4" />
+                  </div>
+                  <div className="text-xs font-semibold text-[#19191A]">
+                    Настройки
+                  </div>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1018,16 +1149,26 @@ const MainMessenger: React.FC = () => {
                     <span>Сеть и сессия</span>
                   </div>
                   <div className="font-bold text-[#19191A]">
-                    {!isOnline
-                      ? 'Офлайн-режим'
+                    {localMode
+                      ? 'Локальный режим'
+                      : !isOnline
+                      ? 'Облачный режим · Офлайн'
                       : isCloudSession
                       ? 'Облако подключено'
                       : isRelayLocalSession
-                      ? 'Локально (QR без токена)'
-                      : 'Локальная сессия'}
+                      ? 'Облако · QR без токена'
+                      : 'Облако · нужен вход'}
                   </div>
                   <div className="text-[11px] text-[#626D7A] truncate">
-                    {serverReachable ? 'API доступен' : isOnline ? 'Прямая связь с БД' : 'Локальный кэш'}
+                    {localMode
+                      ? isOnline
+                        ? 'Интернет есть, облако выключено'
+                        : 'Интернета нет, данные на устройстве'
+                      : serverReachable
+                      ? 'API доступен'
+                      : isOnline
+                      ? 'Прямая связь с БД'
+                      : 'Локальный кэш и очередь'}
                   </div>
                 </div>
 

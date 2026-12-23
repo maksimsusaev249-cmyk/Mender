@@ -1,4 +1,5 @@
 import React, { useState, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { useChat } from '../../context/ChatContext';
 import { useAuth } from '../../context/AuthContext';
 import {
@@ -267,12 +268,12 @@ export const WallpaperStudioModal: React.FC<WallpaperStudioModalProps> = ({
     }
   };
 
-  return (
-    <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-3 md:p-6 z-50 select-none">
-      <div className="w-full max-w-6xl bg-white border border-[#E1E3E6] rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[92vh] text-[#19191A]">
+  const modalContent = (
+    <div className="fixed inset-0 bg-black/80 backdrop-blur-md flex items-center justify-center p-0 sm:p-4 md:p-6 z-[9999] select-none">
+      <div className="w-full max-w-6xl bg-white border-0 sm:border border-[#E1E3E6] rounded-none sm:rounded-2xl shadow-2xl overflow-hidden flex flex-col h-[100dvh] sm:h-auto max-h-[100dvh] sm:max-h-[92dvh] text-[#19191A]">
         
         {/* Top Modal Header */}
-        <div className="px-4 md:px-5 py-3 border-b border-[#E1E3E6] flex items-center justify-between gap-3 shrink-0 bg-white">
+        <div className="px-4 md:px-5 pt-[max(0.75rem,env(safe-area-inset-top))] pb-3 sm:py-3 border-b border-[#E1E3E6] flex items-center justify-between gap-3 shrink-0 bg-white">
           <div className="flex items-center gap-3 min-w-0 flex-1">
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
@@ -341,7 +342,7 @@ export const WallpaperStudioModal: React.FC<WallpaperStudioModalProps> = ({
         </div>
 
         {/* Main Two-Column Content */}
-        <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#E1E3E6]">
+        <div className="flex-1 min-h-0 overflow-y-auto lg:overflow-hidden flex flex-col lg:grid lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[#E1E3E6] pb-[max(0.5rem,env(safe-area-inset-bottom))] sm:pb-0">
           
           {/* Left Column: 3 Tabs (Рекомендуемые | Мои | ИИ), Cards Grid & AI Prompt Box (7 cols) */}
           <div className="lg:col-span-7 p-4 md:p-5 space-y-5 shrink-0 lg:shrink lg:min-h-0 lg:overflow-y-auto">
@@ -932,6 +933,8 @@ export const WallpaperStudioModal: React.FC<WallpaperStudioModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 async function renderCroppedWallpaperBlob(

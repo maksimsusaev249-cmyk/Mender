@@ -50,6 +50,7 @@ export const AuthScreen: React.FC = () => {
     maxPinAttempts,
     pinLockoutSecondsLeft,
     authError,
+    localMode,
     clearAuthError,
     loginWithEmailAccount,
     requestPasswordRecoveryChallenge,
@@ -1601,6 +1602,17 @@ export const AuthScreen: React.FC = () => {
             <UserPlus className="w-3.5 h-3.5" />
             <span>Регистрация</span>
           </button>
+        </div>
+
+        <div className="mb-4 px-3 py-2 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] text-[11px] text-[#626D7A] flex items-center justify-between gap-2">
+          <span className="font-semibold text-[#19191A]">
+            {localMode ? 'Локальный режим' : 'Облачный режим'}
+          </span>
+          <span className="truncate">
+            {localMode
+              ? 'Только на этом устройстве · Google не нужен'
+              : 'Email и пароль работают без Google'}
+          </span>
         </div>
 
         {/* ЭКРАН 1: ФОРМА «ВОЙТИ» (ПО @ЮЗЕРУ, ИМЕНИ ИЛИ ПОЧТЕ) */}

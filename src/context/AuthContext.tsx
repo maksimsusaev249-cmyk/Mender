@@ -107,6 +107,14 @@ import {
   relayReadCollection,
 } from '../utils/serverFailover';
 import { clearUserOfflineSnapshots } from '../utils/offlineSync';
+import {
+  isLocalModeEnabled,
+  setLocalModeEnabled,
+  subscribeLocalMode,
+  hasPendingCloudSyncOffer,
+  markPendingCloudSyncOffer,
+  subscribePendingCloudSyncOffer,
+} from '../utils/appMode';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const EMAIL_SESSION_STORAGE_KEY = 'mender_email_session_v1';
@@ -219,7 +227,7 @@ function writeLocalAccountsMap(map: Record<string, LocalAccountRecord>): void {
 }
 
 function isCloudAuthUser(uid?: string | null): boolean {
-  return Boolean(auth.currentUser && uid && auth.currentUser.uid === uid);
+  return Boolean(!isLocalModeEnabled() && auth.currentUser && uid && auth.currentUser.uid === uid);
 }
 
 function getPinVerifiedStorageKey(uid?: string | null): string {
@@ -361,6 +369,10 @@ interface AuthContextType {
   }>;
   isAuthReady: boolean;
   isCloudSession: boolean;
+  localMode: boolean;
+  setLocalMode: (enabled: boolean) => void;
+  pendingCloudSyncOffer: boolean;
+  dismissCloudSyncOffer: () => void;
   isRelayLocalSession: boolean;
   relaySyncToken: string | null;
   getSyncAuthHeader: () => Promise<Record<string, string>>;
@@ -598,6 +610,41 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [pinLockoutSecondsLeft, setPinLockoutSecondsLeft] = useState<number>(0);
   const [confirmationResult, setConfirmationResult] = useState<ConfirmationResult | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [localMode, setLocalModeState] = useState<boolean>(() => isLocalModeEnabled());
+  const [pendingCloudSyncOffer, setPendingCloudSyncOfferState] = useState<boolean>(() =>
+    hasPendingCloudSyncOffer()
+  );
+
+  useEffect(() => {
+    const unsubMode = subscribeLocalMode((enabled, previous) => {
+      setLocalModeState(enabled);
+      if (previous && !enabled) {
+        setPendingCloudSyncOfferState(true);
+      }
+    });
+    const unsubOffer = subscribePendingCloudSyncOffer(pending => {
+      setPendingCloudSyncOfferState(pending);
+    });
+    return () => {
+      unsubMode();
+      unsubOffer();
+    };
+  }, []);
+
+  const setLocalMode = useCallback((enabled: boolean) => {
+    const prev = isLocalModeEnabled();
+    setLocalModeEnabled(enabled);
+    setLocalModeState(enabled);
+    if (prev && !enabled) {
+      setPendingCloudSyncOfferState(true);
+    }
+  }, []);
+
+  const dismissCloudSyncOffer = useCallback(() => {
+    markPendingCloudSyncOffer(false);
+    setPendingCloudSyncOfferState(false);
+  }, []);
+
   const [relayLocalUid, setRelayLocalUid] = useState<string | null>(() => {
     try {
       return localStorage.getItem(RELAY_LOCAL_UID_STORAGE_KEY);
@@ -1605,7 +1652,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       activeUnsubs.clear();
     };
-  }, [firebaseUser?.uid, currentSessionId]);
+  }, [firebaseUser?.uid, currentSessionId, localMode]);
 
   // Background relay sync (recovery codes + trusted session IDs) & trusted-device recovery polling
   useEffect(() => {
@@ -1705,6 +1752,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     privateData?.recoveryCodesUpdatedAtMs,
     currentSessionId,
     userSessions.length,
+    localMode,
   ]);
 
   /**
@@ -1802,7 +1850,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       };
     }
 
-    if (!auth.currentUser) {
+    if (isLocalModeEnabled() || !auth.currentUser) {
       return { uid, normalizedEmail, pubDoc: null, privDoc: null };
     }
 
@@ -1953,28 +2001,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       throw new Error(errMsg);
     };
 
-    let useDirectFallback = false;
+    const isLocalMode = isLocalModeEnabled();
+    let useDirectFallback = isLocalMode;
     let responseStatus = 0;
     let parsed: Record<string, any> | null = null;
 
-    try {
-      const response = await fetch(resolveApiUrl('/api/auth/login'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ identifier: trimmed, password: rawPassword }),
-      });
-      responseStatus = response.status;
-      const text = await response.text();
+    if (!isLocalMode) {
       try {
-        parsed = text ? (JSON.parse(text) as Record<string, any>) : null;
+        const response = await fetch(resolveApiUrl('/api/auth/login'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: trimmed, password: rawPassword }),
+        });
+        responseStatus = response.status;
+        const text = await response.text();
+        try {
+          parsed = text ? (JSON.parse(text) as Record<string, any>) : null;
+        } catch {
+          parsed = null;
+        }
+        if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
+          useDirectFallback = true;
+        }
       } catch {
-        parsed = null;
-      }
-      if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
         useDirectFallback = true;
       }
-    } catch {
-      useDirectFallback = true;
     }
 
     if (!useDirectFallback && parsed) {
@@ -2035,7 +2086,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const looksLikeRealEmail =
       lowered.includes('@') && !lowered.startsWith('@') && !lowered.endsWith('@mender.app');
 
-    if (looksLikeRealEmail) {
+    if (!isLocalMode && looksLikeRealEmail) {
       try {
         const cred = await signInWithEmailAndPassword(auth, lowered, rawPassword);
         markSessionCreatedNow();
@@ -2049,7 +2100,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           getDoc(doc(db, 'users', cred.user.uid)).catch(() => null),
           getDoc(doc(db, 'users_private', cred.user.uid)).catch(() => null),
         ]);
+        const pubData = pubSnap?.exists() ? (pubSnap.data() as UserPublic) : null;
         const privData = privSnap?.exists() ? (privSnap.data() as UserPrivate) : null;
+
+        if (pubData) {
+          try {
+            localStorage.setItem(`mender_offline_profile_${cred.user.uid}`, JSON.stringify(pubData));
+          } catch {
+            // ignore
+          }
+        }
+        if (privData) {
+          try {
+            localStorage.setItem(`mender_offline_private_${cred.user.uid}`, JSON.stringify(privData));
+          } catch {
+            // ignore
+          }
+        }
 
         // Backfill missing Firestore user doc for legacy unverified email accounts created prior to fix
         if (!pubSnap?.exists()) {
@@ -2096,16 +2163,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return;
       } catch (fbErr: any) {
         const fbCode = String(fbErr?.code || '');
-        if (fbCode === 'auth/wrong-password' || fbCode === 'auth/invalid-credential') {
-          const localFallback = await findAccountByIdentifierClient(trimmed);
-          if (!localFallback.pubDoc) {
-            recordInvalidPasswordAttempt();
-          }
+        const isOffline =
+          fbCode === 'auth/network-request-failed' ||
+          (typeof navigator !== 'undefined' && !navigator.onLine);
+        if ((fbCode === 'auth/wrong-password' || fbCode === 'auth/invalid-credential') && !isOffline) {
+          // Do not silently downgrade a wrong cloud password into a split-brain local session
+          recordInvalidPasswordAttempt();
         } else if (fbCode === 'auth/too-many-requests') {
           const msg = 'Слишком много попыток входа. Попробуйте позже или сбросьте пароль.';
           setAuthError(msg);
           throw new Error(msg);
-        } else if (fbCode !== 'auth/user-not-found' && fbCode !== 'auth/network-request-failed') {
+        } else if (fbCode === 'auth/invalid-email') {
+          const msg = 'Некорректный адрес электронной почты.';
+          setAuthError(msg);
+          throw new Error(msg);
+        } else if (fbCode === 'auth/operation-not-allowed') {
+          const msg =
+            'Вход по Email и паролю не включён в настройках Firebase Authentication (Email/Password).';
+          setAuthError(msg);
+          throw new Error(msg);
+        } else if (fbCode !== 'auth/user-not-found' && !isOffline) {
           console.warn('Firebase Email Auth fallback info:', fbCode);
         }
       }
@@ -2229,28 +2306,31 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }) => {
     setAuthError(null);
 
-    let useDirectFallback = false;
+    const isLocalMode = isLocalModeEnabled();
+    let useDirectFallback = isLocalMode;
     let responseStatus = 0;
     let parsed: Record<string, any> | null = null;
 
-    try {
-      const response = await fetch(resolveApiUrl('/api/auth/register'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-      });
-      responseStatus = response.status;
-      const rawText = await response.text();
+    if (!isLocalMode) {
       try {
-        parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+        const response = await fetch(resolveApiUrl('/api/auth/register'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        });
+        responseStatus = response.status;
+        const rawText = await response.text();
+        try {
+          parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+        } catch {
+          parsed = null;
+        }
+        if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
+          useDirectFallback = true;
+        }
       } catch {
-        parsed = null;
-      }
-      if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
         useDirectFallback = true;
       }
-    } catch {
-      useDirectFallback = true;
     }
 
     if (!useDirectFallback && parsed) {
@@ -2385,7 +2465,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         ? trimmedEmail
         : `${cleanUsername}@mender.app`;
 
-    if (hasRealEmail || useDirectFallback) {
+    if (!isLocalMode && (hasRealEmail || useDirectFallback)) {
       let createdCredUser: FirebaseUser | null = null;
       try {
         const cred = await createUserWithEmailAndPassword(auth, candidateEmail, password);
@@ -2560,6 +2640,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         if (code === 'auth/invalid-email') {
           const msg = 'Некорректный адрес электронной почты.';
+          setAuthError(msg);
+          throw new Error(msg);
+        }
+        if (code === 'auth/operation-not-allowed') {
+          const msg =
+            'Регистрация по Email и паролю не включена в настройках Firebase Authentication (Email/Password).';
           setAuthError(msg);
           throw new Error(msg);
         }
@@ -2746,32 +2832,35 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   ) => {
     setAuthError(null);
     try {
-      let useDirectFallback = false;
+      const isLocalMode = isLocalModeEnabled();
+      let useDirectFallback = isLocalMode;
       let responseStatus = 0;
       let parsed: Record<string, any> | null = null;
 
-      try {
-        const response = await fetch(resolveApiUrl('/api/auth/quick-email'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email: rawEmail,
-            displayName: customDisplayName,
-            pin: providedPin,
-          }),
-        });
-        responseStatus = response.status;
-        const rawText = await response.text();
+      if (!isLocalMode) {
         try {
-          parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+          const response = await fetch(resolveApiUrl('/api/auth/quick-email'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: rawEmail,
+              displayName: customDisplayName,
+              pin: providedPin,
+            }),
+          });
+          responseStatus = response.status;
+          const rawText = await response.text();
+          try {
+            parsed = rawText ? (JSON.parse(rawText) as Record<string, any>) : null;
+          } catch {
+            parsed = null;
+          }
+          if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
+            useDirectFallback = true;
+          }
         } catch {
-          parsed = null;
-        }
-        if (shouldUseDirectFirestoreFallback(responseStatus, parsed)) {
           useDirectFallback = true;
         }
-      } catch {
-        useDirectFallback = true;
       }
 
       if (!useDirectFallback && parsed) {
@@ -3008,6 +3097,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithGoogle = async () => {
     if (googlePopupInFlightRef.current) return;
+    if (isLocalModeEnabled()) {
+      setLocalMode(false);
+    }
     googlePopupInFlightRef.current = true;
     setAuthError(null);
     try {
@@ -6855,12 +6947,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   );
   const needsOnboarding = Boolean(firebaseUser && isAuthReady && (!profile || !privateData));
   const needsPinSetup = false;
-  const isCloudSession = Boolean(firebaseUser && isCloudAuthUser(firebaseUser.uid));
+  const isCloudSession = Boolean(!localMode && firebaseUser && isCloudAuthUser(firebaseUser.uid));
   const isRelayLocalSession = Boolean(
-    firebaseUser && !isCloudSession && relayLocalUid === firebaseUser.uid
+    !localMode && firebaseUser && !isCloudSession && relayLocalUid === firebaseUser.uid
   );
 
   const getSyncAuthHeader = useCallback(async (): Promise<Record<string, string>> => {
+    if (isLocalModeEnabled()) return {};
     const uid = firebaseUser?.uid;
     if (!uid) return {};
     if (auth.currentUser && auth.currentUser.uid === uid) {
@@ -7054,6 +7147,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         fetchUserConnections,
         isAuthReady,
         isCloudSession,
+        localMode,
+        setLocalMode,
+        pendingCloudSyncOffer,
+        dismissCloudSyncOffer,
         isRelayLocalSession,
         relaySyncToken,
         getSyncAuthHeader,

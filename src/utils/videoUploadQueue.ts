@@ -5,6 +5,8 @@
  * a real `https://` cloud URL.
  */
 
+import { isLocalModeEnabled } from './appMode';
+
 export type VideoUploadQueueKind = 'video' | 'post' | 'story' | 'highlight_item';
 export type VideoUploadQueueStatus = 'queued' | 'uploading' | 'failed';
 
@@ -232,6 +234,7 @@ export function ensureNetworkSubscription(): void {
   networkSubscribed = true;
 
   window.addEventListener('online', () => {
+    if (isLocalModeEnabled()) return;
     void flushVideoUploadQueue();
   });
 
@@ -242,7 +245,7 @@ export function ensureNetworkSubscription(): void {
       if (Capacitor.isNativePlatform()) {
         const { Network } = await import('@capacitor/network');
         await Network.addListener('networkStatusChange', status => {
-          if (status.connected) {
+          if (status.connected && !isLocalModeEnabled()) {
             void flushVideoUploadQueue();
           }
         });
@@ -270,6 +273,7 @@ export async function retryVideoUploadItem(id: string): Promise<void> {
  * Any item that hits an offline state remains `queued` and automatically resumes when back online.
  */
 export async function flushVideoUploadQueue(uid?: string): Promise<void> {
+  if (isLocalModeEnabled()) return;
   if (isFlushing) {
     flushRequestedWhileRunning = true;
     return;

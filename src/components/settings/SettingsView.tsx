@@ -170,6 +170,11 @@ import {
   APK_SIZE_LABEL,
   APP_VERSION_HISTORY,
 } from '../../version';
+import {
+  flushVideoUploadQueue,
+  listVideoUploads,
+  VIDEO_UPLOAD_QUEUE_EVENT,
+} from '../../utils/videoUploadQueue';
 
 export const SettingsView: React.FC = () => {
   const {
@@ -177,9 +182,14 @@ export const SettingsView: React.FC = () => {
     profile,
     privateData,
     isCloudSession,
+    localMode,
+    setLocalMode,
+    pendingCloudSyncOffer,
+    dismissCloudSyncOffer,
     isRelayLocalSession,
     backendHealth,
     refreshBackendHealth,
+    loginWithEmailAccount,
     loginWithGoogle,
     authError,
     themeMode,
@@ -541,6 +551,38 @@ export const SettingsView: React.FC = () => {
   const [bio, setBio] = useState(profile?.bio || '');
   const [uploadingAvatar, setUploadingAvatar] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
+
+  // Локальный и облачный режимы: очередь медиа и форма входа Email+пароль при переходе в облако
+  const [queuedMediaCount, setQueuedMediaCount] = useState(0);
+  const [cloudLoginEmail, setCloudLoginEmail] = useState(privateData?.email || '');
+  const [cloudLoginPassword, setCloudLoginPassword] = useState('');
+  const [cloudLoginBusy, setCloudLoginBusy] = useState(false);
+  const [cloudLoginError, setCloudLoginError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const refreshQueueCount = async () => {
+      try {
+        const items = await listVideoUploads(firebaseUser?.uid);
+        if (active) setQueuedMediaCount(items.length);
+      } catch {
+        if (active) setQueuedMediaCount(0);
+      }
+    };
+    void refreshQueueCount();
+    const onQueueChange = () => void refreshQueueCount();
+    window.addEventListener(VIDEO_UPLOAD_QUEUE_EVENT, onQueueChange);
+    return () => {
+      active = false;
+      window.removeEventListener(VIDEO_UPLOAD_QUEUE_EVENT, onQueueChange);
+    };
+  }, [firebaseUser?.uid]);
+
+  useEffect(() => {
+    if (!cloudLoginEmail && privateData?.email && !privateData.email.endsWith('@mender.app')) {
+      setCloudLoginEmail(privateData.email);
+    }
+  }, [privateData?.email, cloudLoginEmail]);
 
   // Password management: по умолчанию текущий пароль (5 попыток), после 5 попыток — проверка через 2FA PIN, код MND-XXXX-XXXX или Google
   const [currentPassword, setCurrentPassword] = useState('');
@@ -2326,8 +2368,16 @@ export const SettingsView: React.FC = () => {
                     },
                     {
                       id: 'sessions' as const,
-                      title: 'Активные устройства',
-                      subtitle: `Сеансов в сети: ${Math.max(1, userSessions.length)}`,
+                      title: 'Данные и подключение',
+                      subtitle: localMode
+                        ? `Локальный режим · ${isOnline ? 'Интернет есть' : 'Офлайн'}`
+                        : `Облачный режим · ${
+                            !isOnline
+                              ? 'Офлайн'
+                              : isCloudSession
+                              ? 'Онлайн'
+                              : 'Нужен вход'
+                          }`,
                       icon: Laptop,
                       color: 'bg-[#06B6D4]/12 text-[#06B6D4]',
                     },
@@ -2420,7 +2470,7 @@ export const SettingsView: React.FC = () => {
                     { id: 'buttons' as const, label: 'Кнопки' },
                     { id: 'chat_folders' as const, label: 'Папки чатов' },
                     { id: 'password_2fa' as const, label: 'Безопасность' },
-                    { id: 'sessions' as const, label: 'Устройства' },
+                    { id: 'sessions' as const, label: 'Данные' },
                     { id: 'privacy' as const, label: 'Приватность' },
                     { id: 'install_app' as const, label: 'Приложение и версии' },
                   ].map(t => (
@@ -2454,110 +2504,6 @@ export const SettingsView: React.FC = () => {
                           Выберите нужный пункт для редактирования
                         </p>
                       </div>
-
-                      {!isCloudSession && (
-                        <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
-                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                            <div className="min-w-0">
-                              <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
-                                <Laptop className="w-4 h-4 shrink-0" />
-                                <span>
-                                  {isRelayLocalSession
-                                    ? 'Локальный режим (QR-вход без серверного Custom Token)'
-                                    : 'Локальный профиль (ПК / Офлайн)'}
-                                </span>
-                              </div>
-                              <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
-                                {isRelayLocalSession
-                                  ? 'QR-вход открыл локальную копию профиля. Для мгновенной облачной синхронизации чатов с телефоном и веб-версией подключите Google или войдите по Email и паролю.'
-                                  : 'Все чаты, медиа и настройки сохраняются локально на этом компьютере. Для облачной синхронизации с Android и Web подключите Google-аккаунт.'}
-                              </p>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                disabled={googleConnecting}
-                                onClick={() => {
-                                  setGoogleConnectError(null);
-                                  setServerOriginNotice(null);
-                                  setGoogleConnecting(true);
-                                  loginWithGoogle()
-                                    .catch((err: any) => {
-                                      const msg =
-                                        err?.message ||
-                                        'Не удалось открыть окно входа Google. Разрешите всплывающие окна или откройте сайт в отдельной вкладке.';
-                                      setGoogleConnectError(msg);
-                                    })
-                                    .finally(() => {
-                                      setGoogleConnecting(false);
-                                    });
-                                }}
-                                className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                              >
-                                {googleConnecting ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                ) : (
-                                  <Shield className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                                <span>
-                                  {googleConnecting ? 'Открываем Google...' : 'Подключить Google'}
-                                </span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
-                                onClick={async () => {
-                                  setGoogleConnectError(null);
-                                  setServerOriginBusy(true);
-                                  setServerOriginNotice(null);
-                                  try {
-                                    const [online, health] = await Promise.all([
-                                      checkNetworkNow(),
-                                      refreshBackendHealth(),
-                                    ]);
-                                    await Promise.all([
-                                      syncOfflineOutboxNow(),
-                                      refreshPageDataNow({ force: true }),
-                                      refreshVideosFeed(),
-                                    ]);
-                                    setServerOriginNotice(
-                                      online
-                                        ? `Сервер подключён (${health.origin || remoteOrigin || 'API'}). Данные синхронизированы в ${new Date().toLocaleTimeString('ru-RU')}.`
-                                        : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
-                                    );
-                                    setSettingsSubTab('sessions');
-                                  } catch (err: any) {
-                                    setServerOriginNotice(
-                                      err?.message ||
-                                        'Не удалось выполнить синхронизацию с сервером. Проверьте подключение.'
-                                    );
-                                  } finally {
-                                    setServerOriginBusy(false);
-                                  }
-                                }}
-                                className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] disabled:opacity-60 border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
-                              >
-                                {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
-                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-                                ) : (
-                                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
-                                )}
-                                <span>Сервер и синхронизация</span>
-                              </button>
-                            </div>
-                          </div>
-                          {(googleConnectError || authError) && (
-                            <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
-                              {googleConnectError || authError}
-                            </div>
-                          )}
-                          {serverOriginNotice && (
-                            <div className="px-3 py-2 rounded-lg bg-white border border-[#0077FF]/25 text-[11px] text-[#19191A] font-medium">
-                              {serverOriginNotice}
-                            </div>
-                          )}
-                        </div>
-                      )}
 
                       <div className="space-y-2">
                         <SettingsMenuRow
@@ -4569,18 +4515,359 @@ export const SettingsView: React.FC = () => {
                   </div>
                 )}
 
-                {/* КАТЕГОРИЯ 4: АКТИВНЫЕ СЕАНСЫ, ЕДИНЫЙ СЕРВЕР И УСТРОЙСТВА (компактное меню кнопок) */}
+                {/* КАТЕГОРИЯ 4: ДАННЫЕ И ПОДКЛЮЧЕНИЕ (локальный/облачный режим, синхронизация и устройства) */}
                 {activeDesktopSettingsTab === 'sessions' && (
                   <div className="space-y-3">
                     <div className="bg-white border border-[#E1E3E6] rounded-2xl p-4 sm:p-5 shadow-xs space-y-3">
                       <div>
                         <h2 className="text-base font-bold text-[#19191A]">
-                          Активные сеансы и устройства
+                          Данные и подключение
                         </h2>
                         <p className="text-xs text-[#818C99] mt-0.5">
-                          Управление синхронизацией, сервером и подключёнными устройствами
+                          Переключатель локального режима, синхронизация и подключённые устройства
                         </p>
                       </div>
+
+                      <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                        <ToggleRow
+                          label="Локальный режим"
+                          description={
+                            localMode
+                              ? 'Включён: данные хранятся на устройстве, локальные чаты, файлы и скачанные видео доступны. Новые данные не отправляются в облако автоматически. Google не требуется.'
+                              : 'Выключен (облачный режим): автоматическое подключение к Firebase и синхронизация между Android, Windows и браузером. Поддерживается вход по Email и паролю.'
+                          }
+                          icon={<Laptop className="w-4 h-4 text-[#0077FF]" />}
+                          checked={localMode}
+                          onChange={enabled => {
+                            setLocalMode(enabled);
+                            setCloudLoginError(null);
+                            setServerOriginNotice(
+                              enabled
+                                ? 'Локальный режим включён. Существующие данные сохранены; автоматическая отправка в облако остановлена.'
+                                : 'Облачный режим включён. Данные сохранены — синхронизируйте локальные изменения при наличии интернета.'
+                            );
+                          }}
+                        />
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                          <div className="text-[11px] font-semibold text-[#626D7A]">
+                            Режим хранения
+                          </div>
+                          <div className="font-bold text-[#19191A]">
+                            {localMode ? (
+                              <span className="text-[#0077FF]">Локальный режим</span>
+                            ) : isCloudSession ? (
+                              <span className="text-[#2E7D32]">Облачный режим · Firebase подключён</span>
+                            ) : (
+                              <span className="text-amber-600">Облачный режим · нужен вход</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#626D7A]">
+                            {localMode
+                              ? 'Автосинхронизация с облаком отключена'
+                              : isCloudSession
+                              ? 'Синхронизация между устройствами активна'
+                              : 'Войдите по Email и паролю или Google'}
+                          </div>
+                        </div>
+
+                        <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
+                          <div className="text-[11px] font-semibold text-[#626D7A]">
+                            Сеть и очередь синхронизации
+                          </div>
+                          <div className="font-bold text-[#19191A]">
+                            {isOnline ? (
+                              <span className="text-[#2E7D32]">
+                                Интернет есть{serverReachable ? ' · API доступен' : ' · прямая БД'}
+                              </span>
+                            ) : (
+                              <span className="text-amber-600">Офлайн (нет интернета)</span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-[#626D7A]">
+                            В очереди: сообщений {pendingOutboxCount} · медиа {queuedMediaCount}
+                            {lastSyncedAt
+                              ? ` · Синхр.: ${new Date(lastSyncedAt).toLocaleTimeString('ru-RU')}`
+                              : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      {!isCloudSession && !(pendingCloudSyncOffer && !localMode) && (
+                        <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="text-xs font-bold text-[#0077FF] flex items-center gap-1.5">
+                                <Laptop className="w-4 h-4 shrink-0" />
+                                <span>
+                                  {localMode
+                                    ? 'Локальный режим (данные на устройстве)'
+                                    : isRelayLocalSession
+                                    ? 'Облачный режим · нужен вход (QR без токена)'
+                                    : 'Облачный режим · локальная копия профиля'}
+                                </span>
+                              </div>
+                              <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
+                                {localMode
+                                  ? 'Новые чаты и файлы сохраняются только на этом устройстве и не отправляются в облако автоматически. Google не требуется.'
+                                  : 'Для синхронизации между Android, Windows и браузером войдите по Email и паролю (или через Google).'}
+                              </p>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              <button
+                                type="button"
+                                disabled={googleConnecting}
+                                onClick={() => {
+                                  setGoogleConnectError(null);
+                                  setServerOriginNotice(null);
+                                  setGoogleConnecting(true);
+                                  loginWithGoogle()
+                                    .catch((err: any) => {
+                                      const msg =
+                                        err?.message ||
+                                        'Не удалось открыть окно входа Google. Разрешите всплывающие окна или откройте сайт в отдельной вкладке.';
+                                      setGoogleConnectError(msg);
+                                    })
+                                    .finally(() => {
+                                      setGoogleConnecting(false);
+                                    });
+                                }}
+                                className="px-3 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                              >
+                                {googleConnecting ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <Shield className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>
+                                  {googleConnecting ? 'Открываем Google...' : 'Подключить Google'}
+                                </span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
+                                onClick={async () => {
+                                  setGoogleConnectError(null);
+                                  setServerOriginBusy(true);
+                                  setServerOriginNotice(null);
+                                  try {
+                                    const [online, health] = await Promise.all([
+                                      checkNetworkNow(),
+                                      refreshBackendHealth(),
+                                    ]);
+                                    await Promise.all([
+                                      syncOfflineOutboxNow(),
+                                      flushVideoUploadQueue(firebaseUser?.uid),
+                                      refreshPageDataNow({ force: true }),
+                                      refreshVideosFeed(),
+                                    ]);
+                                    setServerOriginNotice(
+                                      localMode
+                                        ? 'Включён локальный режим. Автоматическая отправка в облако отключена.'
+                                        : online
+                                        ? `Сервер подключён (${health.origin || remoteOrigin || 'API'}). Данные синхронизированы в ${new Date().toLocaleTimeString('ru-RU')}.`
+                                        : 'Нет подключения к интернету. Все локальные данные и очередь отправки сохранены на устройстве.'
+                                    );
+                                    setSessionsSectionModal('sync');
+                                  } catch (err: any) {
+                                    setServerOriginNotice(
+                                      err?.message ||
+                                        'Не удалось выполнить синхронизацию с сервером. Проверьте подключение.'
+                                    );
+                                  } finally {
+                                    setServerOriginBusy(false);
+                                  }
+                                }}
+                                className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] disabled:opacity-60 border border-[#0077FF]/30 text-[#0077FF] text-xs font-semibold shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+                              >
+                                {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                                )}
+                                <span>Сервер и синхронизация</span>
+                              </button>
+                            </div>
+                          </div>
+                          {(googleConnectError || authError) && (
+                            <div className="px-3 py-2 rounded-lg bg-red-50 border border-red-200 text-[11px] text-red-700 font-medium">
+                              {googleConnectError || authError}
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {pendingCloudSyncOffer && !localMode && (
+                        <div className="p-3.5 rounded-xl bg-[#EBF3FF] border border-[#0077FF]/25 space-y-2.5">
+                          <div>
+                            <div className="text-xs font-bold text-[#0077FF]">
+                              Синхронизировать локальные данные в облако?
+                            </div>
+                            <p className="text-[11px] text-[#3B4E66] mt-0.5 leading-relaxed">
+                              {isCloudSession
+                                ? 'Вы перешли в облачный режим. Все локальные данные сохранены — отправьте очередь сообщений и медиа в Firebase сейчас или позже.'
+                                : 'Вы перешли в облачный режим. Войдите в свой аккаунт по Email и паролю (Google не обязателен), чтобы синхронизировать данные между устройствами без дубликатов.'}
+                            </p>
+                          </div>
+
+                          {isCloudSession ? (
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={serverOriginBusy || isSyncingOutbox || isAutoSyncing}
+                                onClick={async () => {
+                                  setServerOriginBusy(true);
+                                  setServerOriginNotice(null);
+                                  try {
+                                    const [online] = await Promise.all([
+                                      checkNetworkNow(),
+                                      refreshBackendHealth(),
+                                    ]);
+                                    if (!online) {
+                                      setServerOriginNotice(
+                                        'Нет подключения к интернету. Очередь синхронизации сохранена и отправится автоматически при появлении сети.'
+                                      );
+                                      return;
+                                    }
+                                    await Promise.all([
+                                      syncOfflineOutboxNow(),
+                                      flushVideoUploadQueue(firebaseUser?.uid),
+                                      refreshPageDataNow({ force: true }),
+                                      refreshVideosFeed(),
+                                    ]);
+                                    dismissCloudSyncOffer();
+                                    setServerOriginNotice(
+                                      `Синхронизация завершена (${new Date().toLocaleTimeString('ru-RU')}).`
+                                    );
+                                  } finally {
+                                    setServerOriginBusy(false);
+                                  }
+                                }}
+                                className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                              >
+                                {serverOriginBusy || isSyncingOutbox || isAutoSyncing ? (
+                                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                ) : (
+                                  <RefreshCw className="w-3.5 h-3.5" />
+                                )}
+                                <span>Синхронизировать сейчас</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => dismissCloudSyncOffer()}
+                                className="px-3.5 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/25 text-[#3B4E66] text-xs font-semibold cursor-pointer"
+                              >
+                                Позже
+                              </button>
+                            </div>
+                          ) : (
+                            <form
+                              onSubmit={async e => {
+                                e.preventDefault();
+                                setCloudLoginBusy(true);
+                                setCloudLoginError(null);
+                                try {
+                                  await loginWithEmailAccount(cloudLoginEmail, cloudLoginPassword);
+                                  setCloudLoginPassword('');
+                                  const online = await checkNetworkNow();
+                                  if (online) {
+                                    await Promise.all([
+                                      syncOfflineOutboxNow(),
+                                      flushVideoUploadQueue(firebaseUser?.uid),
+                                      refreshPageDataNow({ force: true }),
+                                      refreshVideosFeed(),
+                                    ]);
+                                    dismissCloudSyncOffer();
+                                  }
+                                  setServerOriginNotice(
+                                    online
+                                      ? 'Вход в облако выполнен и данные синхронизированы.'
+                                      : 'Вход выполнен. Очередь синхронизации отправится при появлении интернета.'
+                                  );
+                                } catch (err: any) {
+                                  setCloudLoginError(
+                                    err?.message || 'Не удалось войти по Email и паролю.'
+                                  );
+                                } finally {
+                                  setCloudLoginBusy(false);
+                                }
+                              }}
+                              className="space-y-2"
+                            >
+                              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <input
+                                  type="email"
+                                  value={cloudLoginEmail}
+                                  onChange={e => setCloudLoginEmail(e.target.value)}
+                                  placeholder="Email аккаунта"
+                                  className="v7-input bg-white text-xs"
+                                  required
+                                />
+                                <input
+                                  type="password"
+                                  value={cloudLoginPassword}
+                                  onChange={e => setCloudLoginPassword(e.target.value)}
+                                  placeholder="Пароль"
+                                  className="v7-input bg-white text-xs"
+                                  required
+                                />
+                              </div>
+                              {cloudLoginError && (
+                                <div className="text-[11px] font-medium text-[#E64646]">
+                                  {cloudLoginError}
+                                </div>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="submit"
+                                  disabled={cloudLoginBusy}
+                                  className="px-3.5 py-2 rounded-xl bg-[#0077FF] hover:bg-[#0066EA] disabled:opacity-60 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5"
+                                >
+                                  {cloudLoginBusy ? (
+                                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                  ) : (
+                                    <CheckCircle2 className="w-3.5 h-3.5" />
+                                  )}
+                                  <span>Войти и синхронизировать</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={googleConnecting}
+                                  onClick={() => {
+                                    setGoogleConnectError(null);
+                                    setGoogleConnecting(true);
+                                    loginWithGoogle()
+                                      .catch((err: any) => {
+                                        setCloudLoginError(
+                                          err?.message || 'Не удалось выполнить вход через Google.'
+                                        );
+                                      })
+                                      .finally(() => setGoogleConnecting(false));
+                                  }}
+                                  className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#0077FF]/25 text-[#0077FF] text-xs font-semibold cursor-pointer"
+                                >
+                                  {googleConnecting ? 'Google...' : 'Через Google'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => dismissCloudSyncOffer()}
+                                  className="px-3 py-2 rounded-xl bg-white hover:bg-[#F5F8FC] border border-[#E1E3E6] text-[#626D7A] text-xs font-semibold cursor-pointer"
+                                >
+                                  Позже
+                                </button>
+                              </div>
+                            </form>
+                          )}
+                        </div>
+                      )}
+
+                      {serverOriginNotice && (
+                        <div className="text-[11px] font-medium text-[#19191A] bg-[#F7F8FA] border border-[#E1E3E6] rounded-xl px-3 py-2">
+                          {serverOriginNotice}
+                        </div>
+                      )}
 
                       {qrLinkSuccessToast && (
                         <div className="p-3 rounded-xl bg-[#E8F8E8] border border-[#4BB34B]/30 text-[#2E7D32] text-xs font-medium flex items-center justify-between gap-2">
@@ -4603,7 +4890,15 @@ export const SettingsView: React.FC = () => {
                           icon={<Globe className="w-4.5 h-4.5" />}
                           title="Синхронизация и сервер"
                           subtitle="API-сервер, прокси/DNS, база данных и очередь сообщений"
-                          value={isOnline ? (serverReachable ? 'Онлайн' : 'Прямая БД') : 'Офлайн'}
+                          value={
+                            localMode
+                              ? 'Локально'
+                              : isOnline
+                              ? serverReachable
+                                ? 'Онлайн'
+                                : 'Прямая БД'
+                              : 'Офлайн'
+                          }
                           onClick={() => setSessionsSectionModal('sync')}
                         />
 
@@ -4636,6 +4931,13 @@ export const SettingsView: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
+                            if (localMode) {
+                              await checkNetworkNow();
+                              setServerOriginNotice(
+                                'Включён локальный режим. Автоматическая отправка в облако отключена; выключите «Локальный режим», чтобы синхронизировать данные.'
+                              );
+                              return;
+                            }
                             setServerOriginBusy(true);
                             setServerOriginNotice(null);
                             try {
@@ -4645,6 +4947,7 @@ export const SettingsView: React.FC = () => {
                               ]);
                               await Promise.all([
                                 syncOfflineOutboxNow(),
+                                flushVideoUploadQueue(firebaseUser?.uid),
                                 refreshPageDataNow({ force: true }),
                                 refreshVideosFeed(),
                               ]);
@@ -4665,8 +4968,25 @@ export const SettingsView: React.FC = () => {
                           ) : (
                             <CheckCircle2 className="w-3.5 h-3.5" />
                           )}
-                          <span>Проверить и синхронизировать</span>
+                          <span>{localMode ? 'Проверить сеть (локальный режим)' : 'Проверить и синхронизировать'}</span>
                         </button>
+
+                        <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
+                          <ToggleRow
+                            label="Локальный режим"
+                            description="Когда включён, данные хранятся на устройстве и не отправляются в облако автоматически. Google не требуется."
+                            icon={<Laptop className="w-4 h-4 text-[#0077FF]" />}
+                            checked={localMode}
+                            onChange={enabled => {
+                              setLocalMode(enabled);
+                              setServerOriginNotice(
+                                enabled
+                                  ? 'Локальный режим включён. Новые данные не отправляются в облако.'
+                                  : 'Облачный режим включён. Нажмите «Проверить и синхронизировать», чтобы отправить очередь.'
+                              );
+                            }}
+                          />
+                        </div>
 
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
                           <div className="p-3 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6] space-y-1">
@@ -4679,12 +4999,14 @@ export const SettingsView: React.FC = () => {
                                 : isElectronApp()
                                 ? 'Windows Desktop (Electron)'
                                 : 'Web-версия / PWA'} ·{' '}
-                              {isCloudSession ? (
+                              {localMode ? (
+                                <span className="text-[#0077FF]">Локальный режим</span>
+                              ) : isCloudSession ? (
                                 <span className="text-[#2E7D32]">Облачная сессия активна</span>
                               ) : isRelayLocalSession ? (
-                                <span className="text-amber-600">Локальный режим (QR без токена)</span>
+                                <span className="text-amber-600">Облако · QR без токена</span>
                               ) : (
-                                <span className="text-amber-600">Локальный профиль ПК</span>
+                                <span className="text-amber-600">Облако · нужен вход</span>
                               )}
                             </div>
                             <div className="text-[11px] text-[#626D7A] truncate">
@@ -4709,7 +5031,7 @@ export const SettingsView: React.FC = () => {
                               )}
                             </div>
                             <div className="text-[11px] text-[#626D7A] truncate">
-                              Сеть: {isOnline ? (serverReachable ? 'Онлайн · API доступен' : 'Онлайн · прямая БД') : 'Офлайн'} · В очереди: {pendingOutboxCount}
+                              Сеть: {isOnline ? (serverReachable ? 'Онлайн · API доступен' : 'Онлайн · прямая БД') : 'Офлайн'} · В очереди: {pendingOutboxCount} / медиа {queuedMediaCount}
                               {lastSyncedAt
                                 ? ` · Синхр.: ${new Date(lastSyncedAt).toLocaleTimeString()}`
                                 : ''}
@@ -4720,7 +5042,7 @@ export const SettingsView: React.FC = () => {
                         <div className="px-3.5 py-2.5 rounded-xl bg-[#F7F8FA] border border-[#E1E3E6]">
                           <ToggleRow
                             label="Автоматическая синхронизация"
-                            description="Автоматически синхронизирует чаты, сообщения, папки, ленту, видео и музыку при входе, возврате в приложение, восстановлении сети и каждые 45 сек."
+                            description="Автоматически синхронизирует чаты, сообщения, папки, ленту, видео и музыку в облачном режиме при входе, возврате в приложение, восстановлении сети и каждые 45 сек."
                             icon={<RefreshCw className={`w-4 h-4 text-[#0077FF] ${isAutoSyncing ? 'animate-spin' : ''}`} />}
                             checked={autoSyncEnabled}
                             onChange={setAutoSyncEnabled}
